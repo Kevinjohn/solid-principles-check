@@ -22,7 +22,6 @@ function findCohesionClusters(methods, minMethods) {
     (m) => new Set([...m.thisFields.map((f) => `this.${f}`), ...nonErrorImports(m).map((id) => `imp:${id}`)]),
   );
 
-  // Connect methods sharing `this.<field>` or imported dependencies
   for (let i = 0; i < stateful.length; i += 1) {
     for (let j = i + 1; j < stateful.length; j += 1) {
       for (const feat of featureSets[i]) {
@@ -33,7 +32,6 @@ function findCohesionClusters(methods, minMethods) {
         }
       }
     }
-    // LCOM4 call-graph edge: `this.helper()` connects caller and callee bidirectionally
     for (const callee of stateful[i].thisMethodCalls ?? []) {
       const targetIdx = idxByName.get(callee);
       if (targetIdx !== undefined && targetIdx !== i) {
@@ -64,7 +62,75 @@ function findCohesionClusters(methods, minMethods) {
     components.push(group);
   }
 
-  // Require at least 2 multi-method clusters so single helper methods never inflate LCOM.
+  const meaningful = components.filter((group) => group.length >= 2);
+  return meaningful.length >= 2 ? meaningful : [];
+}
+
+function findExportedFunctionClusters(file, minExports) {
+  const exported = file.functions.filter((fn) => !fn.isMethod && fn.isExported);
+  if (exported.length < minExports) return [];
+
+  const allLocalFnNames = new Set(file.functions.filter((fn) => !fn.isMethod).map((fn) => fn.name));
+  const nonErrorImports = (fn) => (fn.importedUsed ?? []).filter((id) => !isErrorOrValueClassName(id));
+
+  // Only cluster functions that depend on at least one non-error import or internal helper call
+  const dependent = exported.filter(
+    (fn) =>
+      nonErrorImports(fn).length > 0 ||
+      (fn.calledIdentifiers ?? []).some((id) => allLocalFnNames.has(id)),
+  );
+  if (dependent.length < minExports) return [];
+
+  const idxByName = new Map(dependent.map((fn, idx) => [fn.name, idx]));
+  const adj = Array.from({ length: dependent.length }, () => new Set());
+  const featureSets = dependent.map((fn) => {
+    const feats = new Set();
+    for (const id of nonErrorImports(fn)) feats.add(`imp:${id}`);
+    for (const callee of fn.calledIdentifiers ?? []) {
+      if (allLocalFnNames.has(callee)) feats.add(`fn:${callee}`);
+    }
+    return feats;
+  });
+
+  for (let i = 0; i < dependent.length; i += 1) {
+    for (let j = i + 1; j < dependent.length; j += 1) {
+      for (const feat of featureSets[i]) {
+        if (featureSets[j].has(feat)) {
+          adj[i].add(j);
+          adj[j].add(i);
+          break;
+        }
+      }
+    }
+    for (const callee of dependent[i].calledIdentifiers ?? []) {
+      const targetIdx = idxByName.get(callee);
+      if (targetIdx !== undefined && targetIdx !== i) {
+        adj[i].add(targetIdx);
+        adj[targetIdx].add(i);
+      }
+    }
+  }
+
+  const visited = new Set();
+  const components = [];
+  for (let i = 0; i < dependent.length; i += 1) {
+    if (visited.has(i)) continue;
+    const queue = [i];
+    visited.add(i);
+    const group = [];
+    while (queue.length > 0) {
+      const curr = queue.shift();
+      group.push(dependent[curr]);
+      for (const next of adj[curr]) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    components.push(group);
+  }
+
   const meaningful = components.filter((group) => group.length >= 2);
   return meaningful.length >= 2 ? meaningful : [];
 }
@@ -140,7 +206,6 @@ export const srpMixedConcernsRule = Object.freeze({
         continue;
       }
 
-      // Anchor to the newly introduced concern import line so SARIF annotations land inside the PR diff!
       const newlyAddedImport = concernImports.find((imp) => !baseBuckets.has(imp.concernBucket)) ?? concernImports[0];
       const sortedBuckets = [...headBuckets].sort();
 
@@ -205,7 +270,6 @@ export const srpSeamSizeRule = Object.freeze({
       const baseLines = baseFile?.codeLines ?? 0;
       const growthPercent = baseLines > 0 ? Math.round(((file.codeLines - baseLines) / baseLines) * 100) : 100;
 
-      // Require actual configured growth % on existing files (never fire on 499 -> 500 +0%!).
       if (baseFile && growthPercent < growthPctThreshold) continue;
 
       const firstHunkLine = changedLinesByFile?.get(file.path)?.[0]?.start ?? 1;
@@ -234,4 +298,147 @@ export const srpSeamSizeRule = Object.freeze({
   },
 });
 
-export const srpRules = Object.freeze([srpCohesionRule, srpMixedConcernsRule, srpSeamSizeRule]);
+export const srpComplexFunctionRule = Object.freeze({
+  id: 'SOLID-S04',
+  handlesOwnDelta: false,
+  evaluate({ headIR, config }) {
+    const findings = [];
+    const maxLines = config.thresholds.functionMaxLines;
+    const maxComplexity = config.thresholds.functionMaxComplexity;
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated) continue;
+
+      for (const fn of file.functions) {
+        const codeLines = fn.codeLines ?? 0;
+        const complexity = fn.complexity ?? 1;
+        // Require BOTH length AND branching complexity so declarative JSX/tables don't false-positive.
+        if (codeLines < maxLines || complexity < maxComplexity) continue;
+
+        findings.push(
+          createFinding({
+            ruleId: 'SOLID-S04',
+            file: file.path,
+            line: fn.line,
+            endLine: fn.endLine,
+            symbol: fn.name,
+            worseningMetric: codeLines + complexity * 5,
+            message: `Function "${fn.name}" has ${codeLines} code lines and cyclomatic complexity ${complexity} (thresholds: ${maxLines} lines, complexity ${maxComplexity}).`,
+            whyItHurts:
+              'Long, heavily-branched functions typically blend validation, state orchestration, and side effects into one untestable block.',
+            minimalRefactor:
+              'Extract cohesive pure sub-steps (validation, planning, mapping) so the top-level function reads as a clear coordinator.',
+            metrics: { codeLines, complexity },
+          }),
+        );
+      }
+    }
+
+    return findings;
+  },
+});
+
+export const srpHighFanOutRule = Object.freeze({
+  id: 'SOLID-S05',
+  handlesOwnDelta: false,
+  evaluate({ headIR, config }) {
+    const findings = [];
+    const maxCtorParams = config.thresholds.constructorMaxParams;
+    const maxLocalImports = config.thresholds.moduleMaxLocalImports;
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated || file.isCompositionRoot || file.isBarrel) continue;
+
+      for (const cls of file.classes) {
+        if ((cls.constructorParamCount ?? 0) < maxCtorParams) continue;
+        findings.push(
+          createFinding({
+            ruleId: 'SOLID-S05',
+            file: file.path,
+            line: cls.line,
+            symbol: cls.name,
+            detailKey: 'ctor-fanout',
+            worseningMetric: cls.constructorParamCount,
+            message: `Class "${cls.name}" constructor injects ${cls.constructorParamCount} dependencies (threshold ${maxCtorParams}).`,
+            whyItHurts:
+              'A constructor requiring many collaborators is a classic sign of a God orchestrator serving multiple actors.',
+            minimalRefactor:
+              'Group closely-related collaborators behind a focused domain facade or split the class along actor seams.',
+            metrics: { constructorParamCount: cls.constructorParamCount },
+          }),
+        );
+      }
+
+      const uniqueLocalRuntimeImports = new Set(
+        file.imports.filter((imp) => !imp.isTypeOnly && imp.resolvedPath).map((imp) => imp.resolvedPath),
+      );
+      if (uniqueLocalRuntimeImports.size >= maxLocalImports) {
+        findings.push(
+          createFinding({
+            ruleId: 'SOLID-S05',
+            file: file.path,
+            line: 1,
+            symbol: file.path,
+            detailKey: 'module-fanout',
+            worseningMetric: uniqueLocalRuntimeImports.size,
+            message: `Module imports ${uniqueLocalRuntimeImports.size} distinct local runtime modules (threshold ${maxLocalImports}).`,
+            whyItHurts:
+              'High efferent coupling turns a single module into a change magnet whenever any collaborator evolves.',
+            minimalRefactor:
+              'Split orchestration responsibilities into smaller cohesive modules with narrower dependency surfaces.',
+            metrics: { localRuntimeImports: uniqueLocalRuntimeImports.size },
+          }),
+        );
+      }
+    }
+
+    return findings;
+  },
+});
+
+export const srpModuleCohesionRule = Object.freeze({
+  id: 'SOLID-S06',
+  handlesOwnDelta: false,
+  evaluate({ headIR, config }) {
+    const findings = [];
+    const minExports = config.thresholds.moduleCohesionMinExports;
+    const minLines = config.thresholds.moduleCohesionMinLines;
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated || file.isCompositionRoot || file.isBarrel) continue;
+      if (file.codeLines < minLines) continue;
+
+      const clusters = findExportedFunctionClusters(file, minExports);
+      if (clusters.length < 2) continue;
+
+      const clusterDesc = clusters.map((group) => `[${group.map((fn) => fn.name).join(', ')}]`);
+      findings.push(
+        createFinding({
+          ruleId: 'SOLID-S06',
+          file: file.path,
+          line: 1,
+          symbol: file.path,
+          worseningMetric: clusters.length,
+          message: `Module exports ${clusters.length} disjoint function clusters with non-overlapping dependencies: ${clusterDesc.join(' vs ')}.`,
+          evidence: clusterDesc.map((desc, idx) => `Cluster ${idx + 1}: ${desc}`),
+          whyItHurts:
+            'Functional "grab-bag" modules bundle unrelated capabilities and pull unnecessary transitive dependencies into callers.',
+          minimalRefactor:
+            'Split each cohesive group of exported functions into its own dedicated module named for its responsibility.',
+          metrics: { clusterCount: clusters.length },
+        }),
+      );
+    }
+
+    return findings;
+  },
+});
+
+export const srpRules = Object.freeze([
+  srpCohesionRule,
+  srpMixedConcernsRule,
+  srpSeamSizeRule,
+  srpComplexFunctionRule,
+  srpHighFanOutRule,
+  srpModuleCohesionRule,
+]);

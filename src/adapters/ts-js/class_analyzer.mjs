@@ -30,7 +30,18 @@ function extractHeritage(classNode, sourceFile) {
 }
 
 export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
-  const { sourceFile, sourceText, allComments, importedBindingSet, importByBinding, classes, interfaces, functions, switches } = ctx;
+  const {
+    sourceFile,
+    sourceText,
+    allComments,
+    importedBindingSet,
+    importByBinding,
+    classes,
+    interfaces,
+    functions,
+    switches,
+    ambientCouplings,
+  } = ctx;
   const className = node.name ? node.name.text : fallbackName;
   const isAbstract = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword));
   const { extendsName, implementsNames } = extractHeritage(node, sourceFile);
@@ -38,18 +49,12 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
   const methods = [];
   const classInstantiations = [];
   const classImportsUsed = new Set();
+  let constructorParamCount = 0;
 
   const classText = sourceText.slice(node.getStart(sourceFile), node.getEnd());
   const classCodeLines = countCodeLines(classText);
 
-  function recordMethod({
-    member,
-    name,
-    bodyNode,
-    parameters,
-    fnNodeForGuard,
-    isAbstractMethod = false,
-  }) {
+  function recordMethod({ member, name, bodyNode, parameters, fnNodeForGuard, isAbstractMethod = false }) {
     const isStatic = Boolean(member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword));
     const isPrivate = isMemberPrivate(member, sourceFile);
     const hasOverrideKeyword = Boolean(member.modifiers?.some((m) => m.kind === ts.SyntaxKind.OverrideKeyword));
@@ -59,11 +64,14 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
     for (const impId of bodyInfo.importedUsed) classImportsUsed.add(impId);
     for (const inst of bodyInfo.instantiations) classInstantiations.push({ ...inst, inMethod: name });
     for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: `${className}.${name}` });
+    for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.${name}` });
 
     methods.push({
       name,
       line: getLineNumber(sourceFile, member.getStart(sourceFile)),
       endLine: getLineNumber(sourceFile, member.getEnd()),
+      codeLines: bodyInfo.codeLines,
+      complexity: bodyInfo.complexity,
       isStatic,
       isPrivate,
       isAbstract: isAbstractMethod,
@@ -82,13 +90,24 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
       name: `${className}.${name}`,
       line: getLineNumber(sourceFile, member.getStart(sourceFile)),
       endLine: getLineNumber(sourceFile, member.getEnd()),
+      codeLines: bodyInfo.codeLines,
+      complexity: bodyInfo.complexity,
+      isExported: !isPrivate,
+      isPrivate,
+      isMethod: true,
+      isConstructor: false,
       isTypeGuard: isTypeGuardFunction(fnNodeForGuard),
+      booleanParamCount: paramSpecs.filter((p) => p.isBoolean).length,
+      positionalParamCount: paramSpecs.filter((p) => !p.isDestructured).length,
       params: paramSpecs.map((spec, idx) => ({
         ...spec,
         memberReads: bodyInfo.paramSummaries[idx]?.memberReads ?? [],
         isForwarded: bodyInfo.paramSummaries[idx]?.isForwarded ?? false,
       })),
       instanceofChecks: bodyInfo.instanceofChecks,
+      capabilitySniffs: bodyInfo.capabilitySniffs,
+      importedUsed: bodyInfo.importedUsed,
+      calledIdentifiers: bodyInfo.calledIdentifiers,
       instantiations: [],
     });
   }
@@ -117,12 +136,16 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
         for (const inst of initInfo.instantiations) {
           classInstantiations.push({ ...inst, inMethod: `field:${fieldName}` });
         }
+        for (const amb of initInfo.ambientCouplings) {
+          ambientCouplings.push({ ...amb, owner: `${className}.${fieldName}` });
+        }
       }
       continue;
     }
 
     if (ts.isConstructorDeclaration(member)) {
       if (!member.body) continue;
+      constructorParamCount = member.parameters.length;
       for (const param of member.parameters) {
         if (
           ts.isIdentifier(param.name) &&
@@ -143,18 +166,30 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
       for (const impId of bodyInfo.importedUsed) classImportsUsed.add(impId);
       for (const inst of bodyInfo.instantiations) classInstantiations.push({ ...inst, inMethod: 'constructor' });
       for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: `${className}.constructor` });
+      for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.constructor` });
 
       functions.push({
         name: `${className}.constructor`,
         line: getLineNumber(sourceFile, member.getStart(sourceFile)),
         endLine: getLineNumber(sourceFile, member.getEnd()),
+        codeLines: bodyInfo.codeLines,
+        complexity: bodyInfo.complexity,
+        isExported: false,
+        isPrivate: false,
+        isMethod: true,
+        isConstructor: true,
         isTypeGuard: false,
+        booleanParamCount: paramSpecs.filter((p) => p.isBoolean).length,
+        positionalParamCount: paramSpecs.filter((p) => !p.isDestructured).length,
         params: paramSpecs.map((spec, idx) => ({
           ...spec,
           memberReads: bodyInfo.paramSummaries[idx]?.memberReads ?? [],
           isForwarded: bodyInfo.paramSummaries[idx]?.isForwarded ?? false,
         })),
         instanceofChecks: bodyInfo.instanceofChecks,
+        capabilitySniffs: bodyInfo.capabilitySniffs,
+        importedUsed: bodyInfo.importedUsed,
+        calledIdentifiers: bodyInfo.calledIdentifiers,
         instantiations: [],
       });
       continue;
@@ -190,6 +225,7 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
     line: getLineNumber(sourceFile, node.getStart(sourceFile)),
     endLine: getLineNumber(sourceFile, node.getEnd()),
     codeLines: classCodeLines,
+    constructorParamCount,
     isAbstract,
     extendsName,
     implementsNames,
@@ -209,6 +245,7 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
       endLine: getLineNumber(sourceFile, node.getEnd()),
       exported,
       methods: contractMethods,
+      optionalMethods: [],
       properties: contractProps,
       memberCount: contractMethods.length + contractProps.length,
       isDataOnly: contractMethods.length === 0,

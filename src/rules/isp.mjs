@@ -1,51 +1,10 @@
+import { resolveContractMembers, resolveSymbolInScope } from '../core/contracts.mjs';
 import { createFinding } from '../core/ir.mjs';
-import { isNoopClassName, LIFECYCLE_HOOK_NAMES } from '../core/taxonomy.mjs';
-
-function resolveImplementedMembers(file, implementsNames, headIR) {
-  const candidateFiles = [file];
-  for (const imp of file.imports) {
-    if (imp.resolvedPath) {
-      const targetFile = headIR.byPath.get(imp.resolvedPath);
-      if (targetFile) candidateFiles.push(targetFile);
-    }
-  }
-
-  const knownMembers = new Set();
-  let resolvedCount = 0;
-
-  for (const name of implementsNames) {
-    let found = false;
-    for (const f of candidateFiles) {
-      const iface = f.interfaces.find((i) => i.name === name);
-      if (iface) {
-        found = true;
-        for (const m of iface.methods) knownMembers.add(m);
-        break;
-      }
-    }
-    if (found) resolvedCount += 1;
-  }
-
-  return { knownMembers, resolvedCount, totalTargets: implementsNames.length };
-}
-
-function resolveTypeInFileScope(file, typeName, headIR) {
-  // 1. Same file
-  const local = file.interfaces.find((i) => i.name === typeName);
-  if (local) return local;
-
-  // 2. Explicitly imported from a resolved local file
-  for (const imp of file.imports) {
-    if (!imp.resolvedPath) continue;
-    if (imp.bindings.length > 0 && !imp.bindings.includes(typeName)) continue;
-    const targetFile = headIR.byPath.get(imp.resolvedPath);
-    if (!targetFile || targetFile.isTest) continue;
-    const hit = targetFile.interfaces.find((i) => i.name === typeName);
-    if (hit) return hit;
-  }
-
-  return null;
-}
+import {
+  isCallbackOrHookTypeName,
+  isNoopClassName,
+  LIFECYCLE_HOOK_NAMES,
+} from '../core/taxonomy.mjs';
 
 export const ispNoopImplementationRule = Object.freeze({
   id: 'SOLID-I01',
@@ -61,14 +20,13 @@ export const ispNoopImplementationRule = Object.freeze({
         if (cls.implementsNames.length === 0) continue;
         if (isNoopClassName(cls.name)) continue;
 
-        const contractInfo = resolveImplementedMembers(file, cls.implementsNames, headIR);
+        const contractInfo = resolveContractMembers(file, cls.implementsNames, headIR);
 
         for (const method of cls.methods) {
           if (method.isStatic || method.isAbstract || method.isPrivate) continue;
           if (!method.isEmptyNoop) continue;
           if (LIFECYCLE_HOOK_NAMES.has(method.name)) continue;
 
-          // If all implemented interfaces were resolved and this method isn't on any of them, skip!
           const isConfirmed = contractInfo.knownMembers.has(method.name);
           if (contractInfo.resolvedCount === contractInfo.totalTargets && !isConfirmed) {
             continue;
@@ -111,9 +69,9 @@ export const ispFatParameterRule = Object.freeze({
       for (const fn of file.functions) {
         for (const param of fn.params) {
           if (!param.typeName || param.isForwarded) continue;
-          const iface = resolveTypeInFileScope(file, param.typeName, headIR);
-          if (!iface) continue;
-          // Exclude options bags and pure data DTOs per anti-dogma policy.
+          const resolved = resolveSymbolInScope(file, param.typeName, headIR);
+          if (!resolved || resolved.kind !== 'interface') continue;
+          const iface = resolved.decl;
           if (iface.isOptionsLike || iface.isDataOnly) continue;
           if (iface.memberCount < minMembers) continue;
           if (param.memberReads.length === 0 || param.memberReads.length > maxUsed) continue;
@@ -184,4 +142,99 @@ export const ispBloatedInterfaceRule = Object.freeze({
   },
 });
 
-export const ispRules = Object.freeze([ispNoopImplementationRule, ispFatParameterRule, ispBloatedInterfaceRule]);
+export const ispOptionalMethodsRule = Object.freeze({
+  id: 'SOLID-I04',
+  handlesOwnDelta: false,
+  evaluate({ headIR, config }) {
+    const findings = [];
+    const minOptional = config.thresholds.optionalMethodsMin;
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated) continue;
+
+      for (const iface of file.interfaces) {
+        if (!iface.exported || iface.isDataOnly || iface.isOptionsLike) continue;
+        if (isCallbackOrHookTypeName(iface.name)) continue;
+
+        const optionalCount = iface.optionalMethods?.length ?? 0;
+        const totalMethods = iface.methods.length;
+        if (optionalCount < minOptional || totalMethods === 0) continue;
+        if (optionalCount / totalMethods < 0.3) continue;
+
+        findings.push(
+          createFinding({
+            ruleId: 'SOLID-I04',
+            file: file.path,
+            line: iface.line,
+            endLine: iface.endLine,
+            symbol: iface.name,
+            worseningMetric: optionalCount,
+            message: `Behavioral interface "${iface.name}" marks ${optionalCount} of ${totalMethods} methods optional (${iface.optionalMethods.join(', ')}).`,
+            whyItHurts:
+              'Many optional methods on a behavioral contract force callers to guard against missing methods and signal unsegregated capabilities.',
+            minimalRefactor:
+              'Split opt-in capabilities into separate role interfaces that implementors compose only when supported.',
+            metrics: { optionalMethods: optionalCount, totalMethods },
+          }),
+        );
+      }
+    }
+
+    return findings;
+  },
+});
+
+export const ispWideSignatureRule = Object.freeze({
+  id: 'SOLID-I05',
+  handlesOwnDelta: false,
+  evaluate({ headIR, config }) {
+    const findings = [];
+    const maxPositional = config.thresholds.maxPositionalParams;
+    const maxBooleans = config.thresholds.maxBooleanParams;
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated) continue;
+
+      for (const fn of file.functions) {
+        if (fn.isPrivate || fn.isConstructor || !fn.isExported) continue;
+
+        const boolCount = fn.booleanParamCount ?? 0;
+        const posCount = fn.positionalParamCount ?? 0;
+        if (boolCount < maxBooleans && posCount < maxPositional) continue;
+
+        const reason =
+          boolCount >= maxBooleans
+            ? `Public function "${fn.name}" accepts ${boolCount} boolean control-flag parameters.`
+            : `Public function "${fn.name}" accepts ${posCount} positional parameters (threshold ${maxPositional}).`;
+
+        findings.push(
+          createFinding({
+            ruleId: 'SOLID-I05',
+            file: file.path,
+            line: fn.line,
+            symbol: fn.name,
+            worseningMetric: Math.max(boolCount * 3, posCount),
+            message: reason,
+            whyItHurts:
+              'Boolean flag parameters and wide positional argument lists couple callers to internal mode branches and make call sites unreadable.',
+            minimalRefactor:
+              boolCount >= maxBooleans
+                ? 'Split distinct modes into separate explicitly-named functions or accept a narrow typed options object.'
+                : 'Group related inputs into a small cohesive parameter object or split the function responsibility.',
+            metrics: { booleanParamCount: boolCount, positionalParamCount: posCount },
+          }),
+        );
+      }
+    }
+
+    return findings;
+  },
+});
+
+export const ispRules = Object.freeze([
+  ispNoopImplementationRule,
+  ispFatParameterRule,
+  ispBloatedInterfaceRule,
+  ispOptionalMethodsRule,
+  ispWideSignatureRule,
+]);

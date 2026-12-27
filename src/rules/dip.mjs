@@ -7,6 +7,7 @@ import {
 } from '../core/graph.mjs';
 import { createFinding } from '../core/ir.mjs';
 import {
+  isDomainOrServicePath,
   isErrorOrValueClassName,
   isFactoryOrBuilderName,
   isInfraAdapterClassName,
@@ -276,7 +277,6 @@ export const dipStableDependenciesRule = Object.freeze({
     }
 
     for (const file of headIR.files) {
-      // Skip pure re-export barrels (e.g. UI component kits) — barrels intentionally aggregate leaf modules.
       if (file.isTest || file.isGenerated || file.isCompositionRoot || file.isBarrel) continue;
       if (mode === 'diff' && !changedFileSet.has(file.path)) continue;
 
@@ -318,9 +318,79 @@ export const dipStableDependenciesRule = Object.freeze({
   },
 });
 
+export const dipAmbientCouplingRule = Object.freeze({
+  id: 'SOLID-D05',
+  handlesOwnDelta: false,
+  evaluate({ headIR, config }) {
+    const findings = [];
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated || file.isCompositionRoot) continue;
+      if (isInfraLayer(file.path, config.layers)) continue;
+      if (!isDomainOrServicePath(file.path)) continue;
+
+      const seen = new Set();
+      for (const amb of file.ambientCouplings ?? []) {
+        const key = `${amb.kind}:${amb.detail}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        findings.push(
+          createFinding({
+            ruleId: 'SOLID-D05',
+            file: file.path,
+            line: amb.line,
+            symbol: amb.owner ?? file.path,
+            detailKey: key,
+            message: `Domain/service module directly couples to ambient infrastructure (${amb.detail}).`,
+            whyItHurts:
+              'Reading process.env, calling global fetch, or importing concrete framework singletons inside domain/service logic makes behavior hidden and hard to test in isolation.',
+            minimalRefactor:
+              'Inject typed configuration or a narrow port/abstraction instead of accessing ambient globals directly.',
+          }),
+        );
+      }
+    }
+
+    return findings;
+  },
+});
+
+export const dipMutableSingletonRule = Object.freeze({
+  id: 'SOLID-D06',
+  handlesOwnDelta: false,
+  evaluate({ headIR }) {
+    const findings = [];
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated || file.isCompositionRoot) continue;
+      for (const s of file.mutableSingletons ?? []) {
+        findings.push(
+          createFinding({
+            ruleId: 'SOLID-D06',
+            file: file.path,
+            line: s.line,
+            symbol: s.name,
+            detailKey: `singleton:${s.name}`,
+            message: `Module mutates top-level singleton state "${s.name}" (${s.kind}) inside functions.`,
+            whyItHurts:
+              'Hidden module-level mutable singletons leak state across requests/tests and cannot be injected or isolated cleanly.',
+            minimalRefactor:
+              'Encapsulate state inside an injectable instance/context passed explicitly to callers.',
+          }),
+        );
+      }
+    }
+
+    return findings;
+  },
+});
+
 export const dipRules = Object.freeze([
   dipCircularDependencyRule,
   dipLayerBoundaryRule,
   dipConcreteVolatilityRule,
   dipStableDependenciesRule,
+  dipAmbientCouplingRule,
+  dipMutableSingletonRule,
 ]);

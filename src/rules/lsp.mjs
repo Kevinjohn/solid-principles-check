@@ -1,62 +1,25 @@
+import { resolveContractMembers, resolveSymbolInScope } from '../core/contracts.mjs';
 import { createFinding } from '../core/ir.mjs';
+import {
+  isNoopClassName,
+  isOptionsLikeTypeName,
+  LIFECYCLE_HOOK_NAMES,
+} from '../core/taxonomy.mjs';
 
-/**
- * Resolves known contract member names for a class's extends/implements targets
- * by inspecting the current file and its resolved local imports.
- */
-function resolveContractMembers(file, cls, headIR) {
-  const targetNames = [];
-  if (cls.extendsName) targetNames.push(cls.extendsName);
-  for (const impl of cls.implementsNames) targetNames.push(impl);
-
-  if (targetNames.length === 0) {
-    return { knownMembers: new Set(), resolvedCount: 0, totalTargets: 0 };
-  }
-
-  const candidateFiles = [file];
-  for (const imp of file.imports) {
-    if (imp.resolvedPath) {
-      const targetFile = headIR.byPath.get(imp.resolvedPath);
-      if (targetFile) candidateFiles.push(targetFile);
-    }
-  }
-
-  const knownMembers = new Set();
-  let resolvedCount = 0;
-
-  for (const name of targetNames) {
-    let found = false;
-    for (const f of candidateFiles) {
-      const iface = f.interfaces.find((i) => i.name === name);
-      if (iface) {
-        found = true;
-        for (const m of iface.methods) knownMembers.add(m);
-        for (const p of iface.properties) knownMembers.add(p);
-      }
-      const baseCls = f.classes.find((c) => c.name === name);
-      if (baseCls) {
-        found = true;
-        for (const m of baseCls.methods) {
-          if (!m.isPrivate && !m.isStatic) knownMembers.add(m.name);
-        }
-      }
-      if (found) break;
-    }
-    if (found) resolvedCount += 1;
-  }
-
-  return { knownMembers, resolvedCount, totalTargets: targetNames.length };
+function getClassContractTargets(cls) {
+  const targets = [];
+  if (cls.extendsName) targets.push(cls.extendsName);
+  for (const impl of cls.implementsNames) targets.push(impl);
+  return targets;
 }
 
 function classifyMethodContractConfidence(cls, method, contractInfo) {
   if (method.isPrivate) return 'none';
   if (method.hasOverrideKeyword) return 'confirmed';
   if (contractInfo.knownMembers.has(method.name)) return 'confirmed';
-  // If every base/implemented type was resolved and this method isn't on any of them, it is NOT a contract method!
   if (contractInfo.totalTargets > 0 && contractInfo.resolvedCount === contractInfo.totalTargets) {
     return 'none';
   }
-  // External/unresolved base or interface: cannot prove contract membership statically -> advisory signal only.
   if (contractInfo.totalTargets > 0) {
     return 'uncertain';
   }
@@ -72,7 +35,6 @@ export const lspRefusedBequestRule = Object.freeze({
     for (const file of headIR.files) {
       if (file.isTest || file.isGenerated) continue;
 
-      // Generic (non-AST) stub signals are ALWAYS advisory signals, never CI-blocking laws!
       for (const gs of file.genericSignals ?? []) {
         if (gs.ruleId !== 'SOLID-L01') continue;
         findings.push(
@@ -93,7 +55,7 @@ export const lspRefusedBequestRule = Object.freeze({
 
       for (const cls of file.classes) {
         if (cls.isAbstract) continue;
-        const contractInfo = resolveContractMembers(file, cls, headIR);
+        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR);
 
         for (const method of cls.methods) {
           if (method.isAbstract || method.isStatic) continue;
@@ -137,7 +99,7 @@ export const lspContractBypassRule = Object.freeze({
 
       for (const cls of file.classes) {
         if (cls.isAbstract) continue;
-        const contractInfo = resolveContractMembers(file, cls, headIR);
+        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR);
 
         for (const method of cls.methods) {
           if (method.isAbstract || method.isStatic) continue;
@@ -180,7 +142,7 @@ export const lspBehavioralNarrowingRule = Object.freeze({
 
       for (const cls of file.classes) {
         if (cls.isAbstract) continue;
-        const contractInfo = resolveContractMembers(file, cls, headIR);
+        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR);
 
         for (const method of cls.methods) {
           if (method.isAbstract || method.isStatic) continue;
@@ -214,4 +176,115 @@ export const lspBehavioralNarrowingRule = Object.freeze({
   },
 });
 
-export const lspRules = Object.freeze([lspRefusedBequestRule, lspContractBypassRule, lspBehavioralNarrowingRule]);
+export const lspCapabilitySniffingRule = Object.freeze({
+  id: 'SOLID-L04',
+  handlesOwnDelta: false,
+  evaluate({ headIR }) {
+    const findings = [];
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated) continue;
+
+      for (const fn of file.functions) {
+        if (fn.isTypeGuard) continue;
+        const seen = new Set();
+        for (const sniff of fn.capabilitySniffs ?? []) {
+          if (isOptionsLikeTypeName(sniff.paramType)) continue;
+          if (/(?:Result|Choices|Intent|Outcome|Response|Request|Context|Metadata|Input|State)$/u.test(sniff.paramType ?? '')) {
+            continue;
+          }
+
+          // For `'prop' in param`, avoid flagging idiomatic TypeScript discriminated-union narrowing on data types:
+          // require the parameter type to resolve to a behavioral interface/class with methods (or use `typeof p.fn === 'function'`).
+          if (sniff.kind === 'in-operator') {
+            const resolved = resolveSymbolInScope(file, sniff.paramType, headIR);
+            const isBehavioralContract = Boolean(
+              resolved &&
+                ((resolved.kind === 'interface' && !resolved.decl.isDataOnly) || resolved.kind === 'class'),
+            );
+            if (!isBehavioralContract) continue;
+          }
+
+          const key = `${sniff.paramName}:${sniff.memberName}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          const exprDesc =
+            sniff.kind === 'in-operator'
+              ? `'${sniff.memberName}' in ${sniff.paramName}`
+              : `typeof ${sniff.paramName}.${sniff.memberName} === 'function'`;
+
+          findings.push(
+            createFinding({
+              ruleId: 'SOLID-L04',
+              file: file.path,
+              line: sniff.line,
+              symbol: fn.name,
+              detailKey: `sniff:${key}`,
+              message: `"${fn.name}" probes capability on typed parameter "${sniff.paramName}: ${sniff.paramType}" via (${exprDesc}).`,
+              whyItHurts:
+                'Runtime feature-sniffing on a typed contract means subtypes are not uniformly substitutable (LSP) or the contract bundles optional capabilities (ISP).',
+              minimalRefactor:
+                'Model the optional capability as a separate segregated interface or guarantee it on the base contract.',
+            }),
+          );
+        }
+      }
+    }
+
+    return findings;
+  },
+});
+
+export const lspSilentNoopOverrideRule = Object.freeze({
+  id: 'SOLID-L05',
+  handlesOwnDelta: false,
+  evaluate({ headIR }) {
+    const findings = [];
+
+    for (const file of headIR.files) {
+      if (file.isTest || file.isGenerated) continue;
+
+      for (const cls of file.classes) {
+        if (cls.isAbstract || !cls.extendsName) continue;
+        if (isNoopClassName(cls.name)) continue;
+
+        const contractInfo = resolveContractMembers(file, [cls.extendsName], headIR);
+
+        for (const method of cls.methods) {
+          if (method.isStatic || method.isAbstract || method.isPrivate) continue;
+          if (!method.isEmptyNoop) continue;
+          if (LIFECYCLE_HOOK_NAMES.has(method.name)) continue;
+
+          const confidence = classifyMethodContractConfidence(cls, method, contractInfo);
+          if (confidence !== 'confirmed') continue;
+
+          findings.push(
+            createFinding({
+              ruleId: 'SOLID-L05',
+              file: file.path,
+              line: method.line,
+              endLine: method.endLine,
+              symbol: `${cls.name}.${method.name}`,
+              message: `Subclass "${cls.name}" overrides "${cls.extendsName}.${method.name}" with an empty no-op body.`,
+              whyItHurts:
+                'Silently neutralizing an inherited method weakens the base class postcondition and surprises callers expecting base behavior.',
+              minimalRefactor:
+                'Prefer composition over inheritance or split the base contract so this subtype does not inherit unsupported behavior.',
+            }),
+          );
+        }
+      }
+    }
+
+    return findings;
+  },
+});
+
+export const lspRules = Object.freeze([
+  lspRefusedBequestRule,
+  lspContractBypassRule,
+  lspBehavioralNarrowingRule,
+  lspCapabilitySniffingRule,
+  lspSilentNoopOverrideRule,
+]);

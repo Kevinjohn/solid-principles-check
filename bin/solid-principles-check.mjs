@@ -22,6 +22,7 @@ Options:
   --sarif-out <file>      Also write SARIF 2.1.0 report to file
   --markdown-out <file>   Also write Markdown PR comment to file
   --json-out <file>       Also write JSON report to file
+  --prepare-out <file>    Also write full prepareContext signal bundle for Layer 2 review
   --fail-on <mode>        Exit 1 policy: none | error | warning (default: config or none)
   -h, --help              Show this help message
 `;
@@ -82,6 +83,7 @@ async function main() {
       'sarif-out': { type: 'string' },
       'markdown-out': { type: 'string' },
       'json-out': { type: 'string' },
+      'prepare-out': { type: 'string' },
       'fail-on': { type: 'string' },
       force: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -131,7 +133,7 @@ async function main() {
     scanAll: values.all,
     configPath: values.config ?? null,
     failOn: values['fail-on'],
-    includePrepareContext: isPrepare,
+    includePrepareContext: isPrepare || Boolean(values['prepare-out']),
   });
 
   const primaryOutput = formatReport(primaryFormat, result);
@@ -150,6 +152,9 @@ async function main() {
   }
   if (values['json-out']) {
     await writeOutput(values['json-out'], formatReport('json', result));
+  }
+  if (values['prepare-out']) {
+    await writeOutput(values['prepare-out'], formatReport('json', result));
   }
 
   if (!isPrepare && result.shouldFail) {

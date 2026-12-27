@@ -1,10 +1,52 @@
 import ts from 'typescript';
 import {
+  countCodeLines,
   getLineNumber,
   isConstructorNameInControlFlow,
   isNestedScopeNode,
   isSwitchExhaustiveNever,
+  unwrapParens,
 } from './ast_utils.mjs';
+import { extractCapabilitySniff, extractIfElseChain } from './pattern_detectors.mjs';
+
+const NON_CONTRACT_TYPE_NAMES = new Set([
+  'unknown',
+  'any',
+  'object',
+  'Object',
+  'Record',
+  'Map',
+  'Set',
+  'Array',
+  'ReadonlyArray',
+  'Promise',
+  'Date',
+  'RegExp',
+  'Error',
+  'URL',
+  'Buffer',
+  'File',
+  'Blob',
+  'Response',
+  'Request',
+  'Headers',
+  'Event',
+  'EventTarget',
+  'Node',
+  'Element',
+  'HTMLElement',
+]);
+
+function isBooleanParam(param) {
+  if (param.type && param.type.kind === ts.SyntaxKind.BooleanKeyword) return true;
+  if (
+    param.initializer &&
+    (param.initializer.kind === ts.SyntaxKind.TrueKeyword || param.initializer.kind === ts.SyntaxKind.FalseKeyword)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function extractParamSpecs(parameters, sourceFile) {
   const specs = [];
@@ -12,13 +54,18 @@ export function extractParamSpecs(parameters, sourceFile) {
     const param = parameters[idx];
     const typeName =
       param.type && ts.isTypeReferenceNode(param.type) ? param.type.typeName.getText(sourceFile) : null;
+    const isTypedContract = Boolean(typeName && !NON_CONTRACT_TYPE_NAMES.has(typeName));
+    const isBoolean = isBooleanParam(param);
 
     if (ts.isIdentifier(param.name)) {
       specs.push({
         name: param.name.text,
         typeName,
+        isTypedContract,
+        isBoolean,
         isDestructured: false,
         destructuredReads: [],
+        localBindingNames: [param.name.text],
         isRestDestructured: false,
       });
     } else if (ts.isObjectBindingPattern(param.name)) {
@@ -38,6 +85,8 @@ export function extractParamSpecs(parameters, sourceFile) {
       specs.push({
         name: `param${idx}`,
         typeName,
+        isTypedContract,
+        isBoolean: false,
         isDestructured: true,
         destructuredReads,
         localBindingNames,
@@ -50,55 +99,75 @@ export function extractParamSpecs(parameters, sourceFile) {
 
 export function extractInterfaceMembers(members, sourceFile) {
   const methodSet = new Set();
+  const optionalMethodSet = new Set();
   const propertySet = new Set();
+
   for (const member of members ?? []) {
     const name = member.name ? member.name.getText(sourceFile) : '<anonymous>';
+    const isOptional = Boolean(member.questionToken);
     if (ts.isMethodSignature(member)) {
       methodSet.add(name);
+      if (isOptional) optionalMethodSet.add(name);
     } else if (ts.isPropertySignature(member)) {
       if (member.type && ts.isFunctionTypeNode(member.type)) {
         methodSet.add(name);
+        if (isOptional) optionalMethodSet.add(name);
       } else {
         propertySet.add(name);
       }
     }
   }
-  return { methods: [...methodSet], properties: [...propertySet] };
+  return {
+    methods: [...methodSet],
+    optionalMethods: [...optionalMethodSet],
+    properties: [...propertySet],
+  };
 }
 
 export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBindingSet, importByBinding) {
   const paramNames = paramSpecs.map((p) => p.name);
+  const typedParamMap = new Map(paramSpecs.map((p) => [p.name, p]));
   const paramBindingNames = new Set(paramNames);
   for (const spec of paramSpecs) {
     for (const localName of spec.localBindingNames ?? []) {
       paramBindingNames.add(localName);
     }
   }
+
   const thisFields = new Set();
   const thisMethodCalls = new Set();
   const importedUsed = new Set();
+  const calledIdentifiers = new Set();
   const paramUsageCount = new Map(paramNames.map((name) => [name, 0]));
   const paramMemberReads = new Map(paramSpecs.map((p) => [p.name, new Set(p.destructuredReads ?? [])]));
   const paramForwarded = new Set(paramSpecs.filter((p) => p.isRestDestructured).map((p) => p.name));
   const instanceofChecks = [];
+  const capabilitySniffs = [];
   const instantiations = [];
   const switches = [];
+  const ambientCouplings = [];
+  let complexity = 1;
 
   if (!bodyNode) {
     return {
+      codeLines: 0,
+      complexity: 1,
       thisFields: [],
       thisMethodCalls: [],
       importedUsed: [],
+      calledIdentifiers: [],
       unusedParams: [],
       paramSummaries: [],
       instanceofChecks,
+      capabilitySniffs,
       instantiations,
       switches,
+      ambientCouplings,
     };
   }
 
-  // Track parameter reads & forwarding across nested closures (e.g. React useCallback/useMemo)
-  // while respecting parameter shadowing so SOLID-I02 never undercounts hook callbacks!
+  const bodyCodeLines = countCodeLines(bodyNode.getText(sourceFile));
+
   function visitParamUsageInClosures(node, shadowed) {
     if (node !== bodyNode && isNestedScopeNode(node)) {
       const nextShadowed = new Set(shadowed);
@@ -141,10 +210,30 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
 
   function visit(node, inCatchClause = false) {
     if (node !== bodyNode && isNestedScopeNode(node)) {
-      // Do not pollute outer scope with nested `return as any`, `this.*`, or `instanceof`,
-      // but DO track outer parameter usage inside nested callbacks/closures!
       visitParamUsageInClosures(node, new Set());
       return;
+    }
+
+    // Cyclomatic complexity increments
+    if (
+      ts.isIfStatement(node) ||
+      ts.isConditionalExpression(node) ||
+      ts.isForStatement(node) ||
+      ts.isForInStatement(node) ||
+      ts.isForOfStatement(node) ||
+      ts.isWhileStatement(node) ||
+      ts.isDoStatement(node) ||
+      ts.isCaseClause(node) ||
+      ts.isCatchClause(node)
+    ) {
+      complexity += 1;
+    } else if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+    ) {
+      complexity += 1;
     }
 
     if (ts.isCatchClause(node)) {
@@ -152,6 +241,13 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
       return;
     }
 
+    // Detect `if / else if` discriminant ladders (SOLID-O01 / O03)
+    if (ts.isIfStatement(node)) {
+      const chain = extractIfElseChain(node, sourceFile);
+      if (chain) switches.push(chain);
+    }
+
+    // Detect `this.field` vs `this.method()`
     if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword) {
       const memberText = node.name.getText(sourceFile);
       const isDirectCall = ts.isCallExpression(node.parent) && node.parent.expression === node;
@@ -162,14 +258,19 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
       }
     }
 
-    // Passing `this` directly to a static helper on the class (e.g. `AccountAdmission.#callDependencies(this)`)
-    // accesses shared instance state -> connect it in LCOM4!
-    if (node.kind === ts.SyntaxKind.ThisKeyword && ts.isCallExpression(node.parent) && node.parent.arguments?.includes(node)) {
+    if (
+      node.kind === ts.SyntaxKind.ThisKeyword &&
+      ts.isCallExpression(node.parent) &&
+      node.parent.arguments?.includes(node)
+    ) {
       thisFields.add('__self_ref__');
     }
 
-    // Track computed Symbol method calls (`this[symbolName]()`) for LCOM4 edges
-    if (ts.isElementAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword && node.argumentExpression) {
+    if (
+      ts.isElementAccessExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ThisKeyword &&
+      node.argumentExpression
+    ) {
       const computedName = `[${node.argumentExpression.getText(sourceFile)}]`;
       const isDirectCall = ts.isCallExpression(node.parent) && node.parent.expression === node;
       if (isDirectCall) {
@@ -177,6 +278,39 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
       } else {
         thisFields.add(computedName);
       }
+    }
+
+    // Detect direct `process.env.*` reads (SOLID-D05)
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === 'env' &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'process'
+    ) {
+      ambientCouplings.push({
+        kind: 'process.env',
+        detail: node.parent && ts.isPropertyAccessExpression(node.parent) ? node.parent.getText(sourceFile) : 'process.env',
+        line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+      });
+    }
+
+    // Detect direct global `fetch(...)` calls (SOLID-D05)
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'fetch' &&
+      !paramBindingNames.has('fetch')
+    ) {
+      ambientCouplings.push({
+        kind: 'global-fetch',
+        detail: 'fetch(...)',
+        line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+      });
+    }
+
+    // Track direct identifier function calls for module-level cohesion (SOLID-S06)
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      calledIdentifiers.add(node.expression.text);
     }
 
     if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
@@ -233,6 +367,11 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
       }
     }
 
+    if (!inCatchClause) {
+      const sniff = extractCapabilitySniff(node, sourceFile, typedParamMap);
+      if (sniff) capabilitySniffs.push(sniff);
+    }
+
     if (
       !inCatchClause &&
       ts.isBinaryExpression(node) &&
@@ -266,7 +405,6 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     if (ts.isNewExpression(node)) {
       const exprText = node.expression.getText(sourceFile);
       const rootId = exprText.split('.')[0];
-      // If `rootId` is injected via a parameter or came from a type-only import, it is already DI — not hardcoded!
       const isInjectedParam = paramBindingNames.has(rootId);
       const rawImp = importByBinding.get(rootId) ?? null;
       const imp = !isInjectedParam && rawImp && !rawImp.isTypeOnly ? rawImp : null;
@@ -284,9 +422,16 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
 
     if (ts.isSwitchStatement(node)) {
       const caseClauses = node.caseBlock.clauses.filter((c) => ts.isCaseClause(c));
+      const matchedLiterals = [];
+      for (const c of caseClauses) {
+        const expr = unwrapParens(c.expression);
+        if (ts.isStringLiteralLike(expr)) matchedLiterals.push(expr.text);
+      }
       switches.push({
+        kind: 'switch',
         discriminant: node.expression.getText(sourceFile),
         branchCount: caseClauses.length,
+        matchedLiterals,
         isExhaustiveNeverDefault: isSwitchExhaustiveNever(node, sourceFile),
         line: getLineNumber(sourceFile, node.getStart(sourceFile)),
         endLine: getLineNumber(sourceFile, node.getEnd()),
@@ -309,13 +454,18 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
   }));
 
   return {
+    codeLines: bodyCodeLines,
+    complexity,
     thisFields: [...thisFields],
     thisMethodCalls: [...thisMethodCalls],
     importedUsed: [...importedUsed],
+    calledIdentifiers: [...calledIdentifiers],
     unusedParams,
     paramSummaries,
     instanceofChecks,
+    capabilitySniffs,
     instantiations,
     switches,
+    ambientCouplings,
   };
 }

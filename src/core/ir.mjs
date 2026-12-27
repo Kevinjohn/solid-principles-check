@@ -28,13 +28,37 @@ export const RULE_CATALOG = Object.freeze({
     title: 'Seam-Size Growth Prompt',
     shortDescription: 'Touched file crossed the seam-size prompt threshold with substantial PR growth.',
   },
+  'SOLID-S04': {
+    id: 'SOLID-S04',
+    principle: 'S',
+    tier: 'signal',
+    severity: 'note',
+    title: 'Oversized Complex Function or Method',
+    shortDescription: 'Function or method exceeds both code-line and cyclomatic complexity thresholds, suggesting tangled responsibilities.',
+  },
+  'SOLID-S05': {
+    id: 'SOLID-S05',
+    principle: 'S',
+    tier: 'signal',
+    severity: 'note',
+    title: 'High Dependency Fan-Out / God Orchestrator',
+    shortDescription: 'Class constructor injects too many collaborators or non-composition module imports too many local modules.',
+  },
+  'SOLID-S06': {
+    id: 'SOLID-S06',
+    principle: 'S',
+    tier: 'signal',
+    severity: 'note',
+    title: 'Disjoint Functional Module Cohesion',
+    shortDescription: 'Module exports multiple disjoint groups of functions with non-overlapping dependencies or call graphs.',
+  },
   'SOLID-O01': {
     id: 'SOLID-O01',
     principle: 'O',
     tier: 'signal',
     severity: 'note',
     title: 'Shotgun-Surgery / Growing Branch Dispatch',
-    shortDescription: 'PR adds branches across multiple related switches or grows a non-exhaustive switch beyond the branch threshold.',
+    shortDescription: 'PR adds branches across multiple related switch/if-else chains or grows a non-exhaustive chain beyond the branch threshold.',
   },
   'SOLID-O02': {
     id: 'SOLID-O02',
@@ -43,6 +67,14 @@ export const RULE_CATALOG = Object.freeze({
     severity: 'warning',
     title: 'Polymorphic Type-Tag Dispatch in Consumer',
     shortDescription: 'Consumer branches on instanceof across multiple concrete subtypes or constructor.name instead of polymorphic behavior.',
+  },
+  'SOLID-O03': {
+    id: 'SOLID-O03',
+    principle: 'O',
+    tier: 'signal',
+    severity: 'note',
+    title: 'Hardcoded Concrete Provider / Driver Branching',
+    shortDescription: 'Business logic branches directly on hardcoded infrastructure/provider names (e.g. sqlite/pg/s3/stripe) instead of using an abstraction.',
   },
   'SOLID-L01': {
     id: 'SOLID-L01',
@@ -68,6 +100,22 @@ export const RULE_CATALOG = Object.freeze({
     title: 'Ignored Parameter on Override',
     shortDescription: 'Overriding or implementing contract method ignores declared parameter(s).',
   },
+  'SOLID-L04': {
+    id: 'SOLID-L04',
+    principle: 'L',
+    tier: 'rule',
+    severity: 'warning',
+    title: 'Caller-Side Capability Sniffing on Contract',
+    shortDescription: 'Caller checks `"member" in dep` or `typeof dep.member === "function"` on a typed contract to work around inconsistent subtypes.',
+  },
+  'SOLID-L05': {
+    id: 'SOLID-L05',
+    principle: 'L',
+    tier: 'signal',
+    severity: 'note',
+    title: 'Silent No-Op Subclass Override',
+    shortDescription: 'Concrete subclass overrides a base class method with an empty no-op body, weakening inherited behavior.',
+  },
   'SOLID-I01': {
     id: 'SOLID-I01',
     principle: 'I',
@@ -91,6 +139,22 @@ export const RULE_CATALOG = Object.freeze({
     severity: 'note',
     title: 'Bloated Interface Growth',
     shortDescription: 'Exported behavioral interface or abstract class exceeds the method-count threshold.',
+  },
+  'SOLID-I04': {
+    id: 'SOLID-I04',
+    principle: 'I',
+    tier: 'signal',
+    severity: 'note',
+    title: 'Optional-Method Behavioral Interface',
+    shortDescription: 'Behavioral interface marks many methods optional, signaling unsegregated opt-in capabilities.',
+  },
+  'SOLID-I05': {
+    id: 'SOLID-I05',
+    principle: 'I',
+    tier: 'signal',
+    severity: 'note',
+    title: 'Boolean Flag / Wide Positional Parameter List',
+    shortDescription: 'Public function accepts multiple boolean control flags or excessive positional parameters instead of focused operations.',
   },
   'SOLID-D01': {
     id: 'SOLID-D01',
@@ -124,6 +188,22 @@ export const RULE_CATALOG = Object.freeze({
     title: 'Stable-Dependencies Drift',
     shortDescription: 'High-fan-in stable module newly depends on an unstable leaf module.',
   },
+  'SOLID-D05': {
+    id: 'SOLID-D05',
+    principle: 'D',
+    tier: 'signal',
+    severity: 'note',
+    title: 'Direct Ambient / Infrastructure Coupling in Domain Logic',
+    shortDescription: 'Domain or service module directly reads process.env or calls concrete I/O/framework singletons instead of injecting abstractions.',
+  },
+  'SOLID-D06': {
+    id: 'SOLID-D06',
+    principle: 'D',
+    tier: 'signal',
+    severity: 'note',
+    title: 'Hidden Module-Level Mutable Singleton State',
+    shortDescription: 'Module mutates top-level singleton state inside exported functions, creating implicit global coupling.',
+  },
 });
 
 export function createFileIR(partial) {
@@ -138,10 +218,13 @@ export function createFileIR(partial) {
     isBarrel: Boolean(partial.isBarrel),
     isCompositionRoot: Boolean(partial.isCompositionRoot),
     imports: partial.imports ?? [],
+    reExports: partial.reExports ?? [],
     classes: partial.classes ?? [],
     interfaces: partial.interfaces ?? [],
     functions: partial.functions ?? [],
     switches: partial.switches ?? [],
+    ambientCouplings: partial.ambientCouplings ?? [],
+    mutableSingletons: partial.mutableSingletons ?? [],
     genericSignals: partial.genericSignals ?? [],
     inlineIgnores: partial.inlineIgnores ?? [],
   };
@@ -218,7 +301,7 @@ export function isTestFilePath(relPath) {
  * are treated as composition roots — nested feature barrels like src/services/billing/index.ts are NOT exempt.
  */
 export function isCompositionRootPath(relPath) {
-  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring)\.[^.]+$|(?:^|\/)(?:bin|scripts|commands|e2e|tooling)\/|(?:^|\/)(?:bootstrap|container|composition-root|runtime_builder|useStore|store)\.[^.]+$/i.test(
+  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring)\.[^.]+$|(?:^|\/)(?:bin|scripts|commands|e2e|tooling|docs)\/|(?:^|\/)(?:bootstrap|container|composition-root|runtime_builder|useStore|store)\.[^.]+$|(?:^|\/)services\/main\.[^.]+$/i.test(
     relPath,
   );
 }

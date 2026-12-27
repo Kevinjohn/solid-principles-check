@@ -252,3 +252,70 @@ export function isInfraAdapterClassName(name) {
     name ?? '',
   );
 }
+
+export function isDomainOrServicePath(relPath) {
+  const p = String(relPath ?? '');
+  if (/(?:^|\/)(?:controllers?|routes?|http|infra|infrastructure|adapters?|repositories?|commands?|config|start|providers?|e2e|bin|scripts|tests?|__tests__|fixtures|examples?)\//i.test(p)) {
+    return false;
+  }
+  return /(?:^|\/)(?:domain|core|services?|usecases?|use-cases?|policies|rules|application)\//i.test(p);
+}
+
+export function isCallbackOrHookTypeName(name) {
+  return /(?:Callbacks?|Hooks?|Listeners?|Handlers?|Events?|Observers?)$/u.test(name ?? '');
+}
+
+export const CONCRETE_PROVIDER_LITERALS = new Set([
+  'sqlite',
+  'sqlite3',
+  'better-sqlite3',
+  'pg',
+  'postgres',
+  'postgresql',
+  'mysql',
+  'mysql2',
+  'mariadb',
+  'mssql',
+  'mongodb',
+  'mongo',
+  'redis',
+  'ioredis',
+  'dynamodb',
+  's3',
+  'gcs',
+  'r2',
+  'stripe',
+  'paypal',
+  'braintree',
+  'sendgrid',
+  'postmark',
+  'ses',
+  'resend',
+  'smtp',
+  'mailgun',
+  'twilio',
+  'kafka',
+  'rabbitmq',
+  'sqs',
+  'pubsub',
+]);
+
+export const BUILTIN_ERROR_KEYS = new Set(['message', 'stack', 'code', 'cause', 'name', 'status', 'statusCode', 'errors']);
+
+export const AMBIENT_SINGLETON_PACKAGES = [
+  '@adonisjs/lucid/services/db',
+  '@adonisjs/core/services/app',
+  '@adonisjs/core/services/logger',
+  '@adonisjs/mail/services/main',
+  '@adonisjs/core/services/hash',
+  'next/headers',
+  'next/cache',
+  'next/navigation',
+];
+
+export function isAmbientSingletonSpecifier(specifier) {
+  if (!specifier) return false;
+  const lower = specifier.toLowerCase();
+  if (lower.startsWith('#start/env') || lower.endsWith('/env') || lower.endsWith('/env.js')) return true;
+  return AMBIENT_SINGLETON_PACKAGES.some((pkg) => lower === pkg || lower.startsWith(`${pkg}/`));
+}

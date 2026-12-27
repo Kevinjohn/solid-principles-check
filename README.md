@@ -134,25 +134,37 @@ Every false positive caught during real-world calibration becomes a permanent ne
 
 ---
 
-## Built-In Rules & Signals
+## Built-In Rules & Signals (25 Total)
 
 | ID | Principle | Tier | Summary |
 | :--- | :---: | :---: | :--- |
-| `SOLID-S01` | **S** | `signal` | Disjoint cohesion clusters (LCOM4 with `this.helper()` and `this[sym]()` edges) |
+| `SOLID-S01` | **S** | `signal` | Disjoint cohesion clusters (LCOM4 with `this.helper()`, `this[sym]()`, and `Class.helper(this)` edges) |
 | `SOLID-S02` | **S** | `signal` | Non-composition-root file mixes ≥3 architectural concern buckets (DB, HTTP, FS, UI, queue…) |
 | `SOLID-S03` | **S** | `signal` | File above seam-size prompt with ≥20% PR growth |
-| `SOLID-O01` | **O** | `signal` | Correlated shotgun-surgery switch growth across files or non-exhaustive switch ≥5 branches |
+| `SOLID-S04` | **S** | `signal` | Oversized + complex function/method (≥80 code lines AND cyclomatic complexity ≥12) |
+| `SOLID-S05` | **S** | `signal` | God constructor (≥7 injected deps) or high module fan-out (≥15 local runtime imports) |
+| `SOLID-S06` | **S** | `signal` | Disjoint functional module cohesion (≥6 exported functions forming disjoint dependency clusters) |
+| `SOLID-O01` | **O** | `signal` | Correlated shotgun-surgery `switch` / `if-else` expansion across files or non-exhaustive chain ≥5 branches |
 | `SOLID-O02` | **O** | `rule` | Consumer dispatches via ≥2 domain `instanceof` checks or control-flow `.constructor.name` |
+| `SOLID-O03` | **O** | `signal` | Business logic branches on hardcoded infrastructure providers (`sqlite`, `pg`, `mysql`, `s3`, `stripe`…) |
 | `SOLID-L01` | **L** | `law` | Concrete subtype/implementation throws `NotImplemented` / `Unsupported` on a contract method |
 | `SOLID-L02` | **L** | `law` | Contract override suppresses compatibility (`@ts-expect-error`, `@ts-ignore`, unsafe `any` return cast) |
 | `SOLID-L03` | **L** | `signal` | Confirmed contract method ignores declared parameter(s) |
+| `SOLID-L04` | **L** | `rule` | Caller probes capabilities (`'method' in dep` / `typeof dep.method === 'function'`) on a behavioral contract |
+| `SOLID-L05` | **L** | `signal` | Subclass overrides a base class method with an empty no-op body |
 | `SOLID-I01` | **I** | `rule` | Class implements an interface with empty no-op contract methods |
-| `SOLID-I02` | **I** | `signal` | Function depends on wide behavioral interface (≥8 members) while reading ≤2 |
+| `SOLID-I02` | **I** | `signal` | Function depends on wide behavioral interface (≥8 members, barrel & alias resolved) while reading ≤2 |
 | `SOLID-I03` | **I** | `signal` | Exported behavioral interface declares ≥10 methods |
+| `SOLID-I04` | **I** | `signal` | Behavioral interface marks ≥3 methods optional (≥30% optional ratio) |
+| `SOLID-I05` | **I** | `signal` | Public function accepts ≥2 boolean control-flag parameters or ≥6 positional parameters |
 | `SOLID-D01` | **D** | `law` | PR introduces a new runtime dependency edge participating in a circular dependency |
 | `SOLID-D02` | **D** | `law` | Import violates optional layer boundary rules in `solid.config.json` |
 | `SOLID-D03` | **D** | `signal` | Business-logic unit directly instantiates a volatile I/O client instead of injecting it |
 | `SOLID-D04` | **D** | `signal` | High-fan-in stable module newly depends on an unstable leaf module |
+| `SOLID-D05` | **D** | `signal` | Domain/service module directly reads `process.env`, calls `fetch`, or imports ambient singletons |
+| `SOLID-D06` | **D** | `signal` | Module mutates top-level singleton state (`let` or `Map`/`Set`) inside functions |
+
+For chaining signal-gated Layer 2 LLM review directly in GitHub Actions (spending $0 on clean PRs), see [`docs/CI-LLM-REVIEW.md`](docs/CI-LLM-REVIEW.md).
 
 ---
 

@@ -66,6 +66,12 @@ outputs:
   json-file:
     description: 'Path to the generated JSON report.'
     value: ${{ steps.run.outputs.json_file }}
+  signals-file:
+    description: 'Path to the generated Layer 2 prepareContext signals.json bundle.'
+    value: ${{ steps.run.outputs.signals_file }}
+  recommended-review-mode:
+    description: 'Recommended Layer 2 semantic review mode: skip-clean | single-pass | sharded-by-subsystem.'
+    value: ${{ steps.run.outputs.recommended_review_mode }}
 
 runs:
   using: 'composite'
@@ -104,9 +110,10 @@ runs:
       run: |
         WORK_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/solid-principles-check-XXXXXX")
         JSON_OUT="${WORK_DIR}/report.json"
+        SIGNALS_OUT="${WORK_DIR}/signals.json"
         MD_OUT="${WORK_DIR}/comment.md"
 
-        ARGS=(check --target "$INPUT_TARGET" --json-out "$JSON_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
+        ARGS=(check --target "$INPUT_TARGET" --json-out "$JSON_OUT" --prepare-out "$SIGNALS_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
 
         if [ -n "$INPUT_FAIL_ON" ]; then
           ARGS+=(--fail-on "$INPUT_FAIL_ON")
@@ -139,11 +146,13 @@ runs:
               `signals=${r.summary.signals}`,
               `suppressed=${r.summary.suppressed}`,
               `should_fail=${r.shouldFail}`,
+              `recommended_review_mode=${r.prepareContext?.recommendedReviewMode ?? "skip-clean"}`,
               `json_file=${process.argv[1]}`,
-              `markdown_file=${process.argv[2]}`
+              `markdown_file=${process.argv[2]}`,
+              `signals_file=${process.argv[3]}`
             ];
             fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-          ' "$JSON_OUT" "$MD_OUT"
+          ' "$JSON_OUT" "$MD_OUT" "$SIGNALS_OUT"
         fi
 
         if [ -f "$MD_OUT" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
