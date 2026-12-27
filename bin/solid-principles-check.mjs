@@ -2,13 +2,15 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { checkSolid, formatReport, RULE_CATALOG } from '../src/index.mjs';
+import { checkSolid, formatReport, formatRuleExplanation, reviewSolid, RULE_CATALOG } from '../src/index.mjs';
 
 const HELP_TEXT = `solid-principles-check — Framework-agnostic SOLID principles PR checker
 
 Usage:
   solid-principles-check check [options]
+  solid-principles-check review [options]
   solid-principles-check prepare [options]
+  solid-principles-check explain <RULE-ID>
   solid-principles-check rules
   solid-principles-check init [--target <dir>] [--force]
 
@@ -24,6 +26,14 @@ Options:
   --json-out <file>       Also write JSON report to file
   --prepare-out <file>    Also write full prepareContext signal bundle for Layer 2 review
   --fail-on <mode>        Exit 1 policy: none | error | warning (default: config or none)
+
+Layer 2 review options (for "review" command):
+  --provider <name>       LLM provider: auto | anthropic | openai | gemini | openai-compatible
+  --model <name>          Model override (or set SOLID_LLM_MODEL)
+  --api-key <key>         API key override (prefer ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / SOLID_LLM_API_KEY)
+  --base-url <url>        Custom base URL for OpenAI-compatible endpoints (e.g. Ollama, OpenRouter)
+  --force-llm             Run Layer 2 LLM passes even when Layer 1 recommends skip-clean
+
   -h, --help              Show this help message
 `;
 
@@ -70,8 +80,37 @@ async function handleInit(targetDir, force) {
   process.stdout.write(`Created ${dest}\n`);
 }
 
-async function main() {
-  const { positionals, values } = parseArgs({
+function handleExplain(ruleArg) {
+  if (!ruleArg) {
+    process.stderr.write('Usage: solid-principles-check explain <RULE-ID> (e.g. SOLID-D01)\n');
+    process.exitCode = 2;
+    return;
+  }
+  const formatted = formatRuleExplanation(ruleArg);
+  if (!formatted) {
+    process.stderr.write(`Unknown rule ID "${ruleArg}". Run "solid-principles-check rules" to list valid IDs.\n`);
+    process.exitCode = 2;
+    return;
+  }
+  process.stdout.write(formatted);
+}
+
+async function writeReports(result, primaryFormat, values) {
+  const primaryOutput = formatReport(primaryFormat, result);
+  if (values.out) {
+    await writeOutput(values.out, primaryOutput);
+  } else {
+    process.stdout.write(primaryOutput);
+  }
+
+  if (values['sarif-out']) await writeOutput(values['sarif-out'], formatReport('sarif', result));
+  if (values['markdown-out']) await writeOutput(values['markdown-out'], formatReport('markdown', result));
+  if (values['json-out']) await writeOutput(values['json-out'], formatReport('json', result));
+  if (values['prepare-out']) await writeOutput(values['prepare-out'], formatReport('json', result));
+}
+
+function parseCliArgs() {
+  return parseArgs({
     allowPositionals: true,
     options: {
       target: { type: 'string', default: process.cwd() },
@@ -85,39 +124,18 @@ async function main() {
       'json-out': { type: 'string' },
       'prepare-out': { type: 'string' },
       'fail-on': { type: 'string' },
+      provider: { type: 'string', default: 'auto' },
+      model: { type: 'string' },
+      'api-key': { type: 'string' },
+      'base-url': { type: 'string' },
+      'force-llm': { type: 'boolean', default: false },
       force: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
+}
 
-  if (positionals.length > 1) {
-    process.stderr.write(`Unexpected extra positional argument(s): ${positionals.slice(1).join(' ')}\n`);
-    process.exitCode = 2;
-    return;
-  }
-
-  const command = positionals[0] ?? 'check';
-  if (values.help || command === 'help') {
-    process.stdout.write(HELP_TEXT);
-    return;
-  }
-
-  if (command === 'rules') {
-    process.stdout.write(formatRulesTable());
-    return;
-  }
-
-  if (command === 'init') {
-    await handleInit(values.target, values.force);
-    return;
-  }
-
-  if (command !== 'check' && command !== 'prepare') {
-    process.stderr.write(`Unknown command "${command}". Run with --help for usage.\n`);
-    process.exitCode = 2;
-    return;
-  }
-
+async function runAnalysisCommand(command, values) {
   if (values.all && values.diff) {
     process.stderr.write('Cannot combine --all with --diff. Choose one scope.\n');
     process.exitCode = 2;
@@ -126,40 +144,67 @@ async function main() {
 
   const isPrepare = command === 'prepare';
   const primaryFormat = isPrepare ? 'json' : values.format;
-
-  const result = await checkSolid({
+  const baseOptions = {
     repoRoot: values.target,
     diffSpec: values.diff ?? null,
     scanAll: values.all,
     configPath: values.config ?? null,
     failOn: values['fail-on'],
     includePrepareContext: isPrepare || Boolean(values['prepare-out']),
-  });
+  };
 
-  const primaryOutput = formatReport(primaryFormat, result);
+  const result =
+    command === 'review'
+      ? await reviewSolid({
+          ...baseOptions,
+          provider: values.provider,
+          model: values.model ?? null,
+          apiKey: values['api-key'] ?? null,
+          baseUrl: values['base-url'] ?? null,
+          forceLlm: values['force-llm'],
+        })
+      : await checkSolid(baseOptions);
 
-  if (values.out) {
-    await writeOutput(values.out, primaryOutput);
-  } else {
-    process.stdout.write(primaryOutput);
-  }
-
-  if (values['sarif-out']) {
-    await writeOutput(values['sarif-out'], formatReport('sarif', result));
-  }
-  if (values['markdown-out']) {
-    await writeOutput(values['markdown-out'], formatReport('markdown', result));
-  }
-  if (values['json-out']) {
-    await writeOutput(values['json-out'], formatReport('json', result));
-  }
-  if (values['prepare-out']) {
-    await writeOutput(values['prepare-out'], formatReport('json', result));
-  }
-
+  await writeReports(result, primaryFormat, values);
   if (!isPrepare && result.shouldFail) {
     process.exitCode = 1;
   }
+}
+
+async function main() {
+  const { positionals, values } = parseCliArgs();
+  const command = positionals[0] ?? 'check';
+  const maxPositionals = command === 'explain' ? 2 : 1;
+
+  if (positionals.length > maxPositionals) {
+    process.stderr.write(`Unexpected extra positional argument(s): ${positionals.slice(maxPositionals).join(' ')}\n`);
+    process.exitCode = 2;
+    return;
+  }
+
+  if (values.help || command === 'help') {
+    process.stdout.write(HELP_TEXT);
+    return;
+  }
+  if (command === 'rules') {
+    process.stdout.write(formatRulesTable());
+    return;
+  }
+  if (command === 'explain') {
+    handleExplain(positionals[1]);
+    return;
+  }
+  if (command === 'init') {
+    await handleInit(values.target, values.force);
+    return;
+  }
+  if (command !== 'check' && command !== 'prepare' && command !== 'review') {
+    process.stderr.write(`Unknown command "${command}". Run with --help for usage.\n`);
+    process.exitCode = 2;
+    return;
+  }
+
+  await runAnalysisCommand(command, values);
 }
 
 main().catch((error) => {

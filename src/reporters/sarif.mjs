@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { ruleDocUrl } from '../core/explain.mjs';
 import { RULE_CATALOG } from '../core/ir.mjs';
 
 const PKG_VERSION = (() => {
@@ -28,6 +29,7 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
   const rules = Object.values(RULE_CATALOG).map((meta) => ({
     id: meta.id,
     name: meta.title.replace(/[^A-Za-z0-9]/g, ''),
+    helpUri: ruleDocUrl(meta.id),
     shortDescription: { text: meta.title },
     fullDescription: { text: meta.shortDescription },
     defaultConfiguration: { level: mapSarifLevel(meta.tier) },
@@ -69,6 +71,8 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
       properties: {
         principle: finding.principle,
         tier: finding.tier,
+        source: finding.source ?? 'mechanical',
+        verdict: finding.verdict ?? 'mechanical',
         delta: finding.delta,
         symbol: finding.symbol,
       },

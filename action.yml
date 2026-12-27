@@ -1,5 +1,5 @@
 name: 'SOLID Principles Check'
-description: 'Framework-agnostic mechanical SOLID principles PR check with truthful git delta scoping, sticky PR summary, and SARIF annotations.'
+description: 'Framework-agnostic mechanical SOLID principles PR check with truthful git delta scoping, sticky PR summary, SARIF annotations, and optional 2-pass Layer 2 AI review.'
 author: 'Kevinjohn'
 
 branding:
@@ -32,13 +32,33 @@ inputs:
     required: false
     default: 'true'
   comment-on-clean:
-    description: 'Create a new PR comment even when there are zero findings or signals.'
+    description: 'Create a new PR comment even when there are zero findings, signals, or resolved items.'
     required: false
     default: 'false'
   sarif-file:
     description: 'Path where the SARIF 2.1.0 report will be written.'
     required: false
     default: 'solid-principles-check.sarif'
+  llm-review:
+    description: 'Enable opt-in 2-pass Layer 2 semantic SOLID review (Reviewer -> Fresh Hostile Verifier). Skips at $0 on clean PRs.'
+    required: false
+    default: 'false'
+  llm-provider:
+    description: 'Layer 2 LLM provider: auto | anthropic | openai | gemini | openai-compatible.'
+    required: false
+    default: 'auto'
+  llm-model:
+    description: 'Optional model override for Layer 2 LLM review.'
+    required: false
+    default: ''
+  llm-api-key:
+    description: 'API key for Layer 2 LLM review (passed via environment variable, never CLI args).'
+    required: false
+    default: ''
+  llm-base-url:
+    description: 'Optional base URL for OpenAI-compatible Layer 2 endpoints.'
+    required: false
+    default: ''
   token:
     description: 'GitHub token used for posting the sticky PR comment.'
     required: false
@@ -57,6 +77,9 @@ outputs:
   suppressed:
     description: 'Number of findings suppressed by documented departures.'
     value: ${{ steps.run.outputs.suppressed }}
+  resolved:
+    description: 'Number of pre-existing SOLID findings eliminated by this PR.'
+    value: ${{ steps.run.outputs.resolved }}
   should-fail:
     description: 'Whether the configured fail-on threshold was exceeded (true/false).'
     value: ${{ steps.run.outputs.should_fail }}
@@ -105,6 +128,11 @@ runs:
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_LLM_REVIEW: ${{ inputs.llm-review }}
+        INPUT_LLM_PROVIDER: ${{ inputs.llm-provider }}
+        INPUT_LLM_MODEL: ${{ inputs.llm-model }}
+        SOLID_LLM_API_KEY: ${{ inputs.llm-api-key }}
+        SOLID_LLM_BASE_URL: ${{ inputs.llm-base-url }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
@@ -113,7 +141,21 @@ runs:
         SIGNALS_OUT="${WORK_DIR}/signals.json"
         MD_OUT="${WORK_DIR}/comment.md"
 
-        ARGS=(check --target "$INPUT_TARGET" --json-out "$JSON_OUT" --prepare-out "$SIGNALS_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
+        SUBCMD="check"
+        if [ "$INPUT_LLM_REVIEW" = "true" ]; then
+          SUBCMD="review"
+        fi
+
+        ARGS=("$SUBCMD" --target "$INPUT_TARGET" --json-out "$JSON_OUT" --prepare-out "$SIGNALS_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
+
+        if [ "$SUBCMD" = "review" ]; then
+          if [ -n "$INPUT_LLM_PROVIDER" ]; then
+            ARGS+=(--provider "$INPUT_LLM_PROVIDER")
+          fi
+          if [ -n "$INPUT_LLM_MODEL" ]; then
+            ARGS+=(--model "$INPUT_LLM_MODEL")
+          fi
+        fi
 
         if [ -n "$INPUT_FAIL_ON" ]; then
           ARGS+=(--fail-on "$INPUT_FAIL_ON")
@@ -145,6 +187,7 @@ runs:
               `rules=${r.summary.rules}`,
               `signals=${r.summary.signals}`,
               `suppressed=${r.summary.suppressed}`,
+              `resolved=${r.summary.resolved ?? 0}`,
               `should_fail=${r.shouldFail}`,
               `recommended_review_mode=${r.prepareContext?.recommendedReviewMode ?? "skip-clean"}`,
               `json_file=${process.argv[1]}`,

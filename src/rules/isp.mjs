@@ -6,6 +6,85 @@ import {
   LIFECYCLE_HOOK_NAMES,
 } from '../core/taxonomy.mjs';
 
+/**
+ * Data-driven ISP role clustering: scans every non-test caller of an exported
+ * behavioral interface across the repository and groups co-used methods into
+ * disjoint caller roles to suggest concrete interface splits.
+ */
+export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
+  const ifaceMethodSet = new Set(iface.methods);
+  const callerUsages = [];
+
+  for (const file of headIR.files) {
+    if (file.isTest || file.isGenerated) continue;
+    for (const fn of file.functions) {
+      for (const param of fn.params) {
+        if (!param.typeName || param.isForwarded) continue;
+        const resolved = resolveSymbolInScope(file, param.typeName, headIR);
+        if (!resolved || resolved.kind !== 'interface') continue;
+        if (resolved.file.path !== ownerFilePath || resolved.decl.name !== iface.name) continue;
+
+        const methodsUsed = param.memberReads.filter((m) => ifaceMethodSet.has(m));
+        if (methodsUsed.length === 0) continue;
+        callerUsages.push({
+          caller: `${file.path}:${fn.name}`,
+          methods: [...new Set(methodsUsed)],
+        });
+      }
+    }
+  }
+
+  if (callerUsages.length < 2) return null;
+
+  // Build undirected co-usage graph over accessed methods.
+  const adj = new Map();
+  for (const usage of callerUsages) {
+    for (const m of usage.methods) {
+      if (!adj.has(m)) adj.set(m, new Set());
+    }
+    for (let i = 0; i < usage.methods.length; i += 1) {
+      for (let j = i + 1; j < usage.methods.length; j += 1) {
+        adj.get(usage.methods[i]).add(usage.methods[j]);
+        adj.get(usage.methods[j]).add(usage.methods[i]);
+      }
+    }
+  }
+
+  const visited = new Set();
+  const roles = [];
+  for (const method of adj.keys()) {
+    if (visited.has(method)) continue;
+    const queue = [method];
+    visited.add(method);
+    const group = [];
+    while (queue.length > 0) {
+      const curr = queue.shift();
+      group.push(curr);
+      for (const next of adj.get(curr)) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    group.sort();
+    const groupSet = new Set(group);
+    const callerCount = callerUsages.filter((u) => u.methods.some((m) => groupSet.has(m))).length;
+    roles.push({ methods: group, callerCount });
+  }
+
+  if (roles.length < 2) return null;
+  roles.sort((a, b) => b.callerCount - a.callerCount || b.methods.length - a.methods.length);
+  return { totalCallSites: callerUsages.length, roles };
+}
+
+function formatRoleSplitSuggestion(roleData) {
+  const parts = roleData.roles.map(
+    (r, idx) => `Role ${idx + 1} (${r.callerCount} caller${r.callerCount === 1 ? '' : 's'}): [${r.methods.join(', ')}]`,
+  );
+  return `Observed ${roleData.roles.length} disjoint caller roles across ${roleData.totalCallSites} call sites — split along: ${parts.join(' vs ')}.`;
+}
+
 export const ispNoopImplementationRule = Object.freeze({
   id: 'SOLID-I01',
   handlesOwnDelta: false,
@@ -119,6 +198,14 @@ export const ispBloatedInterfaceRule = Object.freeze({
         if (!iface.exported || iface.isDataOnly || iface.isOptionsLike) continue;
         if (iface.methods.length < maxMethods) continue;
 
+        const roleData = computeCallerRoleClusters(file.path, iface, headIR);
+        const minimalRefactor = roleData
+          ? formatRoleSplitSuggestion(roleData)
+          : 'Split into smaller role-focused interfaces (e.g. Reader / Writer) that callers can compose as needed.';
+        const evidence = roleData
+          ? roleData.roles.map((r, i) => `Role ${i + 1} (${r.callerCount} callers): [${r.methods.join(', ')}]`)
+          : [];
+
         findings.push(
           createFinding({
             ruleId: 'SOLID-I03',
@@ -128,11 +215,14 @@ export const ispBloatedInterfaceRule = Object.freeze({
             symbol: iface.name,
             worseningMetric: iface.methods.length,
             message: `Exported contract "${iface.name}" declares ${iface.methods.length} methods (threshold ${maxMethods}).`,
+            evidence,
             whyItHurts:
               'Wide behavioral interfaces couple every implementor and test double to unrelated operations.',
-            minimalRefactor:
-              'Split into smaller role-focused interfaces (e.g. Reader / Writer) that callers can compose as needed.',
-            metrics: { methodCount: iface.methods.length },
+            minimalRefactor,
+            metrics: {
+              methodCount: iface.methods.length,
+              ...(roleData ? { callerRoles: roleData.roles, totalCallSites: roleData.totalCallSites } : {}),
+            },
           }),
         );
       }
@@ -161,6 +251,11 @@ export const ispOptionalMethodsRule = Object.freeze({
         if (optionalCount < minOptional || totalMethods === 0) continue;
         if (optionalCount / totalMethods < 0.3) continue;
 
+        const roleData = computeCallerRoleClusters(file.path, iface, headIR);
+        const minimalRefactor = roleData
+          ? formatRoleSplitSuggestion(roleData)
+          : 'Split opt-in capabilities into separate role interfaces that implementors compose only when supported.';
+
         findings.push(
           createFinding({
             ruleId: 'SOLID-I04',
@@ -170,11 +265,17 @@ export const ispOptionalMethodsRule = Object.freeze({
             symbol: iface.name,
             worseningMetric: optionalCount,
             message: `Behavioral interface "${iface.name}" marks ${optionalCount} of ${totalMethods} methods optional (${iface.optionalMethods.join(', ')}).`,
+            evidence: roleData
+              ? roleData.roles.map((r, i) => `Role ${i + 1} (${r.callerCount} callers): [${r.methods.join(', ')}]`)
+              : [],
             whyItHurts:
               'Many optional methods on a behavioral contract force callers to guard against missing methods and signal unsegregated capabilities.',
-            minimalRefactor:
-              'Split opt-in capabilities into separate role interfaces that implementors compose only when supported.',
-            metrics: { optionalMethods: optionalCount, totalMethods },
+            minimalRefactor,
+            metrics: {
+              optionalMethods: optionalCount,
+              totalMethods,
+              ...(roleData ? { callerRoles: roleData.roles } : {}),
+            },
           }),
         );
       }

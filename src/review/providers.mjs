@@ -1,0 +1,165 @@
+/**
+ * Zero-dependency, provider-agnostic LLM JSON client for Layer 2 semantic SOLID review.
+ * Supports Anthropic, OpenAI, Google Gemini, and any OpenAI-compatible endpoint (Ollama, OpenRouter, vLLM).
+ */
+
+const DEFAULT_MODELS = Object.freeze({
+  anthropic: 'claude-sonnet-4-20250514',
+  openai: 'gpt-4.1',
+  gemini: 'gemini-2.5-pro',
+  'openai-compatible': 'llama3.3',
+});
+
+export function extractJsonObject(rawText) {
+  const trimmed = String(rawText ?? '').trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace === -1 || lastBrace === -1 || lastBrace < firstBrace) {
+    throw new Error('LLM response did not contain a valid JSON object.');
+  }
+  return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+}
+
+export function resolveProviderConfig({
+  provider = 'auto',
+  model = null,
+  apiKey = null,
+  baseUrl = null,
+  env = process.env,
+} = {}) {
+  const effectiveBaseUrl = baseUrl || env.SOLID_LLM_BASE_URL || null;
+  let chosen = provider;
+
+  if (!chosen || chosen === 'auto') {
+    if (effectiveBaseUrl) chosen = 'openai-compatible';
+    else if (apiKey && env.SOLID_LLM_PROVIDER) chosen = env.SOLID_LLM_PROVIDER;
+    else if (env.ANTHROPIC_API_KEY) chosen = 'anthropic';
+    else if (env.OPENAI_API_KEY) chosen = 'openai';
+    else if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) chosen = 'gemini';
+    else {
+      throw new Error(
+        'No LLM provider configured. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or SOLID_LLM_BASE_URL (or pass --provider / --api-key).',
+      );
+    }
+  }
+
+  if (!Object.hasOwn(DEFAULT_MODELS, chosen)) {
+    throw new Error(
+      `Unsupported LLM provider "${chosen}". Expected one of: auto, ${Object.keys(DEFAULT_MODELS).join(', ')}.`,
+    );
+  }
+
+  let resolvedKey = apiKey || env.SOLID_LLM_API_KEY || null;
+  if (!resolvedKey) {
+    if (chosen === 'anthropic') resolvedKey = env.ANTHROPIC_API_KEY ?? null;
+    else if (chosen === 'openai') resolvedKey = env.OPENAI_API_KEY ?? null;
+    else if (chosen === 'gemini') resolvedKey = env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY ?? null;
+  }
+
+  if (chosen !== 'openai-compatible' && !resolvedKey) {
+    throw new Error(`Missing API key for provider "${chosen}".`);
+  }
+
+  const resolvedUrl =
+    chosen === 'openai-compatible'
+      ? (effectiveBaseUrl || 'http://127.0.0.1:11434/v1').replace(/\/$/, '')
+      : effectiveBaseUrl?.replace(/\/$/, '') || null;
+
+  return {
+    provider: chosen,
+    model: model || env.SOLID_LLM_MODEL || DEFAULT_MODELS[chosen],
+    apiKey: resolvedKey,
+    baseUrl: resolvedUrl,
+  };
+}
+
+async function callAnthropic({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
+  const url = `${baseUrl || 'https://api.anthropic.com'}/v1/messages`;
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    signal: AbortSignal.timeout(90_000),
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens,
+      temperature: 0,
+      system,
+      messages: [{ role: 'user', content: user }],
+    }),
+  });
+  if (!res.ok) throw new Error(`Anthropic API ${res.status}: ${await res.text()}`);
+  const data = await res.json();
+  const text = (data.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+  return extractJsonObject(text);
+}
+
+async function callOpenAiStyle({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
+  const url = `${baseUrl || 'https://api.openai.com/v1'}/chat/completions`;
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    signal: AbortSignal.timeout(90_000),
+    headers,
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      max_tokens: maxTokens,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`OpenAI-compatible API ${res.status}: ${await res.text()}`);
+  const data = await res.json();
+  const text = data.choices?.[0]?.message?.content ?? '';
+  return extractJsonObject(text);
+}
+
+async function callGemini({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
+  const root = baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
+  const url = `${root}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    signal: AbortSignal.timeout(90_000),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens: maxTokens,
+        responseMimeType: 'application/json',
+      },
+    }),
+  });
+  if (!res.ok) throw new Error(`Gemini API ${res.status}: ${await res.text()}`);
+  const data = await res.json();
+  const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('\n') ?? '';
+  return extractJsonObject(text);
+}
+
+export function createLlmClient(config, fetchImpl = fetch) {
+  return {
+    provider: config.provider,
+    model: config.model,
+    async callJson({ system, user, maxTokens = 4096 }) {
+      if (config.provider === 'anthropic') {
+        return callAnthropic({ ...config, system, user, maxTokens, fetchImpl });
+      }
+      if (config.provider === 'gemini') {
+        return callGemini({ ...config, system, user, maxTokens, fetchImpl });
+      }
+      return callOpenAiStyle({ ...config, system, user, maxTokens, fetchImpl });
+    },
+  };
+}

@@ -12,10 +12,40 @@ function formatLocation(finding) {
     : `${finding.file}:${finding.line}`;
 }
 
-function tierBadge(tier, color) {
-  if (tier === 'law') return paint('1;31', '[LAW]', color);
-  if (tier === 'rule') return paint('1;33', '[RULE]', color);
-  return paint('1;36', '[SIGNAL]', color);
+function tierBadge(finding, color) {
+  const base =
+    finding.tier === 'law'
+      ? paint('1;31', '[LAW]', color)
+      : finding.tier === 'rule'
+        ? paint('1;33', '[RULE]', color)
+        : paint('1;36', '[SIGNAL]', color);
+
+  if (finding.source !== 'llm') return base;
+  const tag = finding.verdict === 'verified' ? '[LLM:verified]' : '[LLM:low]';
+  return `${base} ${paint('1;35', tag, color)}`;
+}
+
+function formatLlmLine(llmReview, color) {
+  if (!llmReview) return null;
+  const label = `${llmReview.provider}/${llmReview.model}`;
+  if (llmReview.skipped) {
+    return paint('2', `LLM review (${label}): skipped (${llmReview.reason ?? 'clean'}) — $0`, color);
+  }
+  return paint(
+    '35',
+    `LLM review (${label}): ${llmReview.passes} pass(es), ${llmReview.verifiedCount} verified, ${llmReview.disprovedCount} disproved`,
+    color,
+  );
+}
+
+function appendResolvedSection(lines, resolved, color) {
+  if (!Array.isArray(resolved) || resolved.length === 0) return;
+  lines.push('');
+  lines.push(paint('1;32', `Resolved in this PR (${resolved.length}):`, color));
+  for (const r of resolved) {
+    const loc = paint('2', `${r.file}:${r.line}`, color);
+    lines.push(`  ${paint('32', '✓', color)} ${r.ruleId} (${r.principle}) ${loc} — ${r.message}`);
+  }
 }
 
 export function formatTerminalReport(result) {
@@ -28,17 +58,21 @@ export function formatTerminalReport(result) {
       ? `diff ${result.diff?.baseRef ?? 'HEAD'}..${result.diff?.headRef ?? 'WORKTREE'} (${result.changedFiles.length} changed file(s)${timing})`
       : `full scan (${result.analyzedFiles ?? result.discoveredFiles ?? 0} analyzed file(s)${timing})`;
 
+  const resolvedSuffix = summary.resolved > 0 ? `, ${summary.resolved} resolved` : '';
   lines.push(`${paint('1', 'solid-principles-check', color)} — ${scopeDesc}`);
   lines.push(
-    `Summary: ${summary.laws} law(s), ${summary.rules} rule(s), ${summary.signals} signal(s), ${summary.suppressed} departure(s) | fail-on: ${result.failOn}`,
+    `Summary: ${summary.laws} law(s), ${summary.rules} rule(s), ${summary.signals} signal(s), ${summary.suppressed} departure(s)${resolvedSuffix} | fail-on: ${result.failOn}`,
   );
+
+  const llmLine = formatLlmLine(result.llmReview, color);
+  if (llmLine) lines.push(llmLine);
 
   if (result.findings.length === 0) {
     lines.push(paint('32', 'No active SOLID findings detected in scope.', color));
   } else {
     lines.push('');
     for (const f of result.findings) {
-      const badge = tierBadge(f.tier, color);
+      const badge = tierBadge(f, color);
       const loc = paint('2', formatLocation(f), color);
       lines.push(`${badge} ${paint('1', f.ruleId, color)} (${f.principle}) ${loc}`);
       lines.push(`  ${f.message}`);
@@ -47,6 +81,8 @@ export function formatTerminalReport(result) {
       }
     }
   }
+
+  appendResolvedSection(lines, result.resolved, color);
 
   if (result.suppressed.length > 0) {
     lines.push('');

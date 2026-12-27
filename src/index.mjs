@@ -1,16 +1,20 @@
 /**
  * Composition root for solid-principles-check.
- * Wires default adapters, rules, and reporters into the pure core runner.
+ * Wires default adapters, rules, reporters, and the Layer 2 review engine into the pure core runner.
  */
 
 import { genericAdapter } from './adapters/generic/index.mjs';
 import { AdapterRegistry } from './adapters/registry.mjs';
 import { tsJsAdapter } from './adapters/ts-js/index.mjs';
 import { DEFAULT_CONFIG, loadConfig, mergeConfig } from './core/config.mjs';
+import { explainRule, formatRuleExplanation, ruleDocUrl } from './core/explain.mjs';
 import { RULE_CATALOG } from './core/ir.mjs';
 import { runSolidCheck } from './core/runner.mjs';
 import { formatReport, STICKY_COMMENT_MARKER } from './reporters/index.mjs';
+import { loadDefaultRubrics, runTwoPassReview } from './review/engine.mjs';
+import { createLlmClient, extractJsonObject, resolveProviderConfig } from './review/providers.mjs';
 import { DEFAULT_RULES } from './rules/index.mjs';
+import { computeCallerRoleClusters } from './rules/isp.mjs';
 
 export function createDefaultRegistry() {
   return new AdapterRegistry().register(tsJsAdapter).register(genericAdapter);
@@ -31,15 +35,51 @@ export async function checkSolid(options = {}) {
   });
 }
 
+export async function reviewSolid(options = {}) {
+  const baseResult = await checkSolid({
+    ...options,
+    includePrepareContext: true,
+  });
+
+  const llmClient =
+    options.llmClient ??
+    createLlmClient(
+      resolveProviderConfig({
+        provider: options.provider ?? 'auto',
+        model: options.model ?? null,
+        apiKey: options.apiKey ?? null,
+        baseUrl: options.baseUrl ?? null,
+      }),
+      options.fetchImpl,
+    );
+
+  const rubricsText = options.rubricsText ?? (await loadDefaultRubrics());
+  return runTwoPassReview({
+    baseResult,
+    llmClient,
+    rubricsText,
+    force: Boolean(options.forceLlm),
+  });
+}
+
 export {
   AdapterRegistry,
+  computeCallerRoleClusters,
+  createLlmClient,
   DEFAULT_CONFIG,
   DEFAULT_RULES,
+  explainRule,
+  extractJsonObject,
   formatReport,
+  formatRuleExplanation,
   genericAdapter,
   loadConfig,
+  loadDefaultRubrics,
   mergeConfig,
+  resolveProviderConfig,
   RULE_CATALOG,
+  ruleDocUrl,
+  runTwoPassReview,
   STICKY_COMMENT_MARKER,
   tsJsAdapter,
 };

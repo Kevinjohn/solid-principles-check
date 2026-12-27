@@ -1,3 +1,5 @@
+import { ruleDocUrl } from '../core/explain.mjs';
+
 export const STICKY_COMMENT_MARKER = '<!-- solid-principles-check -->';
 const MAX_MARKDOWN_CHARS = 60000;
 
@@ -23,6 +25,10 @@ function formatCodeSpan(value) {
   return `\`${safe}\``;
 }
 
+function formatRuleLink(ruleId) {
+  return `[${formatCodeSpan(ruleId)}](${ruleDocUrl(ruleId)})`;
+}
+
 function formatLocation(finding) {
   return formatCodeSpan(`${finding.file}:${finding.line}`);
 }
@@ -33,17 +39,60 @@ function renderFindingsTable(items) {
     '| :--- | :---: | :--- | :--- |',
   ];
   for (const f of items) {
+    const llmTag = f.source === 'llm' ? (f.verdict === 'verified' ? ' _(AI verified)_' : ' _(AI note)_') : '';
     rows.push(
-      `| ${formatCodeSpan(f.ruleId)} | **${sanitizeText(f.principle)}** | ${formatLocation(f)} | ${sanitizeText(f.message)} |`,
+      `| ${formatRuleLink(f.ruleId)} | **${sanitizeText(f.principle)}** | ${formatLocation(f)} | ${sanitizeText(f.message)}${llmTag} |`,
     );
   }
   return rows.join('\n');
+}
+
+function appendResolvedBlock(lines, resolved) {
+  if (!Array.isArray(resolved) || resolved.length === 0) return;
+  lines.push(`### Resolved SOLID Debt (${resolved.length})`);
+  lines.push('');
+  lines.push('Nice work — this change eliminated pre-existing SOLID findings:');
+  lines.push('');
+  for (const r of resolved) {
+    lines.push(
+      `- ${formatRuleLink(r.ruleId)} (**${sanitizeText(r.principle)}**) ${formatLocation(r)} — ${sanitizeText(r.message)}`,
+    );
+  }
+  lines.push('');
+}
+
+function appendLlmReviewBlock(lines, llmReview) {
+  if (!llmReview) return;
+  const label = formatCodeSpan(`${llmReview.provider}/${llmReview.model}`);
+  if (llmReview.skipped) {
+    lines.push(`_Layer 2 AI review (${label}): skipped (${sanitizeText(llmReview.reason ?? 'clean')})._`);
+    lines.push('');
+    return;
+  }
+
+  lines.push(
+    `_Layer 2 AI review (${label}): ${llmReview.passes} pass(es) — ${llmReview.verifiedCount} verified, ${llmReview.disprovedCount} disproved by hostile verifier._`,
+  );
+  lines.push('');
+
+  if (Array.isArray(llmReview.dismissedSignals) && llmReview.dismissedSignals.length > 0) {
+    lines.push('<details>');
+    lines.push(`<summary>Dismissed / Disproved Signals (${llmReview.dismissedSignals.length})</summary>`);
+    lines.push('');
+    for (const d of llmReview.dismissedSignals) {
+      const loc = d.file ? ` ${formatCodeSpan(`${d.file}:${d.line ?? 1}`)}` : '';
+      lines.push(`- ${formatRuleLink(d.ruleId ?? 'SOLID-S01')}${loc} — ${sanitizeText(d.reason)}`);
+    }
+    lines.push('</details>');
+    lines.push('');
+  }
 }
 
 export function formatMarkdownReport(result) {
   const { summary } = result;
   const hardFindings = result.findings.filter((f) => f.tier === 'law' || f.tier === 'rule');
   const signals = result.findings.filter((f) => f.tier === 'signal');
+  const resolved = result.resolved ?? [];
 
   const lines = [STICKY_COMMENT_MARKER, '## SOLID Principles Check', ''];
 
@@ -52,10 +101,11 @@ export function formatMarkdownReport(result) {
       ? `Scoped to **${result.changedFiles.length}** changed file(s) (${formatCodeSpan(`${result.diff?.baseRef ?? 'base'}..${result.diff?.headRef ?? 'HEAD'}`)}).`
       : `Full scan across **${result.analyzedFiles ?? result.discoveredFiles ?? 0}** analyzed file(s).`;
 
+  const resolvedPart = summary.resolved > 0 ? ` · **Resolved:** ${summary.resolved}` : '';
   lines.push(scopeLabel);
   lines.push('');
   lines.push(
-    `**Laws:** ${summary.laws} · **Rules:** ${summary.rules} · **Review Signals:** ${summary.signals} · **Departures:** ${summary.suppressed} · **Mode:** ${formatCodeSpan(`fail-on=${result.failOn}`)}`,
+    `**Laws:** ${summary.laws} · **Rules:** ${summary.rules} · **Review Signals:** ${summary.signals} · **Departures:** ${summary.suppressed}${resolvedPart} · **Mode:** ${formatCodeSpan(`fail-on=${result.failOn}`)}`,
   );
   lines.push('');
 
@@ -64,14 +114,16 @@ export function formatMarkdownReport(result) {
     lines.push('');
   }
 
+  appendResolvedBlock(lines, resolved);
+
   if (hardFindings.length > 0) {
-    lines.push('### Mechanical Findings');
+    lines.push('### Findings');
     lines.push('');
     lines.push(renderFindingsTable(hardFindings));
     lines.push('');
     for (const f of hardFindings) {
       if (f.minimalRefactor) {
-        lines.push(`- **${formatCodeSpan(f.ruleId)} (${formatLocation(f)}):** ${sanitizeText(f.minimalRefactor)}`);
+        lines.push(`- **${formatRuleLink(f.ruleId)} (${formatLocation(f)}):** ${sanitizeText(f.minimalRefactor)}`);
       }
     }
     lines.push('');
@@ -86,18 +138,20 @@ export function formatMarkdownReport(result) {
     lines.push(renderFindingsTable(signals));
     lines.push('');
     lines.push(
-      '_Signals never fail CI on their own. Run the `solid-pr-review` skill or inspect manually to confirm whether a real seam exists._',
+      '_Signals never fail CI on their own. Run `solid-principles-check explain <RULE-ID>` or the `solid-pr-review` skill to inspect whether a real seam exists._',
     );
     lines.push('</details>');
     lines.push('');
   }
+
+  appendLlmReviewBlock(lines, result.llmReview);
 
   if (result.suppressed.length > 0) {
     lines.push('<details>');
     lines.push(`<summary>Documented Departures (${result.suppressed.length})</summary>`);
     lines.push('');
     for (const s of result.suppressed) {
-      lines.push(`- ${formatCodeSpan(s.ruleId)} ${formatLocation(s)} — ${sanitizeText(s.departure?.reason ?? 'departure')}`);
+      lines.push(`- ${formatRuleLink(s.ruleId)} ${formatLocation(s)} — ${sanitizeText(s.departure?.reason ?? 'departure')}`);
     }
     lines.push('</details>');
     lines.push('');

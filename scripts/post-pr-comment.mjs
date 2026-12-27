@@ -91,6 +91,7 @@ export async function postOrUpdatePrComment({
   prNumber,
   body,
   totalActive = 1,
+  totalResolved = 0,
   commentOnClean = false,
   apiBase = 'https://api.github.com',
   expectedLogin = null,
@@ -113,7 +114,7 @@ export async function postOrUpdatePrComment({
 
   const sticky = existing.find((c) => isOwnedStickyComment(c, expectedLogin));
 
-  if (!sticky && totalActive === 0 && !commentOnClean) {
+  if (!sticky && totalActive === 0 && totalResolved === 0 && !commentOnClean) {
     return { action: 'skipped', reason: 'clean-pr' };
   }
 
@@ -157,9 +158,11 @@ async function runCli() {
 
   const body = await fs.readFile(markdownFile, 'utf8');
   let totalActive = 1;
+  let totalResolved = 0;
   if (jsonFile) {
     const report = JSON.parse(await fs.readFile(jsonFile, 'utf8'));
     totalActive = report?.summary?.totalActive ?? 1;
+    totalResolved = report?.summary?.resolved ?? 0;
   }
 
   const outcome = await postOrUpdatePrComment({
@@ -168,6 +171,7 @@ async function runCli() {
     prNumber,
     body,
     totalActive,
+    totalResolved,
     commentOnClean,
     apiBase,
   });

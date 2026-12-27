@@ -9,22 +9,27 @@
     {
       "name": "core",
       "include": ["src/core/**"],
-      "disallow": ["adapters", "rules", "reporters"]
+      "disallow": ["adapters", "rules", "reporters", "review"]
     },
     {
       "name": "adapters",
       "include": ["src/adapters/**"],
-      "disallow": ["rules", "reporters"]
+      "disallow": ["rules", "reporters", "review"]
     },
     {
       "name": "rules",
       "include": ["src/rules/**"],
-      "disallow": ["adapters", "reporters"]
+      "disallow": ["adapters", "reporters", "review"]
     },
     {
       "name": "reporters",
       "include": ["src/reporters/**"],
-      "disallow": ["adapters", "rules"]
+      "disallow": ["adapters", "rules", "review"]
+    },
+    {
+      "name": "review",
+      "include": ["src/review/**"],
+      "disallow": ["adapters", "rules", "reporters"]
     }
   ]
 }

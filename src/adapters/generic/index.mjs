@@ -20,15 +20,54 @@ const EXTENSION_LANGUAGE = Object.freeze({
   '.swift': 'swift',
 });
 
-// Anchored at statement start (ignoring string literals and comments) so prose/strings never match.
 const GENERIC_STUB_STATEMENT_RE =
   /^(?:raise\s+NotImplementedError\b|throw\s+new\s+(?:UnsupportedOperationException|NotImplementedException)\b|unimplemented!\s*\(|todo!\s*\(|panic\(\s*["']not implemented["']\s*\))/i;
 
-const ABSTRACT_CONTEXT_RE = /@(?:abc\.)?abstractmethod\b|\babstract\s+(?:class|def|func|fn|public|protected|virtual)\b|\btrait\s+\w+|\binterface\s+\w+/i;
+const ABSTRACT_CONTEXT_RE =
+  /@(?:abc\.)?abstractmethod\b|\babstract\s+(?:class|def|func|fn|public|protected|virtual)\b|\btrait\s+\w+|\binterface\s+\w+/i;
 
-// Requires whitespace or '(' immediately after switch/match so `match_result = fn()` never matches!
 const GENERIC_SWITCH_RE = /^\s*(?:switch|match)(?:\s+|\s*\()([^:{)]+)/;
 const GENERIC_CASE_RE = /^\s*(?:case\b|when\b)/;
+
+function isCommentOrBlank(trimmed) {
+  return (
+    !trimmed ||
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/*') ||
+    trimmed.startsWith('*')
+  );
+}
+
+function advanceSwitchTracker(activeSwitch, line, trimmed, lineNum, relPath, switches) {
+  const switchMatch = GENERIC_SWITCH_RE.exec(line);
+  if (switchMatch) {
+    if (activeSwitch && activeSwitch.branchCount > 0) switches.push(activeSwitch);
+    return {
+      kind: 'switch',
+      discriminant: switchMatch[1].trim(),
+      branchCount: 0,
+      matchedLiterals: [],
+      isExhaustiveNeverDefault: false,
+      line: lineNum,
+      endLine: lineNum,
+      inFunction: path.basename(relPath),
+    };
+  }
+
+  if (!activeSwitch) return null;
+
+  if (GENERIC_CASE_RE.test(line)) {
+    activeSwitch.branchCount += 1;
+    activeSwitch.endLine = lineNum;
+    return activeSwitch;
+  }
+  if (trimmed === '}' && activeSwitch.branchCount > 0) {
+    switches.push(activeSwitch);
+    return null;
+  }
+  return activeSwitch;
+}
 
 function analyzeGenericFile(relPath, sourceText) {
   const ext = path.extname(relPath).toLowerCase();
@@ -54,52 +93,20 @@ function analyzeGenericFile(relPath, sourceText) {
       if (inPythonTripleQuote || tripleCount >= 2) continue;
     }
 
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
-      continue;
-    }
+    if (isCommentOrBlank(trimmed)) continue;
     codeLines += 1;
 
     if (GENERIC_STUB_STATEMENT_RE.test(trimmed)) {
       const recentWindow = lines.slice(Math.max(0, idx - 4), idx).join('\n');
       if (!ABSTRACT_CONTEXT_RE.test(recentWindow)) {
-        genericSignals.push({
-          ruleId: 'SOLID-L01',
-          line: idx + 1,
-          snippet: trimmed,
-        });
+        genericSignals.push({ ruleId: 'SOLID-L01', line: idx + 1, snippet: trimmed });
       }
     }
 
-    const switchMatch = GENERIC_SWITCH_RE.exec(line);
-    if (switchMatch) {
-      if (activeSwitch && activeSwitch.branchCount > 0) {
-        switches.push(activeSwitch);
-      }
-      activeSwitch = {
-        discriminant: switchMatch[1].trim(),
-        branchCount: 0,
-        isExhaustiveNeverDefault: false,
-        line: idx + 1,
-        endLine: idx + 1,
-        inFunction: path.basename(relPath),
-      };
-      continue;
-    }
-
-    if (activeSwitch) {
-      if (GENERIC_CASE_RE.test(line)) {
-        activeSwitch.branchCount += 1;
-        activeSwitch.endLine = idx + 1;
-      } else if (trimmed === '}' && activeSwitch.branchCount > 0) {
-        switches.push(activeSwitch);
-        activeSwitch = null;
-      }
-    }
+    activeSwitch = advanceSwitchTracker(activeSwitch, line, trimmed, idx + 1, relPath, switches);
   }
 
-  if (activeSwitch && activeSwitch.branchCount > 0) {
-    switches.push(activeSwitch);
-  }
+  if (activeSwitch && activeSwitch.branchCount > 0) switches.push(activeSwitch);
 
   return createFileIR({
     path: relPath,
@@ -110,10 +117,6 @@ function analyzeGenericFile(relPath, sourceText) {
     isTest: isTestFilePath(relPath),
     isGenerated: isGeneratedSource(sourceText),
     isCompositionRoot: isCompositionRootPath(relPath),
-    imports: [],
-    classes: [],
-    interfaces: [],
-    functions: [],
     switches,
     genericSignals,
     inlineIgnores: parseInlineIgnores(sourceText),
@@ -132,8 +135,7 @@ export const genericAdapter = Object.freeze({
     for (const relPath of files) {
       const sourceText = sourceMap.get(relPath);
       if (typeof sourceText !== 'string') continue;
-      const ext = path.extname(relPath).toLowerCase();
-      if (!Object.hasOwn(EXTENSION_LANGUAGE, ext)) continue;
+      if (!Object.hasOwn(EXTENSION_LANGUAGE, path.extname(relPath).toLowerCase())) continue;
       fileIRs.push(analyzeGenericFile(relPath, sourceText));
     }
     return createStructuralIR(fileIRs);

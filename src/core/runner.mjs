@@ -2,8 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { applyDepartures } from './departures.mjs';
-import { getDiffExcerpt, listFilesAtRef, readFilesAtRefBatch, resolveScope } from './diff.mjs';
+import { listFilesAtRef, readFilesAtRefBatch, resolveScope } from './diff.mjs';
 import { createStructuralIR } from './ir.mjs';
+import { buildPrepareContext } from './prepare.mjs';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DISK_CONCURRENCY = 32;
@@ -51,8 +52,7 @@ async function loadWorktreeSources(rootDir, relPaths, maxFileBytes = MAX_FILE_BY
 async function analyzeSnapshot(rootDir, files, sourceMap, registry) {
   const grouped = new Map();
   for (const relPath of files) {
-    if (!sourceMap.has(relPath)) continue;
-    if (!registry.canAnalyzeFile(relPath)) continue;
+    if (!sourceMap.has(relPath) || !registry.canAnalyzeFile(relPath)) continue;
     const adapter = registry.resolveForFile(relPath);
     if (!grouped.has(adapter.id)) {
       grouped.set(adapter.id, { adapter, files: [] });
@@ -76,16 +76,12 @@ async function analyzeSnapshot(rootDir, files, sourceMap, registry) {
 
 function shouldFailRun(activeFindings, failOn) {
   if (failOn === 'none') return false;
-  if (failOn === 'error') {
-    return activeFindings.some((f) => f.tier === 'law');
-  }
-  if (failOn === 'warning') {
-    return activeFindings.some((f) => f.tier === 'law' || f.tier === 'rule');
-  }
+  if (failOn === 'error') return activeFindings.some((f) => f.tier === 'law');
+  if (failOn === 'warning') return activeFindings.some((f) => f.tier === 'law' || f.tier === 'rule');
   return false;
 }
 
-function summarizeFindings(active, suppressed) {
+function summarizeFindings(active, suppressed, resolved) {
   const byPrinciple = { S: 0, O: 0, L: 0, I: 0, D: 0 };
   let laws = 0;
   let rules = 0;
@@ -104,6 +100,7 @@ function summarizeFindings(active, suppressed) {
     rules,
     signals,
     suppressed: suppressed.length,
+    resolved: resolved.length,
     byPrinciple,
   };
 }
@@ -135,18 +132,13 @@ function assignUniqueOccurrenceIds(findings) {
   return findings.map((f) => {
     const seen = (counts.get(f.id) ?? 0) + 1;
     counts.set(f.id, seen);
-    if (seen === 1) return f;
-    return {
-      ...f,
-      id: `${f.id}#${seen}`,
-    };
+    return seen === 1 ? f : { ...f, id: `${f.id}#${seen}` };
   });
 }
 
 function filterFindingsByDelta(ruleFindings, changedFileSet, baseStats, mode) {
   if (mode === 'all') return ruleFindings;
 
-  // Group findings in head by base semantic key so we can detect added occurrences and worsened metrics.
   const headByKey = new Map();
   for (const f of ruleFindings) {
     if (!changedFileSet.has(f.file)) continue;
@@ -161,14 +153,10 @@ function filterFindingsByDelta(ruleFindings, changedFileSet, baseStats, mode) {
       kept.push(...items);
       continue;
     }
-
-    // If occurrences increased, keep the newly added tail occurrences.
     if (items.length > base.count) {
       kept.push(...items.slice(base.count));
       continue;
     }
-
-    // If a tracked severity metric strictly worsened (e.g. interface grew 10 -> 20 methods), keep it as worsened.
     for (const item of items) {
       if (typeof item.worseningMetric === 'number' && base.maxMetric !== -Infinity && item.worseningMetric > base.maxMetric) {
         kept.push({ ...item, delta: 'worsened' });
@@ -176,6 +164,150 @@ function filterFindingsByDelta(ruleFindings, changedFileSet, baseStats, mode) {
     }
   }
   return kept;
+}
+
+function sortFindings(findings) {
+  const tierOrder = { law: 0, rule: 1, signal: 2 };
+  return [...findings].sort((a, b) => {
+    if (tierOrder[a.tier] !== tierOrder[b.tier]) return tierOrder[a.tier] - tierOrder[b.tier];
+    if (a.file !== b.file) return a.file.localeCompare(b.file);
+    if (a.line !== b.line) return a.line - b.line;
+    return a.ruleId.localeCompare(b.ruleId);
+  });
+}
+
+function evaluateFullSnapshot(ir, enabledRules, config, repoRoot) {
+  if (ir.files.length === 0) return [];
+  const ctx = {
+    repoRoot,
+    mode: 'all',
+    config,
+    headIR: ir,
+    baseIR: createStructuralIR([]),
+    changedFiles: ir.files.map((f) => f.path),
+    changedFileSet: new Set(ir.files.map((f) => f.path)),
+    deletedFiles: [],
+    renameMap: new Map(),
+    reverseRenameMap: new Map(),
+    changedLinesByFile: new Map(),
+  };
+  const all = [];
+  for (const rule of enabledRules) {
+    all.push(...rule.evaluate(ctx));
+  }
+  return all;
+}
+
+function computeResolvedFindings({ baseAllFindings, headAllFindings, changedFileSet, deletedFileSet, reverseRenameMap, headIR }) {
+  const headKeyCounts = new Map();
+  for (const f of headAllFindings) {
+    headKeyCounts.set(f.id, (headKeyCounts.get(f.id) ?? 0) + 1);
+  }
+
+  const seenResolved = new Set();
+  const resolved = [];
+  for (const baseFinding of baseAllFindings) {
+    const mappedFile = reverseRenameMap.get(baseFinding.file) ?? baseFinding.file;
+    const isTouched =
+      changedFileSet.has(mappedFile) ||
+      deletedFileSet.has(baseFinding.file) ||
+      (baseFinding.ruleId === 'SOLID-D01' &&
+        (baseFinding.metrics?.cycleMembers ?? []).some((m) => {
+          const mapped = reverseRenameMap.get(m) ?? m;
+          return changedFileSet.has(mapped) || deletedFileSet.has(m);
+        }));
+    if (!isTouched) continue;
+
+    const remappedKey = remapBaseFingerprint(baseFinding, reverseRenameMap);
+    if ((headKeyCounts.get(remappedKey) ?? 0) > 0) continue;
+    if (seenResolved.has(remappedKey)) continue;
+    seenResolved.add(remappedKey);
+
+    // Ensure the finding wasn't simply suppressed by adding a departure on head.
+    const fileIR = headIR.byPath.get(mappedFile);
+    const hasIgnore = fileIR?.inlineIgnores?.some(
+      (d) => d.ruleId === '*' || d.ruleId === baseFinding.ruleId,
+    );
+    if (hasIgnore) continue;
+
+    resolved.push({
+      ruleId: baseFinding.ruleId,
+      principle: baseFinding.principle,
+      tier: baseFinding.tier,
+      file: mappedFile,
+      line: baseFinding.line,
+      symbol: baseFinding.symbol,
+      message: baseFinding.message,
+    });
+  }
+
+  return sortFindings(resolved);
+}
+
+async function loadEffectiveConfig({ resolvedRoot, configPath, failOnOverride, scope, headSources, preliminary }) {
+  if (!scope.headCommit || configPath) return preliminary;
+  const snapshotConfigRel = scope.targetPrefix ? `${scope.targetPrefix}solid.config.json` : 'solid.config.json';
+  const snapshotConfigText = headSources.get(snapshotConfigRel) ?? headSources.get('solid.config.json') ?? null;
+  if (snapshotConfigText === null) return preliminary;
+  return loadConfig(
+    resolvedRoot,
+    null,
+    { ...(failOnOverride !== undefined && failOnOverride !== '' ? { failOn: failOnOverride } : {}) },
+    snapshotConfigText,
+  );
+}
+
+function evaluateRulesAndDelta({ scope, config, headIR, baseIR, enabledRules }) {
+  const reverseRenameMap = new Map([...scope.renameMap.entries()].map(([n, o]) => [o, n]));
+  const changedFileSet = new Set(scope.changedFiles);
+  const deletedFileSet = new Set(scope.deletedFiles);
+
+  const baseAllFindings =
+    scope.mode === 'diff' ? evaluateFullSnapshot(baseIR, enabledRules, config, scope.rootForFiles) : [];
+  const baseStats = buildBaselineStats(
+    baseAllFindings.filter((f) => !enabledRules.find((r) => r.id === f.ruleId)?.handlesOwnDelta),
+    reverseRenameMap,
+  );
+
+  const ruleContext = {
+    repoRoot: scope.rootForFiles,
+    mode: scope.mode,
+    config,
+    headIR,
+    baseIR,
+    changedFiles: scope.changedFiles,
+    changedFileSet,
+    deletedFiles: scope.deletedFiles,
+    renameMap: scope.renameMap,
+    reverseRenameMap,
+    changedLinesByFile: scope.changedLinesByFile,
+  };
+
+  const rawFindings = [];
+  for (const rule of enabledRules) {
+    const results = rule.evaluate(ruleContext);
+    rawFindings.push(
+      ...(rule.handlesOwnDelta ? results : filterFindingsByDelta(results, changedFileSet, baseStats, scope.mode)),
+    );
+  }
+
+  const headAllFindings =
+    scope.mode === 'diff' && baseAllFindings.length > 0
+      ? evaluateFullSnapshot(headIR, enabledRules, config, scope.rootForFiles)
+      : [];
+  const resolved =
+    scope.mode === 'diff' && baseAllFindings.length > 0
+      ? computeResolvedFindings({
+          baseAllFindings,
+          headAllFindings,
+          changedFileSet,
+          deletedFileSet,
+          reverseRenameMap,
+          headIR,
+        })
+      : [];
+
+  return { rawFindings, resolved };
 }
 
 /**
@@ -193,12 +325,9 @@ export async function runSolidCheck({
 }) {
   const startedAt = performance.now();
   const resolvedRoot = path.resolve(repoRoot);
+  const cliOverrides = failOnOverride !== undefined && failOnOverride !== '' ? { failOn: failOnOverride } : {};
 
-  // Preliminary load from working tree to obtain ignore patterns before resolving git scope.
-  const preliminary = await loadConfig(resolvedRoot, configPath, {
-    ...(failOnOverride !== undefined && failOnOverride !== '' ? { failOn: failOnOverride } : {}),
-  });
-
+  const preliminary = await loadConfig(resolvedRoot, configPath, cliOverrides);
   const scope = await resolveScope({
     repoRoot: resolvedRoot,
     diffSpec,
@@ -206,32 +335,21 @@ export async function runSolidCheck({
     ignorePatterns: preliminary.config.ignore,
   });
 
-  // Load head sources from git object database when evaluating an explicit headCommit;
-  // reserve filesystem reads for WORKTREE and --all modes.
   const headFilesToLoad = scope.allFiles.filter((f) => shouldLoadFile(f, registry));
-  let headLoadResult;
-  if (scope.headCommit) {
-    headLoadResult = readFilesAtRefBatch(scope.gitRoot, scope.headCommit, headFilesToLoad, MAX_FILE_BYTES);
-  } else {
-    headLoadResult = await loadWorktreeSources(scope.rootForFiles, headFilesToLoad, MAX_FILE_BYTES);
-  }
+  const headLoadResult = scope.headCommit
+    ? readFilesAtRefBatch(scope.gitRoot, scope.headCommit, headFilesToLoad, MAX_FILE_BYTES)
+    : await loadWorktreeSources(scope.rootForFiles, headFilesToLoad, MAX_FILE_BYTES);
 
-  // If evaluating an explicit headCommit and no explicit --config was passed, use the snapshot's solid.config.json!
-  const snapshotConfigRel = scope.targetPrefix ? `${scope.targetPrefix}solid.config.json` : 'solid.config.json';
-  const snapshotConfigText =
-    scope.headCommit && !configPath ? (headLoadResult.sources.get(snapshotConfigRel) ?? headLoadResult.sources.get('solid.config.json') ?? null) : null;
-
-  const { config, configPath: loadedConfigPath } = snapshotConfigText !== null
-    ? await loadConfig(
-        resolvedRoot,
-        null,
-        { ...(failOnOverride !== undefined && failOnOverride !== '' ? { failOn: failOnOverride } : {}) },
-        snapshotConfigText,
-      )
-    : preliminary;
+  const { config, configPath: loadedConfigPath } = await loadEffectiveConfig({
+    resolvedRoot,
+    configPath,
+    failOnOverride,
+    scope,
+    headSources: headLoadResult.sources,
+    preliminary,
+  });
 
   const headIR = await analyzeSnapshot(scope.rootForFiles, scope.allFiles, headLoadResult.sources, registry);
-
   let baseIR = createStructuralIR([]);
   if (scope.mode === 'diff' && scope.baseCommit && scope.gitRoot) {
     const baseAllFiles = listFilesAtRef(scope.gitRoot, scope.baseCommit, config.ignore, scope.targetPrefix);
@@ -240,75 +358,13 @@ export async function runSolidCheck({
     baseIR = await analyzeSnapshot(scope.gitRoot, baseAllFiles, baseLoadResult.sources, registry);
   }
 
-  const reverseRenameMap = new Map();
-  for (const [newPath, oldPath] of scope.renameMap.entries()) {
-    reverseRenameMap.set(oldPath, newPath);
-  }
-
   const enabledRules = rules.filter((rule) => config.rules[rule.id] !== 'off');
-  const changedFileSet = new Set(scope.changedFiles);
-  const ruleContext = {
-    repoRoot: scope.rootForFiles,
-    mode: scope.mode,
-    config,
-    headIR,
-    baseIR,
-    changedFiles: scope.changedFiles,
-    changedFileSet,
-    deletedFiles: scope.deletedFiles,
-    renameMap: scope.renameMap,
-    reverseRenameMap,
-    changedLinesByFile: scope.changedLinesByFile,
-  };
+  const { rawFindings, resolved } = evaluateRulesAndDelta({ scope, config, headIR, baseIR, enabledRules });
 
-  // Compute baseline statistics for delta filtering on rules that don't handle their own deltas.
-  const baseFindings = [];
-  if (scope.mode === 'diff' && baseIR.files.length > 0) {
-    const baseContext = {
-      repoRoot: scope.rootForFiles,
-      mode: 'all',
-      config,
-      headIR: baseIR,
-      baseIR: createStructuralIR([]),
-      changedFiles: baseIR.files.map((f) => f.path),
-      changedFileSet: new Set(baseIR.files.map((f) => f.path)),
-      deletedFiles: [],
-      renameMap: new Map(),
-      reverseRenameMap: new Map(),
-      changedLinesByFile: new Map(),
-    };
-    for (const rule of enabledRules) {
-      if (rule.handlesOwnDelta) continue;
-      baseFindings.push(...rule.evaluate(baseContext));
-    }
-  }
-  const baseStats = buildBaselineStats(baseFindings, reverseRenameMap);
-
-  const rawFindings = [];
-  for (const rule of enabledRules) {
-    const results = rule.evaluate(ruleContext);
-    if (rule.handlesOwnDelta) {
-      rawFindings.push(...results);
-    } else {
-      rawFindings.push(...filterFindingsByDelta(results, changedFileSet, baseStats, scope.mode));
-    }
-  }
-
-  rawFindings.sort((a, b) => {
-    const tierOrder = { law: 0, rule: 1, signal: 2 };
-    if (tierOrder[a.tier] !== tierOrder[b.tier]) {
-      return tierOrder[a.tier] - tierOrder[b.tier];
-    }
-    if (a.file !== b.file) return a.file.localeCompare(b.file);
-    if (a.line !== b.line) return a.line - b.line;
-    return a.ruleId.localeCompare(b.ruleId);
-  });
-
-  const uniquedFindings = assignUniqueOccurrenceIds(rawFindings);
+  const uniquedFindings = assignUniqueOccurrenceIds(sortFindings(rawFindings));
   const { active, suppressed } = applyDepartures(uniquedFindings, headIR.byPath, config.departures);
-  const summary = summarizeFindings(active, suppressed);
+  const summary = summarizeFindings(active, suppressed, resolved);
   const shouldFail = shouldFailRun(active, config.failOn);
-
   const unsupportedChangedFiles = scope.changedFiles.filter((f) => !headIR.byPath.has(f));
 
   const result = {
@@ -340,104 +396,16 @@ export async function runSolidCheck({
     summary,
     findings: active,
     suppressed,
+    resolved,
   };
 
   if (includePrepareContext) {
-    const NON_CODE_FILE_RE =
-      /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|ini|cfg|env|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv|lock|snap)$|(?:^|\/)(?:\.gitignore|\.prettierignore|\.eslintignore|\.gitleaksignore|\.gitattributes|\.npmrc|\.nvmrc|LICENSE|Makefile|Dockerfile)$/i;
-
-    const nonCodeChangedFiles = [];
-    const unsupportedCodeFiles = [];
-    for (const relPath of unsupportedChangedFiles) {
-      if (NON_CODE_FILE_RE.test(relPath)) {
-        nonCodeChangedFiles.push(relPath);
-      } else {
-        unsupportedCodeFiles.push(relPath);
-      }
-    }
-
-    const nonCodeSet = new Set(nonCodeChangedFiles);
-    const changedContext = {};
-    for (const relPath of scope.changedFiles) {
-      if (nonCodeSet.has(relPath)) continue;
-      const fileIR = headIR.byPath.get(relPath);
-      const excerpt = getDiffExcerpt(scope, relPath);
-
-      const seenImports = new Set();
-      const uniqueImports = [];
-      for (const imp of fileIR?.imports ?? []) {
-        const key = `${imp.specifier}::${imp.isTypeOnly ? 'type' : 'val'}`;
-        if (seenImports.has(key)) continue;
-        seenImports.add(key);
-        uniqueImports.push({
-          specifier: imp.specifier,
-          resolvedPath: imp.resolvedPath,
-          isTypeOnly: imp.isTypeOnly,
-          concernBucket: imp.concernBucket,
-        });
-      }
-
-      changedContext[relPath] = {
-        language: fileIR?.language ?? 'unsupported',
-        adapter: fileIR?.adapter ?? 'none',
-        renamedFrom: scope.renameMap.get(relPath) ?? null,
-        codeLines: fileIR?.codeLines ?? 0,
-        classes: (fileIR?.classes ?? []).map((c) => ({
-          name: c.name,
-          line: c.line,
-          extendsName: c.extendsName,
-          implementsNames: c.implementsNames,
-          methodCount: c.methods.length,
-          fieldCount: c.fields.length,
-        })),
-        interfaces: (fileIR?.interfaces ?? []).map((i) => ({
-          name: i.name,
-          line: i.line,
-          methodCount: i.methods.length,
-          propertyCount: i.properties.length,
-        })),
-        functions: (fileIR?.functions ?? [])
-          .filter((fn) => !fn.name.includes('.'))
-          .map((fn) => ({ name: fn.name, line: fn.line })),
-        imports: uniqueImports,
-        diffExcerpt: excerpt,
-      };
-    }
-
-    const changedProductionCodeFiles = scope.changedFiles.filter((relPath) => {
-      if (nonCodeSet.has(relPath)) return false;
-      const ir = headIR.byPath.get(relPath);
-      return ir ? !ir.isTest && !ir.isGenerated : true;
+    result.prepareContext = buildPrepareContext({
+      scope,
+      headIR,
+      unsupportedChangedFiles,
+      summary,
     });
-
-    const hasFindingsOrSignals = summary.signals > 0 || summary.laws > 0 || summary.rules > 0;
-    const prodCodeCount = changedProductionCodeFiles.length;
-
-    let recommendedReviewMode = 'single-pass';
-    if (!hasFindingsOrSignals && prodCodeCount <= 5 && unsupportedCodeFiles.length === 0) {
-      recommendedReviewMode = 'skip-clean';
-    } else if (prodCodeCount > 15) {
-      recommendedReviewMode = 'sharded-by-subsystem';
-    }
-
-    const subsystems = {};
-    for (const relPath of changedProductionCodeFiles) {
-      const parts = relPath.split('/');
-      const bucket = parts.length >= 3 ? `${parts[0]}/${parts[1]}` : parts[0] || 'root';
-      if (!subsystems[bucket]) subsystems[bucket] = [];
-      subsystems[bucket].push(relPath);
-    }
-
-    result.prepareContext = {
-      recommendedReviewMode,
-      changedProductionCodeCount: prodCodeCount,
-      unsupportedCodeFiles,
-      nonCodeChangedFiles,
-      deletedFiles: scope.deletedFiles,
-      renamedFiles: Object.fromEntries(scope.renameMap.entries()),
-      ...(recommendedReviewMode === 'sharded-by-subsystem' ? { subsystems } : {}),
-      changedContext,
-    };
   }
 
   return result;

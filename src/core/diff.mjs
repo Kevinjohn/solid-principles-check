@@ -155,6 +155,151 @@ function matchesTargetPrefix(relPath, targetPrefix) {
   return relPath === targetPrefix.slice(0, -1) || relPath.startsWith(targetPrefix);
 }
 
+function filterRenameMap(rawRenames, allFileSet) {
+  const renameMap = new Map();
+  for (const [newPath, oldPath] of rawRenames.entries()) {
+    if (allFileSet.has(newPath)) {
+      renameMap.set(newPath, oldPath);
+    }
+  }
+  return renameMap;
+}
+
+function collectDiffMetadata(gitRoot, diffArgs, targetPrefix) {
+  const pathspecArgs = targetPrefix ? ['--', targetPrefix.slice(0, -1)] : [];
+  const nameStatusRaw = runGit(gitRoot, ['diff', '--name-status', '-M', '-z', ...diffArgs, ...pathspecArgs], {
+    allowFailure: false,
+  });
+  const patchRaw = runGit(
+    gitRoot,
+    ['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ...diffArgs, ...pathspecArgs],
+    { allowFailure: false },
+  );
+  return {
+    ...parseNameStatusZ(nameStatusRaw),
+    changedLinesByFile: parseUnifiedZeroDiff(patchRaw),
+    pathspecArgs,
+  };
+}
+
+function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatterns }) {
+  const parsed = parseDiffSpec(diffSpec, gitRoot);
+  const rawBaseCommit = verifyCommitRef(gitRoot, parsed.baseRef);
+  const headCommit = verifyCommitRef(gitRoot, parsed.headRef);
+
+  let baseCommit = rawBaseCommit;
+  if (parsed.threeDot) {
+    const mergeBase = runGit(gitRoot, ['merge-base', rawBaseCommit, headCommit], { allowFailure: true });
+    if (!mergeBase) {
+      const hint = isShallowRepo(gitRoot)
+        ? ' in this shallow clone. Fetch full history (fetch-depth: 0) and retry.'
+        : '.';
+      throw new Error(`No common ancestor (merge-base) found between "${parsed.baseRef}" and "${parsed.headRef}"${hint}`);
+    }
+    baseCommit = mergeBase.trim();
+  }
+
+  const diffArgs = [baseCommit, headCommit];
+  const meta = collectDiffMetadata(gitRoot, diffArgs, targetPrefix);
+  const allFiles = listFilesAtRef(gitRoot, headCommit, ignorePatterns, targetPrefix);
+  const allFileSet = new Set(allFiles);
+
+  const changedFiles = [...new Set(meta.changedFiles)]
+    .filter((f) => matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns) && allFileSet.has(f))
+    .sort();
+  const deletedFiles = [...new Set(meta.deletedFiles)]
+    .filter((f) => matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns))
+    .sort();
+
+  return {
+    mode: 'diff',
+    gitRoot,
+    rootForFiles: gitRoot,
+    targetPrefix,
+    baseRef: parsed.baseRef,
+    headRef: parsed.headRef,
+    baseCommit,
+    headCommit,
+    gitDiffArgs: diffArgs,
+    allFiles,
+    changedFiles,
+    deletedFiles,
+    renameMap: filterRenameMap(meta.renameMap, allFileSet),
+    changedLinesByFile: meta.changedLinesByFile,
+    untrackedFiles: [],
+  };
+}
+
+async function resolveWorktreeDiffScope({ gitRoot, targetPrefix, ignorePatterns }) {
+  const headCommitCheck = runGit(gitRoot, ['rev-parse', '--verify', 'HEAD'], { allowFailure: true });
+  const allFiles = await filterExistingFiles(gitRoot, listGitVisibleFiles(gitRoot, ignorePatterns, targetPrefix));
+  const allFileSet = new Set(allFiles);
+
+  if (!headCommitCheck) {
+    return buildFullScanScope({ gitRoot, rootForFiles: gitRoot, targetPrefix, allFiles });
+  }
+
+  const baseCommit = headCommitCheck.trim();
+  const meta = collectDiffMetadata(gitRoot, [baseCommit], targetPrefix);
+
+  const untrackedRaw = runGit(gitRoot, ['ls-files', '--others', '--exclude-standard', '-z', ...meta.pathspecArgs], {
+    allowFailure: false,
+  });
+  const untrackedFiles = untrackedRaw
+    .split('\0')
+    .map((p) => normalizePath(p))
+    .filter((f) => f && matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns) && allFileSet.has(f));
+
+  const changedSet = new Set(
+    meta.changedFiles.filter(
+      (f) => matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns) && allFileSet.has(f),
+    ),
+  );
+  for (const file of untrackedFiles) changedSet.add(file);
+
+  const deletedFiles = [...new Set(meta.deletedFiles)]
+    .filter((f) => matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns))
+    .sort();
+
+  return {
+    mode: 'diff',
+    gitRoot,
+    rootForFiles: gitRoot,
+    targetPrefix,
+    baseRef: 'HEAD',
+    headRef: 'WORKTREE',
+    baseCommit,
+    headCommit: null,
+    gitDiffArgs: [baseCommit],
+    allFiles,
+    changedFiles: [...changedSet].sort(),
+    deletedFiles,
+    renameMap: filterRenameMap(meta.renameMap, allFileSet),
+    changedLinesByFile: meta.changedLinesByFile,
+    untrackedFiles,
+  };
+}
+
+function buildFullScanScope({ gitRoot, rootForFiles, targetPrefix, allFiles }) {
+  return {
+    mode: 'all',
+    gitRoot,
+    rootForFiles,
+    targetPrefix,
+    baseRef: null,
+    headRef: 'WORKTREE',
+    baseCommit: null,
+    headCommit: null,
+    gitDiffArgs: null,
+    allFiles,
+    changedFiles: allFiles,
+    deletedFiles: [],
+    renameMap: new Map(),
+    changedLinesByFile: new Map(),
+    untrackedFiles: [],
+  };
+}
+
 export function getDiffExcerpt(scope, relPath, maxLines = 120) {
   if (scope.mode !== 'diff' || !scope.gitDiffArgs || !scope.gitRoot) return null;
   const out = runGit(
@@ -185,181 +330,12 @@ export async function resolveScope({ repoRoot, diffSpec = null, scanAll = false,
     const allFiles = gitRoot
       ? await filterExistingFiles(gitRoot, listGitVisibleFiles(gitRoot, ignorePatterns, targetPrefix))
       : await listRepoFiles(rootForFiles, ignorePatterns, targetPrefix);
-    return {
-      mode: 'all',
-      gitRoot,
-      rootForFiles,
-      targetPrefix,
-      baseRef: null,
-      headRef: 'WORKTREE',
-      baseCommit: null,
-      headCommit: null,
-      gitDiffArgs: null,
-      allFiles,
-      changedFiles: allFiles,
-      deletedFiles: [],
-      renameMap: new Map(),
-      changedLinesByFile: new Map(),
-      untrackedFiles: [],
-    };
+    return buildFullScanScope({ gitRoot, rootForFiles, targetPrefix, allFiles });
   }
 
   if (diffSpec) {
-    const parsed = parseDiffSpec(diffSpec, gitRoot);
-    const rawBaseCommit = verifyCommitRef(gitRoot, parsed.baseRef);
-    const headCommit = verifyCommitRef(gitRoot, parsed.headRef);
-
-    let baseCommit = rawBaseCommit;
-    if (parsed.threeDot) {
-      const mergeBase = runGit(gitRoot, ['merge-base', rawBaseCommit, headCommit], { allowFailure: true });
-      if (!mergeBase) {
-        if (isShallowRepo(gitRoot)) {
-          throw new Error(
-            `Cannot compute merge-base between "${parsed.baseRef}" and "${parsed.headRef}" in this shallow clone. Fetch full history (fetch-depth: 0) and retry.`,
-          );
-        }
-        throw new Error(`No common ancestor (merge-base) found between "${parsed.baseRef}" and "${parsed.headRef}".`);
-      }
-      baseCommit = mergeBase.trim();
-    }
-
-    const diffArgs = [baseCommit, headCommit];
-    const pathspecArgs = targetPrefix ? ['--', targetPrefix.slice(0, -1)] : [];
-
-    const nameStatusRaw = runGit(gitRoot, ['diff', '--name-status', '-M', '-z', ...diffArgs, ...pathspecArgs], {
-      allowFailure: false,
-    });
-    const { changedFiles: rawChanged, deletedFiles: rawDeleted, renameMap: rawRenames } =
-      parseNameStatusZ(nameStatusRaw);
-
-    const patchRaw = runGit(
-      gitRoot,
-      ['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ...diffArgs, ...pathspecArgs],
-      { allowFailure: false },
-    );
-    const changedLinesByFile = parseUnifiedZeroDiff(patchRaw);
-
-    const allFiles = listFilesAtRef(gitRoot, headCommit, ignorePatterns, targetPrefix);
-    const allFileSet = new Set(allFiles);
-
-    const changedFiles = [...new Set(rawChanged)]
-      .filter((f) => matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns) && allFileSet.has(f))
-      .sort();
-
-    const deletedFiles = [...new Set(rawDeleted)]
-      .filter((f) => matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns))
-      .sort();
-
-    const renameMap = new Map();
-    for (const [newPath, oldPath] of rawRenames.entries()) {
-      if (allFileSet.has(newPath)) {
-        renameMap.set(newPath, oldPath);
-      }
-    }
-
-    return {
-      mode: 'diff',
-      gitRoot,
-      rootForFiles: gitRoot,
-      targetPrefix,
-      baseRef: parsed.baseRef,
-      headRef: parsed.headRef,
-      baseCommit,
-      headCommit,
-      gitDiffArgs: diffArgs,
-      allFiles,
-      changedFiles,
-      deletedFiles,
-      renameMap,
-      changedLinesByFile,
-      untrackedFiles: [],
-    };
+    return resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatterns });
   }
 
-  // Default working-tree mode: compare staged + unstaged + untracked changes against HEAD.
-  const headCommitCheck = runGit(gitRoot, ['rev-parse', '--verify', 'HEAD'], { allowFailure: true });
-  const allFiles = await filterExistingFiles(gitRoot, listGitVisibleFiles(gitRoot, ignorePatterns, targetPrefix));
-  const allFileSet = new Set(allFiles);
-
-  if (!headCommitCheck) {
-    return {
-      mode: 'all',
-      gitRoot,
-      rootForFiles: gitRoot,
-      targetPrefix,
-      baseRef: null,
-      headRef: 'WORKTREE',
-      baseCommit: null,
-      headCommit: null,
-      gitDiffArgs: null,
-      allFiles,
-      changedFiles: allFiles,
-      deletedFiles: [],
-      renameMap: new Map(),
-      changedLinesByFile: new Map(),
-      untrackedFiles: [],
-    };
-  }
-
-  const baseCommit = headCommitCheck.trim();
-  const pathspecArgs = targetPrefix ? ['--', targetPrefix.slice(0, -1)] : [];
-
-  const nameStatusRaw = runGit(gitRoot, ['diff', '--name-status', '-M', '-z', baseCommit, ...pathspecArgs], {
-    allowFailure: false,
-  });
-  const { changedFiles: rawChanged, deletedFiles: rawDeleted, renameMap: rawRenames } =
-    parseNameStatusZ(nameStatusRaw);
-
-  const patchRaw = runGit(
-    gitRoot,
-    ['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', baseCommit, ...pathspecArgs],
-    { allowFailure: false },
-  );
-  const changedLinesByFile = parseUnifiedZeroDiff(patchRaw);
-
-  const untrackedRaw = runGit(gitRoot, ['ls-files', '--others', '--exclude-standard', '-z', ...pathspecArgs], {
-    allowFailure: false,
-  });
-  const untrackedFiles = untrackedRaw
-    .split('\0')
-    .map((p) => normalizePath(p))
-    .filter((f) => f && matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns) && allFileSet.has(f));
-
-  const changedSet = new Set(
-    rawChanged.filter(
-      (f) => matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns) && allFileSet.has(f),
-    ),
-  );
-  for (const file of untrackedFiles) {
-    changedSet.add(file);
-  }
-
-  const deletedFiles = [...new Set(rawDeleted)]
-    .filter((f) => matchesTargetPrefix(f, targetPrefix) && !matchesAnyGlob(f, ignorePatterns))
-    .sort();
-
-  const renameMap = new Map();
-  for (const [newPath, oldPath] of rawRenames.entries()) {
-    if (allFileSet.has(newPath)) {
-      renameMap.set(newPath, oldPath);
-    }
-  }
-
-  return {
-    mode: 'diff',
-    gitRoot,
-    rootForFiles: gitRoot,
-    targetPrefix,
-    baseRef: 'HEAD',
-    headRef: 'WORKTREE',
-    baseCommit,
-    headCommit: null,
-    gitDiffArgs: [baseCommit],
-    allFiles,
-    changedFiles: [...changedSet].sort(),
-    deletedFiles,
-    renameMap,
-    changedLinesByFile,
-    untrackedFiles,
-  };
+  return resolveWorktreeDiffScope({ gitRoot, targetPrefix, ignorePatterns });
 }

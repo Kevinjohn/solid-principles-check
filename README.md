@@ -22,7 +22,10 @@ Summary: 1 law(s), 0 rule(s), 2 signal(s), 0 departure(s) | fail-on: none
 
 [SIGNAL] SOLID-I03 (I) src/account/ports.ts:86-196
   Exported contract "AccountAdminPort" declares 22 methods (threshold 10).
-  Suggestion: Split into smaller role-focused interfaces (e.g. Reader / Writer) that callers can compose as needed.
+  Suggestion: Observed 2 disjoint caller roles across 5 call sites — split along: Role 1 (3 callers): [countUsers, findById, listUsers] vs Role 2 (2 callers): [deleteUser, rotateApiKey, suspendUser].
+
+Resolved in this PR (1):
+  ✓ SOLID-D01 (D) src/billing/tax.ts:2 — Eliminated circular runtime import cycle.
 ```
 
 ---
@@ -38,11 +41,11 @@ Most "SOLID linters" fail for one of two reasons:
 1. **Layer 1 — Deterministic Mechanical Engine (zero LLM, fast, free, CI-native):**
    - **Hard Laws (`law`) & Rules (`rule`):** Things an AST + dependency graph *can* prove deterministically (new runtime import cycles, configured layer violations, concrete subtypes throwing `NotImplemented`, `@ts-expect-error`/`as any` overrides, empty no-op interface stubs, domain `instanceof` dispatch ladders).
    - **Advisory Signals (`signal`):** Structural smells that need human or agent judgment (LCOM4 disjoint method clusters, mixed architectural concerns, shotgun-surgery switch growth, bloated contracts, fat parameters, uninjected volatile I/O clients). **Signals never fail CI.**
-   - **Truthful Git Snapshot Deltas:** Reads exact `base` and `head` commits via batched `git cat-file --batch`, tracks renames (`-M`), compares newly introduced dependency edges (shrinking an existing cycle never fails CI), and detects worsened metrics — never blaming a PR for pre-existing debt.
-2. **Layer 2 — Portable, Hostile-Verified Agent Skill ([`skills/solid-pr-review/SKILL.md`](skills/solid-pr-review/SKILL.md)):**
-   - Consumes `solid-principles-check prepare`'s `signals.json` + diff excerpts.
-   - Evaluates tripped signals against pragmatic anti-dogma rubrics ([`rubrics.md`](skills/solid-pr-review/rubrics.md)).
-   - Runs a mandatory **hostile verification pass** that actively tries to *disprove* every high/medium finding before reporting.
+   - **Truthful Git Snapshot Deltas + Debt Celebration:** Reads exact `base` and `head` commits via batched `git cat-file --batch`, tracks renames (`-M`), compares newly introduced dependency edges (shrinking an existing cycle never fails CI), detects worsened metrics, and **celebrates eliminated pre-existing SOLID debt** (`Resolved in this PR`) when a PR cleans up cycles or broken contracts.
+   - **Data-Driven ISP Role Splits:** When an interface trips `SOLID-I03` / `SOLID-I04`, analyzes actual repository callers to recommend concrete method-subset role splits rather than generic "split this interface" boilerplate.
+2. **Layer 2 — Turnkey Provider-Agnostic AI Review + Portable Agent Skill:**
+   - **Built-in `review` command (zero extra deps):** Runs a 2-pass **Reviewer -> Fresh Hostile Verifier** pipeline against Anthropic, OpenAI, Google Gemini, or any OpenAI-compatible endpoint (Ollama, OpenRouter, vLLM), automatically skipping at **$0** on clean PRs (`skip-clean`).
+   - **Portable Agent Skill ([`skills/solid-pr-review/SKILL.md`](skills/solid-pr-review/SKILL.md)):** Consumes `solid-principles-check prepare`'s `signals.json` + diff excerpts inside Claude Code, Codex, Cursor, T3 Code, or Antigravity using the same anti-dogma rubrics ([`rubrics.md`](skills/solid-pr-review/rubrics.md)).
 
 ---
 
@@ -70,9 +73,10 @@ jobs:
       - uses: Kevinjohn/solid-principles-check@v0 # or pin a full commit SHA
 ```
 
-- **Advisory by default:** Posts/updates one sticky PR comment when findings or signals appear, stays completely silent on clean PRs, writes a job summary + SARIF 2.1.0 file, and exits `0`.
+- **Advisory by default:** Posts/updates one sticky PR comment when findings, signals, or resolved SOLID debt appear, stays completely silent on clean PRs, writes a job summary + SARIF 2.1.0 file, and exits `0`.
 - **Safe on public fork PRs:** On external fork PRs where `GITHUB_TOKEN` is read-only (HTTP 403), the comment step logs a warning and exits `0` while keeping the job summary and SARIF artifact intact.
 - **Opt-in CI gating:** Set `"failOn": "error"` in `solid.config.json`, or pass `fail-on: error` (`none | error | warning`) in the Action input.
+- **Opt-in 2-pass Layer 2 AI review:** Pass `llm-review: 'true'`, `llm-provider: anthropic` (or `openai` / `gemini` / `openai-compatible`), and `llm-api-key: ${{ secrets.ANTHROPIC_API_KEY }}`. Clean PRs automatically skip LLM calls at **$0**.
 
 ### 2. CLI (local, pre-push, or any CI)
 
@@ -93,7 +97,13 @@ npx solid-principles-check check --all
 npx solid-principles-check check --diff origin/main...HEAD --format sarif --out solid.sarif
 npx solid-principles-check check --diff origin/main...HEAD --format markdown
 
-# List all 15 built-in rules & signals
+# Run turnkey 2-pass Layer 2 semantic review (auto-detects ANTHROPIC/OPENAI/GEMINI_API_KEY or SOLID_LLM_BASE_URL)
+npx solid-principles-check review --diff origin/main...HEAD
+
+# Explain any rule offline with before/after examples and anti-dogma exceptions
+npx solid-principles-check explain SOLID-D01
+
+# List all 25 built-in rules & signals
 npx solid-principles-check rules
 ```
 
@@ -164,7 +174,7 @@ Every false positive caught during real-world calibration becomes a permanent ne
 | `SOLID-D05` | **D** | `signal` | Domain/service module directly reads `process.env`, calls `fetch`, or imports ambient singletons |
 | `SOLID-D06` | **D** | `signal` | Module mutates top-level singleton state (`let` or `Map`/`Set`) inside functions |
 
-For chaining signal-gated Layer 2 LLM review directly in GitHub Actions (spending $0 on clean PRs), see [`docs/CI-LLM-REVIEW.md`](docs/CI-LLM-REVIEW.md).
+For detailed before/after examples and anti-dogma exceptions for every rule, see [`docs/RULES.md`](docs/RULES.md) or run `npx solid-principles-check explain <RULE-ID>`. For custom CI workflows around Layer 2 LLM review, see [`docs/CI-LLM-REVIEW.md`](docs/CI-LLM-REVIEW.md).
 
 ---
 
@@ -209,7 +219,7 @@ Measured on real TypeScript repositories (Apple Silicon, Node 24):
 - **1,028 files (full scan):** ~424 ms
 - **357-file PR diff (both `base` and `head` snapshots via batched git objects):** ~1.2 s
 
-This repository practices what it preaches: [`solid.config.json`](solid.config.json) enforces strict Dependency Inversion layers (`core` cannot import `adapters`, `rules`, or `reporters`), `npm run check:self` runs in CI on every commit with **0 laws, 0 rules, 0 signals**, and every source module in `src/` is kept small and single-responsibility.
+This repository practices what it preaches: [`solid.config.json`](solid.config.json) enforces strict Dependency Inversion layers (`core`, `adapters`, `rules`, `reporters`, and `review` isolated from each other), `npm run check:self` runs in CI on every commit with **0 laws, 0 rules, 0 signals** across all 25 rules, and every source module in `src/` is kept small and single-responsibility.
 
 See [`docs/SPEC.md`](docs/SPEC.md) for architecture details and how to plug in additional language adapters.
 
