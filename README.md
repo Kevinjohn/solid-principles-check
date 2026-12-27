@@ -1,0 +1,206 @@
+# solid-principles-check
+
+**Catch real architectural decay in pull requests — circular dependencies, broken substitution contracts, shotgun-surgery switches, fat interfaces, and tangled responsibilities — without SOLID dogma, framework lock-in, or noisy false positives.**
+
+No LLM API key required for CI. Single runtime dependency (`typescript`). Sub-second on 1,500-file codebases.
+
+```text
+$ npx solid-principles-check check --diff origin/main...HEAD
+
+solid-principles-check — diff origin/main...HEAD (14 changed file(s) in 312ms)
+Summary: 1 law(s), 0 rule(s), 2 signal(s), 0 departure(s) | fail-on: none
+
+[LAW] SOLID-D01 (D) src/api/fetchApi.ts:3
+  PR introduces circular runtime import "src/api/fetchApi.ts" -> "src/lib/auditWarning.ts"
+  (cycle: src/api/fetchApi.ts -> src/lib/auditWarning.ts -> src/store/useStore.ts -> src/api/fetchApi.ts).
+  Suggestion: Invert this edge by extracting shared contracts into a lower-level module or passing a callback/interface.
+
+[SIGNAL] SOLID-S01 (S) src/services/company_import_service.ts:59-288
+  Class "CompanyImportService" has 2 disjoint method/state clusters:
+  [applyCompanyImport, previewCompanyImport, applyConfirmedImport, digestDocument] vs [readRequestDocument, parseRequestDocument].
+  Suggestion: Check whether each cluster has a distinct reason to change; if so, extract one cluster at its natural seam.
+
+[SIGNAL] SOLID-I03 (I) src/account/ports.ts:86-196
+  Exported contract "AccountAdminPort" declares 22 methods (threshold 10).
+  Suggestion: Split into smaller role-focused interfaces (e.g. Reader / Writer) that callers can compose as needed.
+```
+
+---
+
+## Why This Exists (And Honest Tradeoffs)
+
+Most "SOLID linters" fail for one of two reasons:
+- **Pure static linters** pretend line counts = Single Responsibility and spam PRs with false positives.
+- **Pure LLM PR reviewers** are slow, cost money on every push, and preach dogmatic Java-2005 OOP ("extract an `IUserService` interface for this single class!").
+
+`solid-principles-check` splits the problem honestly into **two layers**:
+
+1. **Layer 1 — Deterministic Mechanical Engine (zero LLM, fast, free, CI-native):**
+   - **Hard Laws (`law`) & Rules (`rule`):** Things an AST + dependency graph *can* prove deterministically (new runtime import cycles, configured layer violations, concrete subtypes throwing `NotImplemented`, `@ts-expect-error`/`as any` overrides, empty no-op interface stubs, domain `instanceof` dispatch ladders).
+   - **Advisory Signals (`signal`):** Structural smells that need human or agent judgment (LCOM4 disjoint method clusters, mixed architectural concerns, shotgun-surgery switch growth, bloated contracts, fat parameters, uninjected volatile I/O clients). **Signals never fail CI.**
+   - **Truthful Git Snapshot Deltas:** Reads exact `base` and `head` commits via batched `git cat-file --batch`, tracks renames (`-M`), compares newly introduced dependency edges (shrinking an existing cycle never fails CI), and detects worsened metrics — never blaming a PR for pre-existing debt.
+2. **Layer 2 — Portable, Hostile-Verified Agent Skill ([`skills/solid-pr-review/SKILL.md`](skills/solid-pr-review/SKILL.md)):**
+   - Consumes `solid-principles-check prepare`'s `signals.json` + diff excerpts.
+   - Evaluates tripped signals against pragmatic anti-dogma rubrics ([`rubrics.md`](skills/solid-pr-review/rubrics.md)).
+   - Runs a mandatory **hostile verification pass** that actively tries to *disprove* every high/medium finding before reporting.
+
+---
+
+## Quick Start
+
+### 1. GitHub Action (5 lines, zero config)
+
+Requires Node.js >= 20 (pre-installed on `ubuntu-latest`) and `fetch-depth: 0` so git merge-base and snapshot deltas are computed truthfully.
+
+```yaml
+name: SOLID Check
+on: [pull_request]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  solid:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: Kevinjohn/solid-principles-check@v0 # or pin a full commit SHA
+```
+
+- **Advisory by default:** Posts/updates one sticky PR comment when findings or signals appear, stays completely silent on clean PRs, writes a job summary + SARIF 2.1.0 file, and exits `0`.
+- **Safe on public fork PRs:** On external fork PRs where `GITHUB_TOKEN` is read-only (HTTP 403), the comment step logs a warning and exits `0` while keeping the job summary and SARIF artifact intact.
+- **Opt-in CI gating:** Set `"failOn": "error"` in `solid.config.json`, or pass `fail-on: error` (`none | error | warning`) in the Action input.
+
+### 2. CLI (local, pre-push, or any CI)
+
+```sh
+# Check working tree changes against HEAD
+npx solid-principles-check check
+
+# Auto-detect base branch (origin/main, origin/master, main, master, HEAD~1)
+npx solid-principles-check check --diff auto
+
+# Check any explicit git range (reads exact commit objects, not working tree)
+npx solid-principles-check check --diff origin/main...HEAD
+
+# Full repository scan (respects .gitignore automatically)
+npx solid-principles-check check --all
+
+# Output SARIF 2.1.0 (GitHub Code Scanning annotations) or Markdown
+npx solid-principles-check check --diff origin/main...HEAD --format sarif --out solid.sarif
+npx solid-principles-check check --diff origin/main...HEAD --format markdown
+
+# List all 15 built-in rules & signals
+npx solid-principles-check rules
+```
+
+Exit codes: `0` (pass / advisory), `1` (`fail-on` threshold exceeded), `2` (CLI, config, or incomplete git/IO failure — never fails open silently).
+
+### 3. Portable Agent Review Skill (Claude Code, Codex, Cursor, T3 Code, Antigravity)
+
+```sh
+npx solid-principles-check prepare --diff auto --out "${TMPDIR:-/tmp}/solid-review-signals.json"
+```
+
+Then point your coding agent at [`skills/solid-pr-review/SKILL.md`](skills/solid-pr-review/SKILL.md).
+
+---
+
+## Language Support
+
+| Tier | Languages | Capabilities |
+| :--- | :--- | :--- |
+| **Deep AST + Graph (v1)** | TypeScript & JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) | Full AST & contract analysis, ESM + CommonJS `require()` + dynamic `import()`, `tsconfig.json` `paths`/`baseUrl`, `package.json` `#imports`, LCOM4 call+field graph, lexical scope isolation, cycle/layer graph. |
+| **Advisory Fallback (v1)** | Python, Go, PHP, Java, C#, Ruby, Rust, Kotlin, Swift | Lightweight structural signals only (`SOLID-L01` advisory stubs, switch growth, seam size) — never emits CI-blocking laws until Tree-sitter adapters land in v1.5. |
+| **Universal Skill** | Any language | Layer 2 skill inspects diff excerpts directly without false `skip-clean` shortcuts. |
+
+---
+
+## Anti-Dogma Guardrails (What We Explicitly Do NOT Flag)
+
+Every false positive caught during real-world calibration becomes a permanent negative regression test:
+
+- No 1-to-1 interface mandates or speculative abstractions.
+- Exhaustive closed-union switches guarded by `never` / `assertNever` are **not** flagged (`SOLID-O01`).
+- Error-boundary `instanceof` handlers (`E_*`, `*Error`, `*Exception`, `catch` blocks), DOM/built-in checks (`Date`, `RegExp`, `Node`, `HTMLElement`), TypeScript type guards (`x is Foo`), and passive `console.log(x.constructor.name)` are **not** flagged (`SOLID-O02`).
+- Private helper methods unrelated to an implemented/inherited contract are **not** flagged (`SOLID-L01`/`L02`/`L03`/`I01`).
+- `Noop*`/`Null*` adapters, lifecycle hooks (`dispose`, `close`), pure data DTOs, and `*Options`/`*Config`/`*Props` bags are **not** flagged (`SOLID-I01`/`I02`/`I03`).
+- Pure value objects (`Date`, `Map`, `URL`, `Error`, `*Paginator`, `*Request`), composition roots (`bin/`, `scripts/`, root `index.*`), factories, and `*Repository`/`*Adapter` classes are **not** flagged (`SOLID-D03`).
+- Pure re-export barrels (`export * from ...`) are **not** flagged (`SOLID-D04`), and pure `import type` / `export { type X }` edges are excluded from runtime cycles (`SOLID-D01`).
+- `.gitignore`'d build artifacts and minified bundles are automatically skipped.
+
+---
+
+## Built-In Rules & Signals
+
+| ID | Principle | Tier | Summary |
+| :--- | :---: | :---: | :--- |
+| `SOLID-S01` | **S** | `signal` | Disjoint cohesion clusters (LCOM4 with `this.helper()` and `this[sym]()` edges) |
+| `SOLID-S02` | **S** | `signal` | Non-composition-root file mixes ≥3 architectural concern buckets (DB, HTTP, FS, UI, queue…) |
+| `SOLID-S03` | **S** | `signal` | File above seam-size prompt with ≥20% PR growth |
+| `SOLID-O01` | **O** | `signal` | Correlated shotgun-surgery switch growth across files or non-exhaustive switch ≥5 branches |
+| `SOLID-O02` | **O** | `rule` | Consumer dispatches via ≥2 domain `instanceof` checks or control-flow `.constructor.name` |
+| `SOLID-L01` | **L** | `law` | Concrete subtype/implementation throws `NotImplemented` / `Unsupported` on a contract method |
+| `SOLID-L02` | **L** | `law` | Contract override suppresses compatibility (`@ts-expect-error`, `@ts-ignore`, unsafe `any` return cast) |
+| `SOLID-L03` | **L** | `signal` | Confirmed contract method ignores declared parameter(s) |
+| `SOLID-I01` | **I** | `rule` | Class implements an interface with empty no-op contract methods |
+| `SOLID-I02` | **I** | `signal` | Function depends on wide behavioral interface (≥8 members) while reading ≤2 |
+| `SOLID-I03` | **I** | `signal` | Exported behavioral interface declares ≥10 methods |
+| `SOLID-D01` | **D** | `law` | PR introduces a new runtime dependency edge participating in a circular dependency |
+| `SOLID-D02` | **D** | `law` | Import violates optional layer boundary rules in `solid.config.json` |
+| `SOLID-D03` | **D** | `signal` | Business-logic unit directly instantiates a volatile I/O client instead of injecting it |
+| `SOLID-D04` | **D** | `signal` | High-fan-in stable module newly depends on an unstable leaf module |
+
+---
+
+## Optional Configuration & Departures
+
+Zero config is required. To define layer boundaries, toggle individual rules, tune thresholds, or record documented departures, run `npx solid-principles-check init` or create `solid.config.json`:
+
+```json
+{
+  "ignore": ["generated/**"],
+  "failOn": "none",
+  "rules": {
+    "SOLID-S03": "off"
+  },
+  "layers": [
+    { "name": "domain", "include": ["src/domain/**"], "disallow": ["infra"] },
+    { "name": "infra", "include": ["src/infra/**"] }
+  ],
+  "departures": [
+    {
+      "id": "DEP-01",
+      "rule": "SOLID-D03",
+      "path": "src/bootstrap/container.ts",
+      "reason": "Composition root intentionally instantiates concrete adapters."
+    }
+  ]
+}
+```
+
+Inline departures require an explicit reason and are parsed exclusively from real language comments:
+
+```ts
+// solid-ignore(SOLID-L02): Third-party SDK requires covariant return narrowing here
+```
+
+---
+
+## Performance & Dogfooding
+
+Measured on real TypeScript repositories (Apple Silicon, Node 24):
+- **1,536 files (full scan):** ~700 ms
+- **1,028 files (full scan):** ~424 ms
+- **357-file PR diff (both `base` and `head` snapshots via batched git objects):** ~1.2 s
+
+This repository practices what it preaches: [`solid.config.json`](solid.config.json) enforces strict Dependency Inversion layers (`core` cannot import `adapters`, `rules`, or `reporters`), `npm run check:self` runs in CI on every commit with **0 laws, 0 rules, 0 signals**, and every source module in `src/` is kept small and single-responsibility.
+
+See [`docs/SPEC.md`](docs/SPEC.md) for architecture details and how to plug in additional language adapters.
+
+## License
+
+MIT

@@ -1,0 +1,30 @@
+{
+  "ignore": [
+    "fixtures/**",
+    "tests/**",
+    "node_modules/**"
+  ],
+  "failOn": "none",
+  "layers": [
+    {
+      "name": "core",
+      "include": ["src/core/**"],
+      "disallow": ["adapters", "rules", "reporters"]
+    },
+    {
+      "name": "adapters",
+      "include": ["src/adapters/**"],
+      "disallow": ["rules", "reporters"]
+    },
+    {
+      "name": "rules",
+      "include": ["src/rules/**"],
+      "disallow": ["adapters", "reporters"]
+    },
+    {
+      "name": "reporters",
+      "include": ["src/reporters/**"],
+      "disallow": ["adapters", "rules"]
+    }
+  ]
+}

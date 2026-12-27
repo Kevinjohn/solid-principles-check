@@ -1,0 +1,53 @@
+{
+  "name": "solid-principles-check",
+  "version": "0.1.0",
+  "description": "Framework-agnostic SOLID principles PR checker combining deterministic mechanical analysis, SARIF/PR reporting, and a hostile-verified agent review skill.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "solid-principles-check": "./bin/solid-principles-check.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "action.yml",
+    "bin/",
+    "docs/",
+    "scripts/",
+    "skills/",
+    "src/",
+    "package-lock.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check:self": "node ./bin/solid-principles-check.mjs check --all --fail-on error"
+  },
+  "keywords": [
+    "solid",
+    "solid-principles",
+    "code-review",
+    "pull-request",
+    "static-analysis",
+    "architecture",
+    "sarif",
+    "github-action",
+    "agent-skill"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kevinjohn/solid-principles-check.git"
+  },
+  "homepage": "https://github.com/Kevinjohn/solid-principles-check#readme",
+  "bugs": {
+    "url": "https://github.com/Kevinjohn/solid-principles-check/issues"
+  },
+  "dependencies": {
+    "typescript": "^5.8.3"
+  }
+}

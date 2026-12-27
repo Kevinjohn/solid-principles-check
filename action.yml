@@ -1,0 +1,172 @@
+name: 'SOLID Principles Check'
+description: 'Framework-agnostic mechanical SOLID principles PR check with truthful git delta scoping, sticky PR summary, and SARIF annotations.'
+author: 'Kevinjohn'
+
+branding:
+  icon: 'layers'
+  color: 'blue'
+
+inputs:
+  target:
+    description: 'Directory to analyze (relative to workspace).'
+    required: false
+    default: '.'
+  diff:
+    description: 'Explicit git diff range (auto-detected on pull_request events).'
+    required: false
+    default: ''
+  all:
+    description: 'Scan the entire repository instead of diff scope.'
+    required: false
+    default: 'false'
+  config:
+    description: 'Optional path to solid.config.json.'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Override failure policy: none | error | warning. Leave empty to honor solid.config.json (defaults to none).'
+    required: false
+    default: ''
+  comment:
+    description: 'Post or update a single sticky PR comment summarizing findings.'
+    required: false
+    default: 'true'
+  comment-on-clean:
+    description: 'Create a new PR comment even when there are zero findings or signals.'
+    required: false
+    default: 'false'
+  sarif-file:
+    description: 'Path where the SARIF 2.1.0 report will be written.'
+    required: false
+    default: 'solid-principles-check.sarif'
+  token:
+    description: 'GitHub token used for posting the sticky PR comment.'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  laws:
+    description: 'Number of active law-tier mechanical findings.'
+    value: ${{ steps.run.outputs.laws }}
+  rules:
+    description: 'Number of active rule-tier mechanical findings.'
+    value: ${{ steps.run.outputs.rules }}
+  signals:
+    description: 'Number of active advisory design review signals.'
+    value: ${{ steps.run.outputs.signals }}
+  suppressed:
+    description: 'Number of findings suppressed by documented departures.'
+    value: ${{ steps.run.outputs.suppressed }}
+  should-fail:
+    description: 'Whether the configured fail-on threshold was exceeded (true/false).'
+    value: ${{ steps.run.outputs.should_fail }}
+  sarif-file:
+    description: 'Path to the generated SARIF report.'
+    value: ${{ inputs.sarif-file }}
+  json-file:
+    description: 'Path to the generated JSON report.'
+    value: ${{ steps.run.outputs.json_file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Verify Node.js runtime and install dependency
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        if ! command -v node >/dev/null 2>&1; then
+          echo "::error::solid-principles-check requires Node.js >= 20 on PATH. Add actions/setup-node@v4 before this step."
+          exit 2
+        fi
+        NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]")
+        if [ "$NODE_MAJOR" -lt 20 ]; then
+          echo "::error::solid-principles-check requires Node.js >= 20 (found $(node -v))."
+          exit 2
+        fi
+        if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
+          npm --prefix "$ACTION_PATH" ci --omit=dev --ignore-scripts --no-audit --no-fund
+        fi
+
+    - name: Run SOLID principles check
+      id: run
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_DIFF: ${{ inputs.diff }}
+        INPUT_ALL: ${{ inputs.all }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        WORK_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/solid-principles-check-XXXXXX")
+        JSON_OUT="${WORK_DIR}/report.json"
+        MD_OUT="${WORK_DIR}/comment.md"
+
+        ARGS=(check --target "$INPUT_TARGET" --json-out "$JSON_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
+
+        if [ -n "$INPUT_FAIL_ON" ]; then
+          ARGS+=(--fail-on "$INPUT_FAIL_ON")
+        fi
+
+        if [ "$INPUT_ALL" = "true" ]; then
+          ARGS+=(--all)
+        elif [ -n "$INPUT_DIFF" ]; then
+          ARGS+=(--diff "$INPUT_DIFF")
+        elif [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
+          ARGS+=(--diff "${PR_BASE_SHA}...${PR_HEAD_SHA}")
+        fi
+
+        if [ -n "$INPUT_CONFIG" ]; then
+          ARGS+=(--config "$INPUT_CONFIG")
+        fi
+
+        set +e
+        node "${ACTION_PATH}/bin/solid-principles-check.mjs" "${ARGS[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        if [ -f "$JSON_OUT" ]; then
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const lines = [
+              `laws=${r.summary.laws}`,
+              `rules=${r.summary.rules}`,
+              `signals=${r.summary.signals}`,
+              `suppressed=${r.summary.suppressed}`,
+              `should_fail=${r.shouldFail}`,
+              `json_file=${process.argv[1]}`,
+              `markdown_file=${process.argv[2]}`
+            ];
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
+          ' "$JSON_OUT" "$MD_OUT"
+        fi
+
+        if [ -f "$MD_OUT" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+
+    - name: Post or update sticky PR comment
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && steps.run.outputs.markdown_file != '' }}
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        MARKDOWN_FILE: ${{ steps.run.outputs.markdown_file }}
+        JSON_FILE: ${{ steps.run.outputs.json_file }}
+        COMMENT_ON_CLEAN: ${{ inputs.comment-on-clean }}
+      run: node "${ACTION_PATH}/scripts/post-pr-comment.mjs"
+
+    - name: Enforce exit status
+      if: ${{ steps.run.outputs.exit_code != '0' }}
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+      run: exit "$EXIT_CODE"
