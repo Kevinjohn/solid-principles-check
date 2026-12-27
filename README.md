@@ -2,7 +2,7 @@
 
 **Catch real architectural decay in pull requests — circular dependencies, broken substitution contracts, shotgun-surgery switches, fat interfaces, and tangled responsibilities — without SOLID dogma, framework lock-in, or noisy false positives.**
 
-Deep AST & dependency-graph analysis for **TypeScript & JavaScript** (framework-agnostic: React, Next.js, AdonisJS, NestJS, Express, Fastify, Node, Deno, Bun), with lightweight advisory fallback for 9 other languages and a universal Layer 2 review engine.
+Deep AST & dependency-graph analysis for **TypeScript & JavaScript** (framework-agnostic: React, Next.js, AdonisJS, NestJS, Express, Fastify, Node, Deno, Bun), plus **zero-dependency structural & import-graph analysis across 9 additional languages** (Python, Go, Rust, Swift, Java, C#, Kotlin, PHP, Ruby) and a universal Layer 2 review engine.
 
 No LLM API key required for CI. Single runtime dependency (`typescript`). Sub-second on 1,500-file codebases.
 
@@ -128,9 +128,9 @@ Then point your coding agent at [`skills/solid-pr-review/SKILL.md`](skills/solid
 
 | Tier | Languages | Capabilities |
 | :--- | :--- | :--- |
-| **Deep AST + Graph (v1)** | TypeScript & JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) | Full AST & contract analysis, ESM + CommonJS `require()` + dynamic `import()`, `tsconfig.json` `paths`/`baseUrl`, `package.json` `#imports`, LCOM4 call+field graph, lexical scope isolation, cycle/layer graph. |
-| **Advisory Fallback (v1)** | Python, Go, PHP, Java, C#, Ruby, Rust, Kotlin, Swift | Lightweight structural signals only (`SOLID-L01` advisory stubs, switch growth, seam size) — never emits CI-blocking laws until Tree-sitter adapters land in v1.5. |
-| **Universal Skill** | Any language | Layer 2 skill inspects diff excerpts directly without false `skip-clean` shortcuts. |
+| **Deep AST + Graph** | TypeScript & JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) | Full 25-rule AST & contract analysis, ESM + CommonJS + dynamic `import()`, `tsconfig.json` `paths`/`baseUrl`, `package.json` `#imports`, LCOM4 call+field graph, constructor-field ISP caller-role splits, cycle/layer graph. |
+| **Multi-Language Structural + Graph** | Python, Go, Rust, Swift, Java, C#, Kotlin, PHP, Ruby | Local & external import resolution (`go.mod`, `composer.json` PSR-4, Python relative/module imports, Rust `crate::`/`super::`/`mod`, Ruby `require_relative`), circular dependencies (`SOLID-D01`), configured layer boundaries (`SOLID-D02`), mixed concerns (`SOLID-S02`), oversized/complex functions (`SOLID-S04`), high fan-out (`SOLID-S05`), switch & provider branching (`SOLID-O01`/`O03`), bloated interfaces/protocols/traits (`SOLID-I03`), boolean/wide params (`SOLID-I05`), ambient env reads (`SOLID-D05`), and advisory stub detection (`SOLID-L01`). |
+| **Universal Layer 2** | Any language | Built-in `review` command and portable `solid-pr-review` skill inspect diff excerpts directly without false `skip-clean` shortcuts. |
 
 ---
 

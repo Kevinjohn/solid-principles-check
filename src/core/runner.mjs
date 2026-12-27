@@ -8,7 +8,14 @@ import { buildPrepareContext } from './prepare.mjs';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DISK_CONCURRENCY = 32;
-const AUXILIARY_CONFIG_BASENAMES = new Set(['tsconfig.json', 'jsconfig.json', 'package.json', 'solid.config.json']);
+const AUXILIARY_CONFIG_BASENAMES = new Set([
+  'tsconfig.json',
+  'jsconfig.json',
+  'package.json',
+  'solid.config.json',
+  'go.mod',
+  'composer.json',
+]);
 
 function shouldLoadFile(relPath, registry) {
   const base = path.posix.basename(relPath);

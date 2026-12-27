@@ -293,7 +293,9 @@ export function createFinding({
 }
 
 export function isTestFilePath(relPath) {
-  return /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures|spec)(?:\/|$)|\.(?:test|spec)\.[^.]+$/i.test(relPath);
+  return /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures|spec)(?:\/|$)|(?:\.|_)(?:test|spec)\.[^.]+$|(?:^|\/)test_[^/]+\.py$|(?:^|\/)(?:.*Tests?)\.(?:swift|java|kt|cs)$/i.test(
+    relPath,
+  );
 }
 
 /**
