@@ -1,6 +1,6 @@
 {
   "name": "solid-principles-check",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Framework-agnostic SOLID principles PR checker combining deterministic mechanical analysis, SARIF/PR reporting, and a hostile-verified agent review skill.",
   "type": "module",
   "license": "MIT",
@@ -26,6 +26,7 @@
   ],
   "scripts": {
     "test": "node --test tests/*.test.mjs",
+    "docs:rules": "node ./scripts/generate-rules-doc.mjs",
     "check:self": "node ./bin/solid-principles-check.mjs check --all --fail-on error"
   },
   "keywords": [

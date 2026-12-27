@@ -23,3 +23,35 @@ jobs:
       - run: npm test
       - name: Dogfood solid-principles-check on itself
         run: npm run check:self
+
+  dogfood-action:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Run local composite GitHub Action on this PR
+        id: solid
+        uses: ./
+        with:
+          comment: 'true'
+          comment-on-clean: 'true'
+          fail-on: 'none'
+      - name: Verify Action outputs and SARIF file
+        run: |
+          echo "laws=${{ steps.solid.outputs.laws }}"
+          echo "rules=${{ steps.solid.outputs.rules }}"
+          echo "signals=${{ steps.solid.outputs.signals }}"
+          echo "resolved=${{ steps.solid.outputs.resolved }}"
+          echo "recommended-review-mode=${{ steps.solid.outputs.recommended-review-mode }}"
+          test -s "${{ steps.solid.outputs.sarif-file }}"
+          test -s "${{ steps.solid.outputs.json-file }}"
+          test -s "${{ steps.solid.outputs.signals-file }}"

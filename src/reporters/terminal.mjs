@@ -31,9 +31,12 @@ function formatLlmLine(llmReview, color) {
   if (llmReview.skipped) {
     return paint('2', `LLM review (${label}): skipped (${llmReview.reason ?? 'clean'}) — $0`, color);
   }
+  const shardPart = llmReview.shards > 1 ? `, ${llmReview.shards} shards` : '';
+  const truncCount = llmReview.truncatedFiles?.length ?? 0;
+  const truncPart = truncCount > 0 ? ` [warning: ${truncCount} file(s) omitted due to context budget]` : '';
   return paint(
     '35',
-    `LLM review (${label}): ${llmReview.passes} pass(es), ${llmReview.verifiedCount} verified, ${llmReview.disprovedCount} disproved`,
+    `LLM review (${label}): ${llmReview.passes} pass(es)${shardPart}, ${llmReview.verifiedCount} verified, ${llmReview.disprovedCount} disproved${truncPart}`,
     color,
   );
 }
@@ -66,6 +69,17 @@ export function formatTerminalReport(result) {
 
   const llmLine = formatLlmLine(result.llmReview, color);
   if (llmLine) lines.push(llmLine);
+
+  if (result.filters) {
+    const f = result.filters;
+    const parts = [];
+    if (f.tiers) parts.push(`tier=${f.tiers.join(',')}`);
+    if (f.principles) parts.push(`principle=${f.principles.join(',')}`);
+    if (f.top !== null) parts.push(`top=${f.top}`);
+    lines.push(
+      paint('2', `Filter active (${parts.join(' ')}): showing ${f.shownCount} of ${f.totalMatching} matching (${f.unfilteredTotal} total).`, color),
+    );
+  }
 
   if (result.findings.length === 0) {
     lines.push(paint('32', 'No active SOLID findings detected in scope.', color));

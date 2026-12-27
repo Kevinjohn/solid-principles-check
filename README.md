@@ -2,10 +2,12 @@
 
 **Catch real architectural decay in pull requests — circular dependencies, broken substitution contracts, shotgun-surgery switches, fat interfaces, and tangled responsibilities — without SOLID dogma, framework lock-in, or noisy false positives.**
 
+Deep AST & dependency-graph analysis for **TypeScript & JavaScript** (framework-agnostic: React, Next.js, AdonisJS, NestJS, Express, Fastify, Node, Deno, Bun), with lightweight advisory fallback for 9 other languages and a universal Layer 2 review engine.
+
 No LLM API key required for CI. Single runtime dependency (`typescript`). Sub-second on 1,500-file codebases.
 
 ```text
-$ npx solid-principles-check check --diff origin/main...HEAD
+$ npx github:Kevinjohn/solid-principles-check check --diff origin/main...HEAD
 
 solid-principles-check — diff origin/main...HEAD (14 changed file(s) in 312ms)
 Summary: 1 law(s), 0 rule(s), 2 signal(s), 0 departure(s) | fail-on: none
@@ -78,33 +80,34 @@ jobs:
 - **Opt-in CI gating:** Set `"failOn": "error"` in `solid.config.json`, or pass `fail-on: error` (`none | error | warning`) in the Action input.
 - **Opt-in 2-pass Layer 2 AI review:** Pass `llm-review: 'true'`, `llm-provider: anthropic` (or `openai` / `gemini` / `openai-compatible`), and `llm-api-key: ${{ secrets.ANTHROPIC_API_KEY }}`. Clean PRs automatically skip LLM calls at **$0**.
 
-### 2. CLI (local, pre-push, or any CI)
+### 2. CLI (local, pre-push, or any CI — runs directly from GitHub via `npx`)
 
 ```sh
 # Check working tree changes against HEAD
-npx solid-principles-check check
+npx github:Kevinjohn/solid-principles-check check
 
 # Auto-detect base branch (origin/main, origin/master, main, master, HEAD~1)
-npx solid-principles-check check --diff auto
+npx github:Kevinjohn/solid-principles-check check --diff auto
 
 # Check any explicit git range (reads exact commit objects, not working tree)
-npx solid-principles-check check --diff origin/main...HEAD
+npx github:Kevinjohn/solid-principles-check check --diff origin/main...HEAD
 
-# Full repository scan (respects .gitignore automatically)
-npx solid-principles-check check --all
+# Full repository scan (respects .gitignore automatically), optionally filtered
+npx github:Kevinjohn/solid-principles-check check --all
+npx github:Kevinjohn/solid-principles-check check --all --tier law,rule --principle L,D --top 20
 
 # Output SARIF 2.1.0 (GitHub Code Scanning annotations) or Markdown
-npx solid-principles-check check --diff origin/main...HEAD --format sarif --out solid.sarif
-npx solid-principles-check check --diff origin/main...HEAD --format markdown
+npx github:Kevinjohn/solid-principles-check check --diff origin/main...HEAD --format sarif --out solid.sarif
+npx github:Kevinjohn/solid-principles-check check --diff origin/main...HEAD --format markdown
 
 # Run turnkey 2-pass Layer 2 semantic review (auto-detects ANTHROPIC/OPENAI/GEMINI_API_KEY or SOLID_LLM_BASE_URL)
-npx solid-principles-check review --diff origin/main...HEAD
+npx github:Kevinjohn/solid-principles-check review --diff origin/main...HEAD
 
 # Explain any rule offline with before/after examples and anti-dogma exceptions
-npx solid-principles-check explain SOLID-D01
+npx github:Kevinjohn/solid-principles-check explain SOLID-D01
 
 # List all 25 built-in rules & signals
-npx solid-principles-check rules
+npx github:Kevinjohn/solid-principles-check rules
 ```
 
 Exit codes: `0` (pass / advisory), `1` (`fail-on` threshold exceeded), `2` (CLI, config, or incomplete git/IO failure — never fails open silently).
@@ -112,7 +115,7 @@ Exit codes: `0` (pass / advisory), `1` (`fail-on` threshold exceeded), `2` (CLI,
 ### 3. Portable Agent Review Skill (Claude Code, Codex, Cursor, T3 Code, Antigravity)
 
 ```sh
-npx solid-principles-check prepare --diff auto --out "${TMPDIR:-/tmp}/solid-review-signals.json"
+npx github:Kevinjohn/solid-principles-check prepare --diff auto --out "${TMPDIR:-/tmp}/solid-review-signals.json"
 ```
 
 Then point your coding agent at [`skills/solid-pr-review/SKILL.md`](skills/solid-pr-review/SKILL.md).
@@ -174,7 +177,7 @@ Every false positive caught during real-world calibration becomes a permanent ne
 | `SOLID-D05` | **D** | `signal` | Domain/service module directly reads `process.env`, calls `fetch`, or imports ambient singletons |
 | `SOLID-D06` | **D** | `signal` | Module mutates top-level singleton state (`let` or `Map`/`Set`) inside functions |
 
-For detailed before/after examples and anti-dogma exceptions for every rule, see [`docs/RULES.md`](docs/RULES.md) or run `npx solid-principles-check explain <RULE-ID>`. For custom CI workflows around Layer 2 LLM review, see [`docs/CI-LLM-REVIEW.md`](docs/CI-LLM-REVIEW.md).
+For detailed before/after examples and anti-dogma exceptions for every rule, see [`docs/RULES.md`](docs/RULES.md) (generated directly from [`src/core/explain.mjs`](src/core/explain.mjs)) or run `npx github:Kevinjohn/solid-principles-check explain <RULE-ID>`. For custom CI workflows around Layer 2 LLM review, see [`docs/CI-LLM-REVIEW.md`](docs/CI-LLM-REVIEW.md).
 
 ---
 

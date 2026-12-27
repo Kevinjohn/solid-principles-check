@@ -70,9 +70,15 @@ function appendLlmReviewBlock(lines, llmReview) {
     return;
   }
 
+  const shardPart = llmReview.shards > 1 ? ` across ${llmReview.shards} subsystem shards` : '';
   lines.push(
-    `_Layer 2 AI review (${label}): ${llmReview.passes} pass(es) — ${llmReview.verifiedCount} verified, ${llmReview.disprovedCount} disproved by hostile verifier._`,
+    `_Layer 2 AI review (${label}): ${llmReview.passes} pass(es)${shardPart} — ${llmReview.verifiedCount} verified, ${llmReview.disprovedCount} disproved by hostile verifier._`,
   );
+  if (Array.isArray(llmReview.truncatedFiles) && llmReview.truncatedFiles.length > 0) {
+    lines.push(
+      `> **Note:** ${llmReview.truncatedFiles.length} file(s) exceeded the Layer 2 context budget and were not sent to the LLM (${llmReview.truncatedFiles.slice(0, 5).map(formatCodeSpan).join(', ')}${llmReview.truncatedFiles.length > 5 ? ', …' : ''}).`,
+    );
+  }
   lines.push('');
 
   if (Array.isArray(llmReview.dismissedSignals) && llmReview.dismissedSignals.length > 0) {

@@ -7,7 +7,8 @@ import { genericAdapter } from './adapters/generic/index.mjs';
 import { AdapterRegistry } from './adapters/registry.mjs';
 import { tsJsAdapter } from './adapters/ts-js/index.mjs';
 import { DEFAULT_CONFIG, loadConfig, mergeConfig } from './core/config.mjs';
-import { explainRule, formatRuleExplanation, ruleDocUrl } from './core/explain.mjs';
+import { explainRule, formatRuleExplanation, renderRulesMarkdown, ruleDocUrl } from './core/explain.mjs';
+import { filterCheckResult, parsePrincipleFilter, parseTierFilter, parseTopLimit } from './core/filter.mjs';
 import { RULE_CATALOG } from './core/ir.mjs';
 import { runSolidCheck } from './core/runner.mjs';
 import { formatReport, STICKY_COMMENT_MARKER } from './reporters/index.mjs';
@@ -70,12 +71,17 @@ export {
   DEFAULT_RULES,
   explainRule,
   extractJsonObject,
+  filterCheckResult,
   formatReport,
   formatRuleExplanation,
   genericAdapter,
   loadConfig,
   loadDefaultRubrics,
   mergeConfig,
+  parsePrincipleFilter,
+  parseTierFilter,
+  parseTopLimit,
+  renderRulesMarkdown,
   resolveProviderConfig,
   RULE_CATALOG,
   ruleDocUrl,

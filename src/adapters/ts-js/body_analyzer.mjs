@@ -136,6 +136,7 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
 
   const thisFields = new Set();
   const thisMethodCalls = new Set();
+  const thisFieldMemberReads = new Map();
   const importedUsed = new Set();
   const calledIdentifiers = new Set();
   const paramUsageCount = new Map(paramNames.map((name) => [name, 0]));
@@ -154,6 +155,7 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
       complexity: 1,
       thisFields: [],
       thisMethodCalls: [],
+      thisFieldMemberReads: {},
       importedUsed: [],
       calledIdentifiers: [],
       unusedParams: [],
@@ -247,7 +249,7 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
       if (chain) switches.push(chain);
     }
 
-    // Detect `this.field` vs `this.method()`
+    // Detect `this.field` vs `this.method()`, and `this.field.member` reads
     if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword) {
       const memberText = node.name.getText(sourceFile);
       const isDirectCall = ts.isCallExpression(node.parent) && node.parent.expression === node;
@@ -255,6 +257,10 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
         thisMethodCalls.add(memberText);
       } else {
         thisFields.add(memberText);
+        if (ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) {
+          if (!thisFieldMemberReads.has(memberText)) thisFieldMemberReads.set(memberText, new Set());
+          thisFieldMemberReads.get(memberText).add(node.parent.name.getText(sourceFile));
+        }
       }
     }
 
@@ -453,11 +459,17 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     isForwarded: paramForwarded.has(p.name),
   }));
 
+  const serializedFieldReads = {};
+  for (const [field, reads] of thisFieldMemberReads.entries()) {
+    serializedFieldReads[field] = [...reads];
+  }
+
   return {
     codeLines: bodyCodeLines,
     complexity,
     thisFields: [...thisFields],
     thisMethodCalls: [...thisMethodCalls],
+    thisFieldMemberReads: serializedFieldReads,
     importedUsed: [...importedUsed],
     calledIdentifiers: [...calledIdentifiers],
     unusedParams,

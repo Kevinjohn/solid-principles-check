@@ -95,34 +95,65 @@ async function callAnthropic({ model, apiKey, baseUrl, system, user, maxTokens, 
   });
   if (!res.ok) throw new Error(`Anthropic API ${res.status}: ${await res.text()}`);
   const data = await res.json();
-  const text = (data.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-  return extractJsonObject(text);
+  return (data.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
 }
 
-async function callOpenAiStyle({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
+async function sendOpenAiRequest({ url, headers, model, system, user, maxTokens, useJsonFormat, fetchImpl }) {
+  const payload = {
+    model,
+    temperature: 0,
+    max_tokens: maxTokens,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+  };
+  if (useJsonFormat) {
+    payload.response_format = { type: 'json_object' };
+  }
+  return fetchImpl(url, {
+    method: 'POST',
+    signal: AbortSignal.timeout(90_000),
+    headers,
+    body: JSON.stringify(payload),
+  });
+}
+
+async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
   const url = `${baseUrl || 'https://api.openai.com/v1'}/chat/completions`;
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    signal: AbortSignal.timeout(90_000),
+  // OpenAI natively supports response_format: json_object; many OpenAI-compatible endpoints
+  // (Ollama, vLLM, some OpenRouter models) reject it with HTTP 400.
+  const wantJsonFormat = provider === 'openai';
+  let res = await sendOpenAiRequest({
+    url,
     headers,
-    body: JSON.stringify({
-      model,
-      temperature: 0,
-      max_tokens: maxTokens,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-    }),
+    model,
+    system,
+    user,
+    maxTokens,
+    useJsonFormat: wantJsonFormat,
+    fetchImpl,
   });
+
+  if (res.status === 400 && wantJsonFormat) {
+    res = await sendOpenAiRequest({
+      url,
+      headers,
+      model,
+      system,
+      user,
+      maxTokens,
+      useJsonFormat: false,
+      fetchImpl,
+    });
+  }
+
   if (!res.ok) throw new Error(`OpenAI-compatible API ${res.status}: ${await res.text()}`);
   const data = await res.json();
-  const text = data.choices?.[0]?.message?.content ?? '';
-  return extractJsonObject(text);
+  return data.choices?.[0]?.message?.content ?? '';
 }
 
 async function callGemini({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
@@ -144,8 +175,17 @@ async function callGemini({ model, apiKey, baseUrl, system, user, maxTokens, fet
   });
   if (!res.ok) throw new Error(`Gemini API ${res.status}: ${await res.text()}`);
   const data = await res.json();
-  const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('\n') ?? '';
-  return extractJsonObject(text);
+  return data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('\n') ?? '';
+}
+
+async function invokeRawText(config, request, fetchImpl) {
+  if (config.provider === 'anthropic') {
+    return callAnthropic({ ...config, ...request, fetchImpl });
+  }
+  if (config.provider === 'gemini') {
+    return callGemini({ ...config, ...request, fetchImpl });
+  }
+  return callOpenAiStyle({ ...config, ...request, fetchImpl });
 }
 
 export function createLlmClient(config, fetchImpl = fetch) {
@@ -153,13 +193,14 @@ export function createLlmClient(config, fetchImpl = fetch) {
     provider: config.provider,
     model: config.model,
     async callJson({ system, user, maxTokens = 4096 }) {
-      if (config.provider === 'anthropic') {
-        return callAnthropic({ ...config, system, user, maxTokens, fetchImpl });
+      const firstText = await invokeRawText(config, { system, user, maxTokens }, fetchImpl);
+      try {
+        return extractJsonObject(firstText);
+      } catch {
+        const retryUser = `${user}\n\nIMPORTANT: Your previous response was not valid JSON. Return ONLY a single valid JSON object matching the requested schema, with no prose or markdown outside the JSON.`;
+        const secondText = await invokeRawText(config, { system, user: retryUser, maxTokens }, fetchImpl);
+        return extractJsonObject(secondText);
       }
-      if (config.provider === 'gemini') {
-        return callGemini({ ...config, system, user, maxTokens, fetchImpl });
-      }
-      return callOpenAiStyle({ ...config, system, user, maxTokens, fetchImpl });
     },
   };
 }

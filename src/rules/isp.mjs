@@ -6,12 +6,7 @@ import {
   LIFECYCLE_HOOK_NAMES,
 } from '../core/taxonomy.mjs';
 
-/**
- * Data-driven ISP role clustering: scans every non-test caller of an exported
- * behavioral interface across the repository and groups co-used methods into
- * disjoint caller roles to suggest concrete interface splits.
- */
-export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
+function collectInterfaceCallers(ownerFilePath, iface, headIR) {
   const ifaceMethodSet = new Set(iface.methods);
   const callerUsages = [];
 
@@ -32,8 +27,32 @@ export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
         });
       }
     }
+    for (const cls of file.classes) {
+      for (const usage of cls.typedFieldUsages ?? []) {
+        const resolved = resolveSymbolInScope(file, usage.typeName, headIR);
+        if (!resolved || resolved.kind !== 'interface') continue;
+        if (resolved.file.path !== ownerFilePath || resolved.decl.name !== iface.name) continue;
+
+        const methodsUsed = usage.memberReads.filter((m) => ifaceMethodSet.has(m));
+        if (methodsUsed.length === 0) continue;
+        callerUsages.push({
+          caller: `${file.path}:${cls.name}.${usage.field}`,
+          methods: [...new Set(methodsUsed)],
+        });
+      }
+    }
   }
 
+  return callerUsages;
+}
+
+/**
+ * Data-driven ISP role clustering: scans every non-test function parameter and
+ * typed class field caller of an exported behavioral interface across the repository
+ * and groups co-used methods into disjoint caller roles to suggest concrete interface splits.
+ */
+export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
+  const callerUsages = collectInterfaceCallers(ownerFilePath, iface, headIR);
   if (callerUsages.length < 2) return null;
 
   // Build undirected co-usage graph over accessed methods.
@@ -49,6 +68,10 @@ export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
       }
     }
   }
+
+  // Require sufficient signal (at least 3 call sites OR at least 3 distinct methods accessed)
+  // to avoid noisy splits from two trivial 1-method call sites.
+  if (callerUsages.length < 3 && adj.size < 3) return null;
 
   const visited = new Set();
   const roles = [];

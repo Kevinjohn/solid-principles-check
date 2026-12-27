@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { computeFingerprint, RULE_CATALOG } from '../core/ir.mjs';
 
 const MAX_CONTEXT_CHARS = 36000;
+const MAX_SHARDS = 4;
 const VALID_PRINCIPLES = new Set(['S', 'O', 'L', 'I', 'D']);
 const VALID_IMPACTS = new Set(['high', 'medium', 'low']);
 
@@ -57,10 +58,19 @@ export async function loadDefaultRubrics() {
   }
 }
 
-function buildCompactReviewPayload(baseResult) {
+function subsystemKeyForFile(filePath) {
+  const parts = String(filePath).split('/');
+  if (parts.length <= 1) return '.';
+  return parts.length >= 3 ? `${parts[0]}/${parts[1]}` : parts[0];
+}
+
+function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars = MAX_CONTEXT_CHARS) {
   const prep = baseResult.prepareContext ?? {};
-  const changedEntries = Object.entries(prep.changedContext ?? {});
+  const changedEntries = Object.entries(prep.changedContext ?? {}).filter(
+    ([filePath]) => !allowedFileSet || allowedFileSet.has(filePath),
+  );
   const filesPayload = [];
+  const truncatedFiles = [];
   let usedChars = 0;
 
   for (const [filePath, meta] of changedEntries) {
@@ -75,15 +85,17 @@ function buildCompactReviewPayload(baseResult) {
       diffExcerpt: excerpt,
     };
     const serializedLen = JSON.stringify(entry).length;
-    if (usedChars + serializedLen > MAX_CONTEXT_CHARS && filesPayload.length > 0) break;
+    if (usedChars + serializedLen > maxChars && filesPayload.length > 0) {
+      truncatedFiles.push(filePath);
+      continue;
+    }
     usedChars += serializedLen;
     filesPayload.push(entry);
   }
 
-  return {
-    mode: baseResult.mode,
-    diff: baseResult.diff,
-    mechanicalFindings: baseResult.findings.map((f) => ({
+  const mechanicalFindings = baseResult.findings
+    .filter((f) => !allowedFileSet || allowedFileSet.has(f.file))
+    .map((f) => ({
       ruleId: f.ruleId,
       principle: f.principle,
       tier: f.tier,
@@ -91,10 +103,38 @@ function buildCompactReviewPayload(baseResult) {
       line: f.line,
       symbol: f.symbol,
       message: f.message,
-    })),
-    changedFiles: filesPayload,
-    deletedFiles: prep.deletedFiles ?? [],
+    }));
+
+  return {
+    payload: {
+      mode: baseResult.mode,
+      diff: baseResult.diff,
+      mechanicalFindings,
+      changedFiles: filesPayload,
+      deletedFiles: prep.deletedFiles ?? [],
+    },
+    truncatedFiles,
   };
+}
+
+function buildSubsystemShards(baseResult) {
+  const changedPaths = Object.keys(baseResult.prepareContext?.changedContext ?? {});
+  const bySubsystem = new Map();
+  for (const filePath of changedPaths) {
+    const key = subsystemKeyForFile(filePath);
+    if (!bySubsystem.has(key)) bySubsystem.set(key, []);
+    bySubsystem.get(key).push(filePath);
+  }
+
+  const groups = [...bySubsystem.entries()].sort((a, b) => b[1].length - a[1].length);
+  if (groups.length <= 1) return null;
+
+  // Merge smallest tail groups into at most MAX_SHARDS buckets so cost stays bounded.
+  const shards = groups.slice(0, MAX_SHARDS).map(([name, files]) => ({ name, files: [...files] }));
+  for (let i = MAX_SHARDS; i < groups.length; i += 1) {
+    shards[shards.length - 1].files.push(...groups[i][1]);
+  }
+  return shards;
 }
 
 function normalizeCandidate(raw) {
@@ -168,13 +208,74 @@ function computeShouldFail(findings, failOn) {
   return false;
 }
 
+async function executePass1Shards({ baseResult, llmClient, systemPrompt, mode, maxContextChars }) {
+  const initial = buildCompactReviewPayload(baseResult, null, maxContextChars);
+  const shouldShard = mode === 'sharded-by-subsystem' || initial.truncatedFiles.length > 0;
+  const shards = shouldShard ? buildSubsystemShards(baseResult) : null;
+
+  if (!shards) {
+    const pass1 = await llmClient.callJson({
+      system: systemPrompt,
+      user: `Review the following pre-indexed SOLID signals and PR diff context:\n\n${JSON.stringify(initial.payload, null, 2)}`,
+    });
+    return {
+      shardCount: 1,
+      allChangedFiles: initial.payload.changedFiles,
+      truncatedFiles: initial.truncatedFiles,
+      rawCandidates: Array.isArray(pass1?.candidates) ? pass1.candidates.map(normalizeCandidate).filter(Boolean) : [],
+      dismissedSignals: Array.isArray(pass1?.dismissedSignals) ? [...pass1.dismissedSignals] : [],
+    };
+  }
+
+  const shardBuilt = shards.map((s) => ({
+    name: s.name,
+    ...buildCompactReviewPayload(baseResult, new Set(s.files), maxContextChars),
+  }));
+
+  const responses = await Promise.all(
+    shardBuilt.map((s) =>
+      llmClient.callJson({
+        system: systemPrompt,
+        user: `Review subsystem shard "${s.name}" using the pre-indexed SOLID signals and PR diff context:\n\n${JSON.stringify(s.payload, null, 2)}`,
+      }),
+    ),
+  );
+
+  const seenCand = new Set();
+  const rawCandidates = [];
+  const dismissedSignals = [];
+  const allChangedFiles = [];
+  const truncatedFiles = [];
+
+  for (let i = 0; i < shardBuilt.length; i += 1) {
+    allChangedFiles.push(...shardBuilt[i].payload.changedFiles);
+    truncatedFiles.push(...shardBuilt[i].truncatedFiles);
+    const res = responses[i];
+    for (const raw of Array.isArray(res?.candidates) ? res.candidates : []) {
+      const normalized = normalizeCandidate(raw);
+      if (!normalized) continue;
+      const key = `${normalized.ruleId}::${normalized.file}::${normalized.line}`;
+      if (seenCand.has(key)) continue;
+      seenCand.add(key);
+      rawCandidates.push(normalized);
+    }
+    if (Array.isArray(res?.dismissedSignals)) {
+      dismissedSignals.push(...res.dismissedSignals);
+    }
+  }
+
+  return { shardCount: shardBuilt.length, allChangedFiles, truncatedFiles, rawCandidates, dismissedSignals };
+}
+
 async function runHostileVerification({ llmClient, needsVerification, changedFiles, dismissedSignals }) {
+  const relevantFileSet = new Set(needsVerification.map((c) => c.file));
+  const focusedFiles = changedFiles.filter((f) => relevantFileSet.has(f.file));
   const pass2 = await llmClient.callJson({
     system: HOSTILE_VERIFIER_SYSTEM_PROMPT,
     user: JSON.stringify(
       {
         candidates: needsVerification.map((c, index) => ({ index, ...c })),
-        changedFiles,
+        changedFiles: focusedFiles.length > 0 ? focusedFiles : changedFiles,
       },
       null,
       2,
@@ -208,9 +309,15 @@ async function runHostileVerification({ llmClient, needsVerification, changedFil
 
 /**
  * Executes the 2-pass Layer 2 semantic SOLID review (Reviewer -> Fresh Hostile Verifier)
- * and merges verified semantic findings into the canonical CheckResult.
+ * with automatic subsystem sharding for large PRs and explicit truncation visibility.
  */
-export async function runTwoPassReview({ baseResult, llmClient, rubricsText = '', force = false }) {
+export async function runTwoPassReview({
+  baseResult,
+  llmClient,
+  rubricsText = '',
+  force = false,
+  maxContextChars = MAX_CONTEXT_CHARS,
+}) {
   const mode = baseResult.prepareContext?.recommendedReviewMode ?? 'single-pass';
   if (!force && mode === 'skip-clean') {
     return {
@@ -221,25 +328,21 @@ export async function runTwoPassReview({ baseResult, llmClient, rubricsText = ''
         skipped: true,
         reason: 'skip-clean',
         passes: 0,
+        shards: 0,
         verifiedCount: 0,
         disprovedCount: 0,
+        truncatedFiles: [],
         dismissedSignals: [],
       },
     };
   }
 
-  const payload = buildCompactReviewPayload(baseResult);
   const rubricsSection = rubricsText ? `\n\n## Pragmatic SOLID Rubrics\n${rubricsText}` : '';
+  const systemPrompt = `${REVIEWER_SYSTEM_PROMPT}${rubricsSection}`;
 
-  const pass1 = await llmClient.callJson({
-    system: `${REVIEWER_SYSTEM_PROMPT}${rubricsSection}`,
-    user: `Review the following pre-indexed SOLID signals and PR diff context:\n\n${JSON.stringify(payload, null, 2)}`,
-  });
-
-  const rawCandidates = Array.isArray(pass1?.candidates) ? pass1.candidates.map(normalizeCandidate).filter(Boolean) : [];
-  const dismissedSignals = Array.isArray(pass1?.dismissedSignals) ? [...pass1.dismissedSignals] : [];
-  const needsVerification = rawCandidates.filter((c) => c.impact === 'high' || c.impact === 'medium');
-  const lowCandidates = rawCandidates.filter((c) => c.impact === 'low');
+  const pass1Out = await executePass1Shards({ baseResult, llmClient, systemPrompt, mode, maxContextChars });
+  const needsVerification = pass1Out.rawCandidates.filter((c) => c.impact === 'high' || c.impact === 'medium');
+  const lowCandidates = pass1Out.rawCandidates.filter((c) => c.impact === 'low');
 
   let verifiedHighMedium = [];
   let disprovedCount = 0;
@@ -250,8 +353,8 @@ export async function runTwoPassReview({ baseResult, llmClient, rubricsText = ''
     const verification = await runHostileVerification({
       llmClient,
       needsVerification,
-      changedFiles: payload.changedFiles,
-      dismissedSignals,
+      changedFiles: pass1Out.allChangedFiles,
+      dismissedSignals: pass1Out.dismissedSignals,
     });
     verifiedHighMedium = verification.verified;
     disprovedCount = verification.disprovedCount;
@@ -274,10 +377,12 @@ export async function runTwoPassReview({ baseResult, llmClient, rubricsText = ''
       model: llmClient.model,
       skipped: false,
       passes,
+      shards: pass1Out.shardCount,
       verifiedCount: verifiedHighMedium.length,
       lowCount: lowCandidates.length,
       disprovedCount,
-      dismissedSignals,
+      truncatedFiles: pass1Out.truncatedFiles,
+      dismissedSignals: pass1Out.dismissedSignals,
     },
   };
 }

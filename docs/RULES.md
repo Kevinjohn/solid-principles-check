@@ -1,3 +1,4 @@
+<!-- Generated from src/core/explain.mjs via `npm run docs:rules`. Do not edit by hand. -->
 # SOLID Principles Check — Rule Reference
 
 Every rule in `solid-principles-check` belongs to one of three severity tiers:
@@ -6,272 +7,509 @@ Every rule in `solid-principles-check` belongs to one of three severity tiers:
 - **Rule (`warning`)** — High-precision structural smell (e.g., `instanceof` subtype dispatch, caller capability sniffing, empty no-op interface methods). Opt-in gating via `--fail-on warning`.
 - **Signal (`note`)** — Advisory architectural prompt designed to focus human or Layer 2 AI review. **Signals never fail CI.**
 
-Run `npx solid-principles-check explain <RULE-ID>` in your terminal at any time to view any rule offline.
+Run `solid-principles-check explain <RULE-ID>` in your terminal at any time to view any rule offline.
 
 ---
 
 ## Single Responsibility Principle (S)
 
 ### SOLID-S01
-**Disjoint Cohesion Clusters** · Tier: `signal`
+**Disjoint Cohesion Clusters** · Tier: `signal` · Severity: `note`
 
-Detects classes with disconnected method/field clusters (zero shared state or internal calls between clusters).
+Class or module has disjoint method/state clusters that may indicate multiple responsibilities.
 
-- **Why it hurts:** Changes for one business actor risk breaking or bloating an unrelated actor inside the same class.
+- **Why it hurts:** When a class contains methods that touch completely disjoint sets of fields, changes for one actor risk breaking or bloating an unrelated actor.
 - **Minimal refactor:** Split each disconnected state-and-behavior cluster into its own focused class or module.
-- **Anti-dogma exception:** Thin coordinator/facade classes whose explicit role is delegating across collaborators.
+- **Anti-dogma exceptions:** Small facade/coordinator classes whose explicit job is delegating across collaborators, or pure data-holder DTOs.
 
 ```ts
-// Before
+// Before (problematic)
 class OrderManager {
-  constructor(private db: Db, private mailer: Mailer) {}
-  saveOrder(order: Order) { return this.db.insert(order); }
-  sendReceipt(addr: string) { return this.mailer.send(addr); }
+  db; mailer;
+  saveOrder(o) { return this.db.insert(o); }
+  sendReceipt(addr) { return this.mailer.send(addr); }
 }
 
-// After
-class OrderRepository { constructor(private db: Db) {} save(order: Order) { return this.db.insert(order); } }
-class OrderNotifier { constructor(private mailer: Mailer) {} sendReceipt(addr: string) { return this.mailer.send(addr); } }
+// After (clean)
+class OrderRepository { constructor(db) { this.db = db; } save(o) { return this.db.insert(o); } }
+class OrderNotifier { constructor(mailer) { this.mailer = mailer; } sendReceipt(addr) { return this.mailer.send(addr); } }
 ```
 
 ### SOLID-S02
-**Mixed Architectural Concerns** · Tier: `signal`
+**Mixed Architectural Concerns** · Tier: `signal` · Severity: `note`
 
-Detects non-composition files importing across multiple distinct architectural concern buckets (e.g., DB + HTTP + FS + UI).
+File imports across multiple distinct architectural concern buckets (e.g. DB, HTTP, FS, UI).
 
-- **Why it hurts:** Mixing transport, persistence, and domain logic forces heavy mocks for simple unit tests.
-- **Minimal refactor:** Separate pure domain rules from transport/persistence boundary modules and wire them in a composition root.
-- **Anti-dogma exception:** Composition roots, CLI entrypoints, bootstrap scripts, and E2E harnesses.
+- **Why it hurts:** A single file importing across DB, HTTP, FS, and UI concerns mixes transport, persistence, and domain rules, making unit tests require heavy mocks.
+- **Minimal refactor:** Keep domain logic pure and move I/O adapters (HTTP handlers, DB queries, file readers) to separate boundary files.
+- **Anti-dogma exceptions:** Composition roots, CLI entrypoints, bootstrap files, and end-to-end test harnesses.
+
+```ts
+// Before (problematic)
+import fs from 'node:fs';
+import express from 'express';
+import pg from 'pg';
+// route handler doing SQL + disk writes + domain pricing
+
+// After (clean)
+// pricing.ts (pure domain), orderRepo.ts (pg), orderRoutes.ts (express)
+// wired together in src/index.ts
+```
 
 ### SOLID-S03
-**Seam-Size Growth Prompt** · Tier: `signal`
+**Seam-Size Growth Prompt** · Tier: `signal` · Severity: `note`
 
-Fires when a touched file crosses the seam-size threshold (~450 code lines) with substantial PR growth.
+Touched file crossed the seam-size prompt threshold with substantial PR growth.
 
-- **Why it hurts:** Large files accumulate hidden responsibilities over time until safe refactoring becomes expensive.
-- **Minimal refactor:** Extract a cohesive sub-responsibility (parser, validator, formatter, repository) along a natural seam.
-- **Anti-dogma exception:** Declarative lookup tables, schemas, or generated registries.
+- **Why it hurts:** A rapidly growing file crossing ~450 code lines is often accumulating multiple responsibilities before anyone notices.
+- **Minimal refactor:** Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.
+- **Anti-dogma exceptions:** Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors.
+
+```ts
+// Before (problematic)
+// 600-line service.ts that grew +120 lines in one PR with validation, persistence, and email templates
+
+// After (clean)
+// Extract emailTemplates.ts and orderValidator.ts while keeping service.ts focused on orchestration
+```
 
 ### SOLID-S04
-**Oversized Complex Function or Method** · Tier: `signal`
+**Oversized Complex Function or Method** · Tier: `signal` · Severity: `note`
 
-Fires when a single function or method exceeds both the code-line (`>= 80`) and cyclomatic complexity (`>= 12`) thresholds.
+Function or method exceeds both code-line and cyclomatic complexity thresholds, suggesting tangled responsibilities.
 
-- **Why it hurts:** Long, deeply branched functions interleave validation, policy decisions, and I/O orchestration.
-- **Minimal refactor:** Extract cohesive helper functions for distinct phases (parse, validate, decide, persist).
-- **Anti-dogma exception:** Compact table-driven parsers or state machines where splitting hurts clarity.
+- **Why it hurts:** Functions that are both long (>=80 code lines) and deeply branched (cyclomatic complexity >=12) interleave validation, orchestration, and edge-case handling.
+- **Minimal refactor:** Extract cohesive helper functions for distinct phases (parse, validate, transform, persist) so each piece has one clear reason to change.
+- **Anti-dogma exceptions:** Compact table-driven parsers or state machines where splitting destroys readability.
+
+```ts
+// Before (problematic)
+export function syncAccount(input) {
+  // 110 lines: validate payload, normalize fields, branch on 8 plan states, write DB, emit webhooks
+}
+
+// After (clean)
+export function syncAccount(input) {
+  const normalized = normalizeAccountInput(input);
+  const transition = resolvePlanTransition(normalized);
+  return persistAndNotify(transition);
+}
+```
 
 ### SOLID-S05
-**High Dependency Fan-Out / God Orchestrator** · Tier: `signal`
+**High Dependency Fan-Out / God Orchestrator** · Tier: `signal` · Severity: `note`
 
-Fires when a constructor injects `>= 7` collaborators or a non-composition file imports `>= 15` local runtime modules.
+Class constructor injects too many collaborators or non-composition module imports too many local modules.
 
-- **Why it hurts:** High fan-out modules change whenever almost any subsystem changes and become brittle integration hubs.
-- **Minimal refactor:** Group related collaborators behind a cohesive domain service or split the workflow into pipeline stages.
-- **Anti-dogma exception:** Composition roots, DI containers, CLI routers, and barrel files.
+- **Why it hurts:** A class constructor with >=7 injected collaborators or a non-composition file with >=15 local runtime imports is usually acting as a God orchestrator.
+- **Minimal refactor:** Group related collaborators behind a cohesive domain service or split the workflow into smaller pipeline stages.
+- **Anti-dogma exceptions:** Explicit composition roots, DI containers, CLI routers, and barrel index files.
+
+```ts
+// Before (problematic)
+class CheckoutService {
+  constructor(cart, tax, promo, shipping, billing, fraud, audit, mailer) {}
+}
+
+// After (clean)
+class CheckoutService {
+  constructor(pricingEngine, paymentGateway, orderFulfillment) {}
+}
+```
 
 ### SOLID-S06
-**Disjoint Functional Module Cohesion** · Tier: `signal`
+**Disjoint Functional Module Cohesion** · Tier: `signal` · Severity: `note`
 
-Detects modules exporting multiple disjoint groups of functions with no overlapping local calls or dependency clusters.
+Module exports multiple disjoint groups of functions with non-overlapping dependencies or call graphs.
 
-- **Why it hurts:** Grab-bag `utils.ts` files grow unboundedly and pull unrelated transitive dependencies into callers.
-- **Minimal refactor:** Split unrelated exported function groups into topic-focused modules.
-- **Anti-dogma exception:** Intentional public SDK entrypoints or thin re-export barrels.
+- **Why it hurts:** A functional module exporting unrelated clusters of functions with zero shared local calls or imports acts as a grab-bag "utils" dumping ground.
+- **Minimal refactor:** Split unrelated exported function clusters into topic-focused modules (e.g., dateFormatting.ts vs cryptoTokens.ts).
+- **Anti-dogma exceptions:** Intentional public SDK entrypoints or thin re-export barrels.
 
----
+```ts
+// Before (problematic)
+// helpers.ts
+export function formatInvoiceDate(d) { ... }
+export function verifyWebhookHmac(sig) { ... }
+
+// After (clean)
+// invoiceDates.ts + webhookSecurity.ts
+```
 
 ## Open/Closed Principle (O)
 
 ### SOLID-O01
-**Shotgun-Surgery / Growing Branch Dispatch** · Tier: `signal`
+**Shotgun-Surgery / Growing Branch Dispatch** · Tier: `signal` · Severity: `note`
 
-Fires when a PR adds branches across multiple related `switch`/`if-else` chains or grows a non-exhaustive chain beyond the threshold.
+PR adds branches across multiple related switch/if-else chains or grows a non-exhaustive chain beyond the branch threshold.
 
-- **Why it hurts:** Adding a new variant requires editing multiple scattered chains, risking missed cases.
-- **Minimal refactor:** Replace repeated variant switches with a handler registry/map or polymorphic strategy.
-- **Anti-dogma exception:** A single exhaustive `switch` over a small, closed discriminated union.
-
-### SOLID-O02
-**Polymorphic Type-Tag Dispatch in Consumer** · Tier: `rule`
-
-Fires when a consumer branches on `instanceof` across multiple concrete subtypes or inspects `constructor.name`.
-
-- **Why it hurts:** Every new subtype forces edits across consumers instead of extending via polymorphism.
-- **Minimal refactor:** Move the variant-specific operation onto the shared interface or base contract.
+- **Why it hurts:** Adding a new variant by editing multiple switch/if-else chains across files (shotgun surgery) causes missed cases and regression bugs.
+- **Minimal refactor:** Replace repeated variant dispatch with a handler registry/map or polymorphic strategy keyed by variant.
+- **Anti-dogma exceptions:** A single exhaustive switch over a small, closed discriminated union (where TypeScript never-checks every case).
 
 ```ts
-// Before
-if (shape instanceof Circle) return Math.PI * shape.r ** 2;
-if (shape instanceof Rect) return shape.w * shape.h;
+// Before (problematic)
+// Repeated in billing.ts, notifications.ts, and exports.ts:
+switch (channel) { case 'email': ... case 'sms': ... case 'push': ... }
 
-// After
-interface Shape { area(): number; }
-const total = shapes.reduce((sum, s) => sum + s.area(), 0);
+// After (clean)
+const channelHandlers = { email: emailChannel, sms: smsChannel, push: pushChannel };
+channelHandlers[channel].deliver(payload);
 ```
 
-- **Anti-dogma exception:** Boundary serializers, HTTP error mappers, or AST visitors over a closed grammar.
+### SOLID-O02
+**Polymorphic Type-Tag Dispatch in Consumer** · Tier: `rule` · Severity: `warning`
+
+Consumer branches on instanceof across multiple concrete subtypes or constructor.name instead of polymorphic behavior.
+
+- **Why it hurts:** Consumers branching on instanceof across multiple subtypes or constructor.name break whenever a new subtype is added.
+- **Minimal refactor:** Move the variant-specific operation onto the shared interface/base contract so callers invoke it polymorphically.
+- **Anti-dogma exceptions:** Boundary serializers, error-to-HTTP mappers, or AST node visitors traversing a closed language grammar.
+
+```ts
+// Before (problematic)
+if (shape instanceof Circle) return Math.PI * shape.r ** 2;
+else if (shape instanceof Rect) return shape.w * shape.h;
+
+// After (clean)
+interface Shape { area(): number; }
+function totalArea(shapes: Shape[]) { return shapes.reduce((s, x) => s + x.area(), 0); }
+```
 
 ### SOLID-O03
-**Hardcoded Concrete Provider / Driver Branching** · Tier: `signal`
+**Hardcoded Concrete Provider / Driver Branching** · Tier: `signal` · Severity: `note`
 
-Fires when business logic branches directly on hardcoded vendor/driver literals (e.g., `sqlite`/`pg`/`s3`/`stripe`).
+Business logic branches directly on hardcoded infrastructure/provider names (e.g. sqlite/pg/s3/stripe) instead of using an abstraction.
 
-- **Why it hurts:** Business modules must be edited whenever a new provider or storage backend is introduced.
-- **Minimal refactor:** Define a narrow port interface and select the concrete adapter once in your composition root or factory.
-- **Anti-dogma exception:** Explicit adapter factories, provider registries, and bootstrap wiring files.
+- **Why it hurts:** Domain logic branching on concrete vendor names ("stripe", "s3", "postgres", "sqlite") forces business files to change whenever a provider is added.
+- **Minimal refactor:** Define a narrow port (e.g., StoragePort) and select the concrete adapter once in your composition root or factory.
+- **Anti-dogma exceptions:** Explicit adapter factories, provider registries, and bootstrap wiring files.
 
----
+```ts
+// Before (problematic)
+if (driver === 's3') await uploadS3(file);
+else if (driver === 'gcs') await uploadGcs(file);
+else await writeLocal(file);
+
+// After (clean)
+await this.storagePort.put(file.key, file.bytes); // concrete adapter chosen in composition root
+```
 
 ## Liskov Substitution Principle (L)
 
 ### SOLID-L01
-**Refused Bequest / Throwing Override** · Tier: `law`
+**Refused Bequest / Throwing Override** · Tier: `law` · Severity: `error`
 
-Fires when a subclass or interface implementation throws `NotImplemented` / `UnsupportedOperation` from a contract method.
+Subclass or implementation throws NotImplemented/Unsupported for an inherited contract method.
 
-- **Why it hurts:** Callers expecting the base contract crash at runtime when given this subtype.
-- **Minimal refactor:** Split the optional capability into a narrower interface so classes only implement contracts they honor.
+- **Why it hurts:** Throwing NotImplementedError/UnsupportedOperationError from an overridden contract method breaks callers that rely on the base contract.
+- **Minimal refactor:** Split the optional capability into a separate narrower interface so implementations only implement contracts they truly support.
+- **Anti-dogma exceptions:** Unimplemented test stubs in test directories (already skipped by default).
 
 ```ts
-// Before
+// Before (problematic)
 class ReadOnlyStore implements Store {
-  read(id: string) { return this.rows.get(id); }
+  read(id) { return this.rows.get(id); }
   write() { throw new Error('Not implemented'); }
 }
 
-// After
+// After (clean)
 interface ReadableStore { read(id: string): Row | null; }
 interface WritableStore extends ReadableStore { write(row: Row): void; }
 ```
 
 ### SOLID-L02
-**Contract Bypass Cast on Override** · Tier: `law`
+**Contract Bypass Cast on Override** · Tier: `law` · Severity: `error`
 
-Fires when an overriding/implementing method uses `@ts-expect-error`, `@ts-ignore`, or unsafe `any` casts to bypass contract compatibility.
+Overriding or implementing method uses @ts-expect-error, @ts-ignore, or unsafe any casts to bypass contract compatibility.
 
-- **Why it hurts:** Silences compiler checks for broken parameter or return-type variance.
-- **Minimal refactor:** Align the subclass signature with the contract or parameterize the base contract cleanly.
+- **Why it hurts:** Suppressing type errors (@ts-expect-error, @ts-ignore, or `as any`) inside an override hides incompatible parameter or return types from callers.
+- **Minimal refactor:** Align the subclass signature with the base contract or redesign the base type to express the real variance.
+- **Anti-dogma exceptions:** Documented workaround for broken third-party .d.ts typings (record with a solid-ignore departure + reason).
+
+```ts
+// Before (problematic)
+class StrictCache extends BaseCache {
+  // @ts-expect-error incompatible return type
+  get(key: string): number { return 42; }
+}
+
+// After (clean)
+class StrictCache extends BaseCache<number> {
+  get(key: string): number { return 42; }
+}
+```
 
 ### SOLID-L03
-**Ignored Parameter on Override** · Tier: `signal`
+**Ignored Parameter on Override** · Tier: `signal` · Severity: `note`
 
-Fires when an overriding or implementing contract method ignores declared parameter(s).
+Overriding or implementing contract method ignores declared parameter(s).
 
-- **Why it hurts:** Often signals a subtype forced to fit a contract whose semantics it cannot honor.
-- **Minimal refactor:** Honor the parameter, split the contract, or prefix intentionally unused parameters with `_`.
+- **Why it hurts:** Ignoring parameters declared by an inherited contract often signals a forced fit where the subtype cannot honor the contract semantics.
+- **Minimal refactor:** Check whether the parameter belongs on the contract; if unused intentionally by a no-op/fallback, prefix with `_` or split the contract.
+- **Anti-dogma exceptions:** Standard callback signatures or explicit `_unused` parameters.
+
+```ts
+// Before (problematic)
+class MemoryLimiter implements RateLimiter {
+  check(key: string, cost: number) { return this.hits.get(key) < 10; } // silently ignores cost
+}
+
+// After (clean)
+class MemoryLimiter implements RateLimiter {
+  check(key: string, cost: number) { return (this.hits.get(key) ?? 0) + cost <= 10; }
+}
+```
 
 ### SOLID-L04
-**Caller-Side Capability Sniffing on Contract** · Tier: `rule`
+**Caller-Side Capability Sniffing on Contract** · Tier: `rule` · Severity: `warning`
 
-Fires when a caller checks `"member" in dep` or `typeof dep.member === "function"` on a typed behavioral contract.
+Caller checks `"member" in dep` or `typeof dep.member === "function"` on a typed contract to work around inconsistent subtypes.
 
-- **Why it hurts:** Callers must know about inconsistent subtype quirks instead of relying on the contract uniformly.
-- **Minimal refactor:** Extract an explicit capability interface (e.g., `BatchableStore`) or define safe default behavior on the contract.
+- **Why it hurts:** Checking `"method" in dep` or `typeof dep.method === "function"` on a typed contract means subtypes do not uniformly satisfy the contract.
+- **Minimal refactor:** Introduce a dedicated capability interface (e.g., `BatchableRepo`) or require the method on the contract with safe default semantics.
+- **Anti-dogma exceptions:** Validating untrusted external JSON/DOM/Web API objects at system boundaries.
+
+```ts
+// Before (problematic)
+function flush(store: Store) {
+  if ('flushBatch' in store && typeof store.flushBatch === 'function') store.flushBatch();
+}
+
+// After (clean)
+function flush(store: FlushableStore) { store.flush(); }
+```
 
 ### SOLID-L05
-**Silent No-Op Subclass Override** · Tier: `signal`
+**Silent No-Op Subclass Override** · Tier: `signal` · Severity: `note`
 
-Fires when a concrete subclass overrides a base class method with an empty no-op body.
+Concrete subclass overrides a base class method with an empty no-op body, weakening inherited behavior.
 
-- **Why it hurts:** Silently weakens inherited postconditions (such as audit logging or validation).
-- **Minimal refactor:** Favor composition over inheritance, or inject an explicit Null Object collaborator.
-- **Anti-dogma exception:** Explicit Null Object / Noop / Fake implementations.
+- **Why it hurts:** Overriding a base class method with an empty no-op body silently drops inherited behavior and surprises callers expecting the base postcondition.
+- **Minimal refactor:** Prefer composition over inheritance, or make the hook explicitly optional on a narrow interface instead of overriding with a blank body.
+- **Anti-dogma exceptions:** Explicit Null Object implementations (e.g., NoopLogger, NullMetrics, FakeNotifier).
 
----
+```ts
+// Before (problematic)
+class PreviewExporter extends BaseExporter {
+  writeAuditLog() {} // silently skips required audit trail
+}
+
+// After (clean)
+class Exporter { constructor(private audit: AuditSink) {} } // inject NoopAuditSink explicitly
+```
 
 ## Interface Segregation Principle (I)
 
 ### SOLID-I01
-**No-Op Interface Implementation** · Tier: `rule`
+**No-Op Interface Implementation** · Tier: `rule` · Severity: `warning`
 
-Fires when a class implements an interface using empty no-op method bodies.
+Class implements an interface with empty no-op contract method bodies, suggesting an over-wide contract.
 
-- **Why it hurts:** Proves the interface is forcing implementers to carry capabilities they do not support.
-- **Minimal refactor:** Segregate the fat interface into focused role interfaces.
-- **Anti-dogma exception:** Explicit Null Object / Noop / Fake test doubles.
+- **Why it hurts:** Implementing an interface with empty no-op bodies proves the interface forces implementers to carry methods they do not need.
+- **Minimal refactor:** Split the fat interface into smaller role interfaces so each class implements only the roles it supports.
+- **Anti-dogma exceptions:** Explicit Null Object / Noop / Fake test doubles.
+
+```ts
+// Before (problematic)
+class WebhookOnlyChannel implements NotificationChannel {
+  sendEmail() {}
+  sendSms() {}
+  sendWebhook(p) { return post(p); }
+}
+
+// After (clean)
+interface WebhookSender { sendWebhook(p: Payload): Promise<void>; }
+```
 
 ### SOLID-I02
-**Fat Parameter / Context Coupling** · Tier: `signal`
+**Fat Parameter / Context Coupling** · Tier: `signal` · Severity: `note`
 
-Fires when a function or constructor accepts a wide behavioral interface/context while reading very few members.
+Function or constructor depends on a wide behavioral object/interface while reading very few members.
 
-- **Why it hurts:** Couples the unit to unrelated members and forces bloated mocks in tests.
-- **Minimal refactor:** Narrow the parameter type to only the required members (e.g., `Pick<Context, "clock" | "logger">`).
-- **Anti-dogma exception:** Framework-mandated handler signatures (e.g., HTTP middleware `ctx`).
+- **Why it hurts:** Accepting a wide service/interface/context object while using only 1-2 members couples the function to unrelated changes and bloats test setup.
+- **Minimal refactor:** Narrow the parameter type to only the members used (e.g., `Pick<AppContext, "logger" | "clock">` or a focused port).
+- **Anti-dogma exceptions:** Framework middleware signatures (e.g., Express/Adonis HttpContext) where the signature is fixed by the framework.
+
+```ts
+// Before (problematic)
+function formatGreeting(ctx: AppContext) { return `Hi ${ctx.currentUser.name}`; }
+
+// After (clean)
+function formatGreeting(user: { name: string }) { return `Hi ${user.name}`; }
+```
 
 ### SOLID-I03
-**Bloated Interface Growth** · Tier: `signal`
+**Bloated Interface Growth** · Tier: `signal` · Severity: `note`
 
-Fires when an exported behavioral interface or abstract class exceeds the method-count threshold (`>= 8` methods). When repository callers access disjoint method subsets, `solid-principles-check` computes concrete **caller-usage role splits**.
+Exported behavioral interface or abstract class exceeds the method-count threshold.
 
-- **Why it hurts:** Wide interfaces force unrelated implementers and callers to recompile/adapt together.
-- **Minimal refactor:** Split along actual caller usage clusters (e.g., `AccountReader` vs `AccountAdmin`).
+- **Why it hurts:** Exported interfaces with >=8 methods force every implementer and mock to absorb unrelated capabilities.
+- **Minimal refactor:** Split along the caller-usage roles reported by solid-principles-check (e.g., separate ReadPort, WritePort, and AdminPort).
+- **Anti-dogma exceptions:** Standard protocol adapters that faithfully mirror an external specification.
+
+```ts
+// Before (problematic)
+export interface AccountPort {
+  findById(); list(); create(); update(); delete(); suspend(); impersonate(); exportCsv();
+}
+
+// After (clean)
+export interface AccountReader { findById(); list(); }
+export interface AccountAdmin { suspend(); impersonate(); exportCsv(); }
+```
 
 ### SOLID-I04
-**Optional-Method Behavioral Interface** · Tier: `signal`
+**Optional-Method Behavioral Interface** · Tier: `signal` · Severity: `note`
 
-Fires when a behavioral interface marks many methods optional (`method?(): void`).
+Behavioral interface marks many methods optional, signaling unsegregated opt-in capabilities.
 
-- **Why it hurts:** Signals an unsegregated bag of opt-in capabilities where callers must defensively guard every call.
-- **Minimal refactor:** Split optional capability groups into focused role interfaces and compose via intersections where needed.
+- **Why it hurts:** A behavioral interface with many optional methods (`foo?(): void`) signals an unsegregated grab-bag of opt-in capabilities.
+- **Minimal refactor:** Extract optional capability groups into dedicated role interfaces and compose them via intersection types where needed.
+- **Anti-dogma exceptions:** Declarative configuration option bags (data DTOs without behavioral methods).
+
+```ts
+// Before (problematic)
+export interface Plugin {
+  init(): void;
+  onAuth?(): void;
+  onBilling?(): void;
+  onExport?(): void;
+}
+
+// After (clean)
+export interface AuthHook { onAuth(): void; }
+export interface BillingHook { onBilling(): void; }
+```
 
 ### SOLID-I05
-**Boolean Flag / Wide Positional Parameter List** · Tier: `signal`
+**Boolean Flag / Wide Positional Parameter List** · Tier: `signal` · Severity: `note`
 
-Fires when an exported function accepts `>= 2` boolean control flags or `>= 6` positional parameters.
+Public function accepts multiple boolean control flags or excessive positional parameters instead of focused operations.
 
-- **Why it hurts:** Boolean flag combinations hide multiple distinct modes behind unreadable call sites (`sync(id, true, false)`).
-- **Minimal refactor:** Split distinct modes into named functions or introduce a typed options object.
+- **Why it hurts:** Public functions taking >=2 boolean control flags or >=6 positional parameters hide multiple behaviors behind cryptic call sites (`run(x, true, false, true)`).
+- **Minimal refactor:** Split distinct modes into named functions or accept a clearly typed options object.
+- **Anti-dogma exceptions:** Low-level mathematical, graphics, or coordinate functions with natural positional arguments.
 
----
+```ts
+// Before (problematic)
+export function exportUsers(orgId: string, includeDeleted: boolean, maskEmails: boolean, dryRun: boolean) {}
+
+// After (clean)
+export function exportUsers(orgId: string, options: ExportUsersOptions = {}) {}
+```
 
 ## Dependency Inversion Principle (D)
 
 ### SOLID-D01
-**Circular Dependency** · Tier: `law`
+**Circular Dependency** · Tier: `law` · Severity: `error`
 
-Fires when a PR introduces a new runtime dependency edge participating in a cycle (type-only imports are excluded).
+PR introduces a new runtime dependency edge that participates in a circular dependency cycle.
 
-- **Why it hurts:** Causes fragile module initialization order, undefined imports, and tightly coupled subsystems.
-- **Minimal refactor:** Extract shared contracts/types into a lower-level module or invert one edge via dependency injection.
+- **Why it hurts:** Runtime circular dependencies cause undefined imports, fragile module initialization order, and tangled architectural boundaries.
+- **Minimal refactor:** Extract the shared types or helper contract into a lower-level module that both sides depend on, or invert one edge via dependency injection.
+- **Anti-dogma exceptions:** Type-only imports (`import type`) are already excluded and never trigger SOLID-D01.
+
+```ts
+// Before (problematic)
+// auth.ts imports users.ts, and users.ts imports auth.ts at runtime
+
+// After (clean)
+// auth.ts and users.ts both depend on identityTypes.ts; composition root wires collaborators
+```
 
 ### SOLID-D02
-**Configured Layer Boundary Violation** · Tier: `law`
+**Configured Layer Boundary Violation** · Tier: `law` · Severity: `error`
 
-Fires when a module imports from a layer disallowed by `layers` in `solid.config.json`.
+Module imports from a layer disallowed by solid.config.json.
 
-- **Why it hurts:** Erodes intentional architectural boundaries (e.g., domain importing infrastructure adapters).
-- **Minimal refactor:** Depend on an abstraction in an allowed layer and wire concrete implementations in the composition root.
+- **Why it hurts:** Importing across a forbidden architectural boundary violates your repo’s explicit layer contract in solid.config.json.
+- **Minimal refactor:** Move the shared abstraction into an allowed lower layer or inject the concrete implementation from the composition root.
+- **Anti-dogma exceptions:** Documented migration bridges tracked in solid.config.json departures with an owner and expiry.
+
+```ts
+// Before (problematic)
+// src/core/billing.ts imports src/adapters/stripeClient.ts when core disallows adapters
+
+// After (clean)
+// src/core/billing.ts depends on PaymentPort; src/index.ts injects StripeClient
+```
 
 ### SOLID-D03
-**Concrete Volatility Instantiation** · Tier: `signal`
+**Concrete Volatility Instantiation** · Tier: `signal` · Severity: `note`
 
-Fires when business logic directly instantiates volatile I/O or external clients (`new PrismaClient()`, `new S3Client()`, `new Redis()`, etc.).
+Business-logic unit directly instantiates a volatile I/O or external client instead of injecting it.
 
-- **Why it hurts:** Prevents deterministic unit testing and locks domain logic to a single infrastructure implementation.
-- **Minimal refactor:** Inject a narrow port or client via constructor/function parameters; instantiate in the composition root.
+- **Why it hurts:** Instantiating volatile I/O clients (`new PrismaClient()`, `new S3Client()`, `new Redis()`) inside domain logic prevents deterministic unit testing and locks in one vendor.
+- **Minimal refactor:** Accept the client or a narrow port through constructor/function parameters and instantiate it in the composition root.
+- **Anti-dogma exceptions:** Factories, adapter modules, and composition roots.
+
+```ts
+// Before (problematic)
+export class BillingService {
+  async charge(id) { const stripe = new Stripe(key); return stripe.charges.create(id); }
+}
+
+// After (clean)
+export class BillingService {
+  constructor(private payments: PaymentGateway) {}
+  charge(id) { return this.payments.charge(id); }
+}
+```
 
 ### SOLID-D04
-**Stable-Dependencies Drift** · Tier: `signal`
+**Stable-Dependencies Drift** · Tier: `signal` · Severity: `note`
 
-Fires when a high-fan-in stable module newly depends on an unstable leaf module.
+High-fan-in stable module newly depends on an unstable leaf module.
 
-- **Why it hurts:** Changes in volatile leaf code ripple outward to every dependent of the stable module.
-- **Minimal refactor:** Invert the dependency via a callback/interface owned by the stable module.
+- **Why it hurts:** When a heavily imported stable module starts depending on a volatile leaf module, changes in the leaf ripple across the whole codebase.
+- **Minimal refactor:** Invert the dependency: define a small interface/callback in the stable module and have the leaf implement or register with it.
+- **Anti-dogma exceptions:** Intentional top-level facades or entrypoints.
+
+```ts
+// Before (problematic)
+// core/ir.ts (imported by 20 files) starts importing reporters/markdown.ts
+
+// After (clean)
+// reporters/markdown.ts imports core/ir.ts; core/ir.ts stays leaf-free
+```
 
 ### SOLID-D05
-**Direct Ambient / Infrastructure Coupling in Domain Logic** · Tier: `signal`
+**Direct Ambient / Infrastructure Coupling in Domain Logic** · Tier: `signal` · Severity: `note`
 
-Fires when domain or service code directly reads `process.env` or invokes concrete I/O/framework singletons instead of injecting configuration or ports.
+Domain or service module directly reads process.env or calls concrete I/O/framework singletons instead of injecting abstractions.
 
-- **Why it hurts:** Creates hidden global state that makes unit testing order-dependent and tightly couples domain logic to runtime infrastructure.
-- **Minimal refactor:** Parse `process.env` once in a config loader at startup and inject plain config values or port abstractions.
+- **Why it hurts:** Reading process.env or calling concrete I/O/framework singletons directly inside domain logic creates hidden global dependencies and brittle tests.
+- **Minimal refactor:** Read environment variables once in a config loader at startup and inject plain config values or port abstractions into domain logic.
+- **Anti-dogma exceptions:** Config loaders, CLI entrypoints, bootstrap scripts, and infrastructure adapters.
+
+```ts
+// Before (problematic)
+export function calculateExpiry(now: Date) {
+  const ttl = Number(process.env.SESSION_TTL_MS);
+  return new Date(now.getTime() + ttl);
+}
+
+// After (clean)
+export function calculateExpiry(now: Date, sessionTtlMs: number) {
+  return new Date(now.getTime() + sessionTtlMs);
+}
+```
 
 ### SOLID-D06
-**Hidden Module-Level Mutable Singleton State** · Tier: `signal`
+**Hidden Module-Level Mutable Singleton State** · Tier: `signal` · Severity: `note`
 
-Fires when a module mutates top-level mutable state (`let ...` / module-scoped `Map`/`Set` mutations) inside exported functions.
+Module mutates top-level singleton state inside exported functions, creating implicit global coupling.
 
-- **Why it hurts:** Implicit global state leaks across concurrent requests and tests.
-- **Minimal refactor:** Encapsulate state inside an instantiated class/factory or accept an explicit store dependency.
+- **Why it hurts:** Mutating top-level module variables (`let cache = ...`) inside exported functions creates hidden global state that leaks between tests and concurrent requests.
+- **Minimal refactor:** Encapsulate state inside an instantiated class/factory or pass an explicit state/store dependency.
+- **Anti-dogma exceptions:** Read-only caches with pure deterministic keys or process-wide composition roots.
+
+```ts
+// Before (problematic)
+let currentTenant = null;
+export function setTenant(id) { currentTenant = id; }
+
+// After (clean)
+export function createTenantScope(initialTenant = null) { ... }
+```

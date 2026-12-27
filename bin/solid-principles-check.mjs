@@ -2,7 +2,17 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { checkSolid, formatReport, formatRuleExplanation, reviewSolid, RULE_CATALOG } from '../src/index.mjs';
+import {
+  checkSolid,
+  filterCheckResult,
+  formatReport,
+  formatRuleExplanation,
+  parsePrincipleFilter,
+  parseTierFilter,
+  parseTopLimit,
+  reviewSolid,
+  RULE_CATALOG,
+} from '../src/index.mjs';
 
 const HELP_TEXT = `solid-principles-check — Framework-agnostic SOLID principles PR checker
 
@@ -26,6 +36,9 @@ Options:
   --json-out <file>       Also write JSON report to file
   --prepare-out <file>    Also write full prepareContext signal bundle for Layer 2 review
   --fail-on <mode>        Exit 1 policy: none | error | warning (default: config or none)
+  --tier <list>           Filter findings by tier(s): law,rule,signal
+  --principle <list>      Filter findings by SOLID principle(s): S,O,L,I,D
+  --top <N>               Limit displayed findings to the top N items (never hides CI failures)
 
 Layer 2 review options (for "review" command):
   --provider <name>       LLM provider: auto | anthropic | openai | gemini | openai-compatible
@@ -124,6 +137,9 @@ function parseCliArgs() {
       'json-out': { type: 'string' },
       'prepare-out': { type: 'string' },
       'fail-on': { type: 'string' },
+      tier: { type: 'string' },
+      principle: { type: 'string' },
+      top: { type: 'string' },
       provider: { type: 'string', default: 'auto' },
       model: { type: 'string' },
       'api-key': { type: 'string' },
@@ -153,7 +169,11 @@ async function runAnalysisCommand(command, values) {
     includePrepareContext: isPrepare || Boolean(values['prepare-out']),
   };
 
-  const result =
+  const tiers = parseTierFilter(values.tier);
+  const principles = parsePrincipleFilter(values.principle);
+  const top = parseTopLimit(values.top);
+
+  const rawResult =
     command === 'review'
       ? await reviewSolid({
           ...baseOptions,
@@ -165,6 +185,7 @@ async function runAnalysisCommand(command, values) {
         })
       : await checkSolid(baseOptions);
 
+  const result = filterCheckResult(rawResult, { tiers, principles, top });
   await writeReports(result, primaryFormat, values);
   if (!isPrepare && result.shouldFail) {
     process.exitCode = 1;
