@@ -82,6 +82,8 @@ jobs:
 
 ### 2. CLI (local, pre-push, or any CI — runs directly from GitHub via `npx`)
 
+> **npm 12+ note:** npm 12 disables git URLs by default; pass `--allow-git=all` (e.g. `npx --allow-git=all github:Kevinjohn/solid-principles-check check`), or clone once and run `node bin/solid-principles-check.mjs`.
+
 ```sh
 # Check working tree changes against HEAD
 npx github:Kevinjohn/solid-principles-check check
