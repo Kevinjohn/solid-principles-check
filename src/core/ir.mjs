@@ -214,11 +214,11 @@ export function isTestFilePath(relPath) {
 }
 
 /**
- * Only root-level entrypoints (e.g. index.ts, src/index.ts, main.ts, server.ts, bin/*, scripts/*)
+ * Root-level entrypoints, CLI commands, automation scripts, E2E harnesses, and store/runtime builders
  * are treated as composition roots — nested feature barrels like src/services/billing/index.ts are NOT exempt.
  */
 export function isCompositionRootPath(relPath) {
-  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring)\.[^.]+$|(?:^|\/)(?:bin|scripts)\/|(?:^|\/)(?:bootstrap|container|composition-root)\.[^.]+$/i.test(
+  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring)\.[^.]+$|(?:^|\/)(?:bin|scripts|commands|e2e|tooling)\/|(?:^|\/)(?:bootstrap|container|composition-root|runtime_builder|useStore|store)\.[^.]+$/i.test(
     relPath,
   );
 }

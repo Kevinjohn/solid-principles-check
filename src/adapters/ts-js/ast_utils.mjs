@@ -228,17 +228,10 @@ export function hasContractBypass(memberNode, bodyNode, sourceFile, sourceText, 
 }
 
 export function isConstructorNameInControlFlow(node) {
+  // Diagnostic fallback guards like `x.constructor.name !== 'Object'` or `x.constructor?.name ? ...`
+  // are formatting/display helpers, NOT polymorphic subtype dispatch!
   let curr = node.parent;
   while (curr) {
-    if (ts.isIfStatement(curr) && curr.expression.pos <= node.pos && node.end <= curr.expression.end) {
-      return true;
-    }
-    if (ts.isSwitchStatement(curr) && curr.expression.pos <= node.pos && node.end <= curr.expression.end) {
-      return true;
-    }
-    if (ts.isConditionalExpression(curr) && curr.condition.pos <= node.pos && node.end <= curr.condition.end) {
-      return true;
-    }
     if (
       ts.isBinaryExpression(curr) &&
       [
@@ -248,6 +241,13 @@ export function isConstructorNameInControlFlow(node) {
         ts.SyntaxKind.ExclamationEqualsToken,
       ].includes(curr.operatorToken.kind)
     ) {
+      const other = curr.left.pos <= node.pos && node.end <= curr.left.end ? curr.right : curr.left;
+      if (ts.isStringLiteralLike(other) && /^(?:Object|Function|Error|Array)$/.test(other.text)) {
+        return false;
+      }
+      return true;
+    }
+    if (ts.isSwitchStatement(curr) && curr.expression.pos <= node.pos && node.end <= curr.expression.end) {
       return true;
     }
     if (ts.isStatement(curr) || isNestedScopeNode(curr)) break;

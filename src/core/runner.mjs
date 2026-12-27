@@ -343,10 +343,40 @@ export async function runSolidCheck({
   };
 
   if (includePrepareContext) {
+    const NON_CODE_FILE_RE =
+      /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|ini|cfg|env|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv|lock|snap)$|(?:^|\/)(?:\.gitignore|\.prettierignore|\.eslintignore|\.gitleaksignore|\.gitattributes|\.npmrc|\.nvmrc|LICENSE|Makefile|Dockerfile)$/i;
+
+    const nonCodeChangedFiles = [];
+    const unsupportedCodeFiles = [];
+    for (const relPath of unsupportedChangedFiles) {
+      if (NON_CODE_FILE_RE.test(relPath)) {
+        nonCodeChangedFiles.push(relPath);
+      } else {
+        unsupportedCodeFiles.push(relPath);
+      }
+    }
+
+    const nonCodeSet = new Set(nonCodeChangedFiles);
     const changedContext = {};
     for (const relPath of scope.changedFiles) {
+      if (nonCodeSet.has(relPath)) continue;
       const fileIR = headIR.byPath.get(relPath);
       const excerpt = getDiffExcerpt(scope, relPath);
+
+      const seenImports = new Set();
+      const uniqueImports = [];
+      for (const imp of fileIR?.imports ?? []) {
+        const key = `${imp.specifier}::${imp.isTypeOnly ? 'type' : 'val'}`;
+        if (seenImports.has(key)) continue;
+        seenImports.add(key);
+        uniqueImports.push({
+          specifier: imp.specifier,
+          resolvedPath: imp.resolvedPath,
+          isTypeOnly: imp.isTypeOnly,
+          concernBucket: imp.concernBucket,
+        });
+      }
+
       changedContext[relPath] = {
         language: fileIR?.language ?? 'unsupported',
         adapter: fileIR?.adapter ?? 'none',
@@ -366,31 +396,46 @@ export async function runSolidCheck({
           methodCount: i.methods.length,
           propertyCount: i.properties.length,
         })),
-        imports: (fileIR?.imports ?? []).map((imp) => ({
-          specifier: imp.specifier,
-          resolvedPath: imp.resolvedPath,
-          isTypeOnly: imp.isTypeOnly,
-          concernBucket: imp.concernBucket,
-        })),
+        functions: (fileIR?.functions ?? [])
+          .filter((fn) => !fn.name.includes('.'))
+          .map((fn) => ({ name: fn.name, line: fn.line })),
+        imports: uniqueImports,
         diffExcerpt: excerpt,
       };
     }
 
-    const hasUnsupportedCode = unsupportedChangedFiles.some((f) =>
-      /\.(?:ex|exs|erl|scala|clj|cljs|dart|zig|c|cc|cpp|h|hpp|m|mm|lua|r|jl|hs|ml|fs|groovy|pl|sh)$/i.test(f),
-    );
+    const changedProductionCodeFiles = scope.changedFiles.filter((relPath) => {
+      if (nonCodeSet.has(relPath)) return false;
+      const ir = headIR.byPath.get(relPath);
+      return ir ? !ir.isTest && !ir.isGenerated : true;
+    });
+
     const hasFindingsOrSignals = summary.signals > 0 || summary.laws > 0 || summary.rules > 0;
+    const prodCodeCount = changedProductionCodeFiles.length;
+
+    let recommendedReviewMode = 'single-pass';
+    if (!hasFindingsOrSignals && prodCodeCount <= 5 && unsupportedCodeFiles.length === 0) {
+      recommendedReviewMode = 'skip-clean';
+    } else if (prodCodeCount > 15) {
+      recommendedReviewMode = 'sharded-by-subsystem';
+    }
+
+    const subsystems = {};
+    for (const relPath of changedProductionCodeFiles) {
+      const parts = relPath.split('/');
+      const bucket = parts.length >= 3 ? `${parts[0]}/${parts[1]}` : parts[0] || 'root';
+      if (!subsystems[bucket]) subsystems[bucket] = [];
+      subsystems[bucket].push(relPath);
+    }
 
     result.prepareContext = {
-      recommendedReviewMode:
-        !hasFindingsOrSignals && !hasUnsupportedCode && scope.deletedFiles.length === 0
-          ? 'skip-clean'
-          : scope.changedFiles.length <= 15
-            ? 'single-pass'
-            : 'sharded-by-subsystem',
-      unsupportedChangedFiles,
+      recommendedReviewMode,
+      changedProductionCodeCount: prodCodeCount,
+      unsupportedCodeFiles,
+      nonCodeChangedFiles,
       deletedFiles: scope.deletedFiles,
       renamedFiles: Object.fromEntries(scope.renameMap.entries()),
+      ...(recommendedReviewMode === 'sharded-by-subsystem' ? { subsystems } : {}),
       changedContext,
     };
   }

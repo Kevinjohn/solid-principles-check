@@ -1,6 +1,6 @@
 {
   "name": "solid-principles-check",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Framework-agnostic SOLID principles PR checker combining deterministic mechanical analysis, SARIF/PR reporting, and a hostile-verified agent review skill.",
   "type": "module",
   "license": "MIT",

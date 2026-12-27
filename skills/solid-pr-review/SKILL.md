@@ -18,7 +18,7 @@ This skill is strictly **read-only** on target source code.
 | `target` | Repository root or directory path. | Current directory. |
 | `diff` | Git diff range (e.g. `origin/main...HEAD`, `A..B`, or `auto`). | `auto` (resolves `origin/main`, `origin/master`, `main`, `master`, or `HEAD~1`). |
 | `config` | Optional path to `solid.config.json`. | Auto-detected if present. |
-| `report` | `file` (write `report.md` + `findings.json`) or `inline` (reply only). | `inline` for a PR/diff; `file` for whole repo. |
+| `report` | `file` (write `report.md` + `findings.json` to `${TMPDIR:-/tmp}/solid-review-<run-id>/`) or `inline` (reply only, no report files written). | `inline` for a PR/diff; `file` for whole repo. |
 
 Take inputs from the request; do not ask for ones that have defaults.
 
@@ -36,7 +36,7 @@ Take inputs from the request; do not ask for ones that have defaults.
 
 ## Impact & Severity Mapping
 
-Unified `findings.json` items carry both `severity` (aligned with mechanical/SARIF levels) and `impact`:
+Unified findings carry `impact` (`high | medium | low`), `tier` (`law | rule | signal`), and `severity` (`error | warning | note`):
 
 - `impact: "high"` (`severity: "error"`): Broken substitutability (`L`) that can crash callers at runtime, circular/layer dependency (`D`) violating core architecture, or multi-file shotgun surgery (`O`) already manifesting in the PR.
 - `impact: "medium"` (`severity: "warning"`): Genuine multi-actor class/module tangle (`S`), wide context coupling harming testability (`I`), or hard-coded volatile I/O client inside domain logic (`D`).
@@ -46,26 +46,29 @@ Unified `findings.json` items carry both `severity` (aligned with mechanical/SAR
 
 ### 1. Pre-index mechanical findings and review signals
 
-Run `solid-principles-check prepare` writing output to a temp directory outside the target repo:
+Run `solid-principles-check prepare` writing output outside the target repo:
 
 ```sh
 solid-principles-check prepare --target <target> --diff <diff> [--config <config>] --out "${TMPDIR:-/tmp}/solid-review-signals.json"
 ```
 
-Inspect `signals.json`:
-- Check `prepareContext.recommendedReviewMode`, `prepareContext.unsupportedChangedFiles`, and `prepareContext.deletedFiles`.
-- If `recommendedReviewMode === "skip-clean"` AND the diff is trivial (docs/config/tests/tiny bugfix), confirm quickly and report clean — do **not** invent findings.
-- If `unsupportedChangedFiles` contains nontrivial code in languages without a deep AST adapter, perform a direct semantic read of those diffs against `rubrics.md`.
+Inspect `${TMPDIR:-/tmp}/solid-review-signals.json` and branch on `prepareContext.recommendedReviewMode`:
+
+- **`skip-clean`:** Zero mechanical findings and `<= 5` production code files changed (and `0` `unsupportedCodeFiles`). Quickly confirm `changedContext` / `nonCodeChangedFiles` contains no architectural shift and report clean — do **not** invent findings.
+- **`single-pass`:** Review all mechanical findings/signals and changed production code files in one pass.
+- **`sharded-by-subsystem`:** More than 15 production code files changed. Group your review by `prepareContext.subsystems` (either sequentially per subsystem or with parallel read-only subagents, one per subsystem) and merge verified findings at the top level.
+
+If `prepareContext.unsupportedCodeFiles` is non-empty (e.g., `.ex`, `.astro`, `.scala`), inspect those diffs directly against `rubrics.md`. Ignore `prepareContext.nonCodeChangedFiles` (`.md`, `.yml`, `.json`, `.svg`) unless config affects architectural boundaries.
 
 ### 2. Evaluate signals and touched seams against `rubrics.md`
 
 Read [rubrics.md](./rubrics.md) in this skill's directory.
 
-For each mechanical finding/signal and each non-trivial symbol modified in `changedFiles`:
+For each mechanical finding/signal and each non-trivial symbol modified in `prepareContext.changedContext`:
 1. Read the changed code AND its immediate callers, callees, base classes, or implemented interfaces.
 2. Evaluate against the five SOLID rubrics (`S`, `O`, `L`, `I`, `D`) and the Pragmatism Filter.
 3. Discard any signal that turns out to be clean idiomatic code (record a 1-line dismissal reason for transparency).
-4. Draft candidate findings with: `ruleId`, `principle`, `impact`, `severity`, `file`, `line`, `symbol`, `evidence`, `whyItHurts`, and `minimalRefactor`.
+4. Draft candidate findings using the unified schema in Step 4.
 
 ### 3. Hostile Verification Pass (high & medium findings)
 
@@ -79,9 +82,51 @@ Only findings that survive hostile verification keep `verdict: "verified"`. Drop
 
 ### 4. Emit the unified report
 
-Produce:
-- **`findings.json`** (same unified schema as mechanical output, with `source: "skill"` and `verdict: "verified" | "unverified-low"` for semantic items alongside verified `"mechanical"` items).
-- **`report.md`** (or inline reply) containing:
-  1. **Executive summary** (counts by principle and impact, plus scope reviewed).
-  2. **Verified findings** grouped by impact (`high`, `medium`, `low`), each with `path:line`, principle, concrete failure mode, and minimal refactor.
-  3. **Dismissed signals** (brief bulleted list showing mechanical signals checked and cleared).
+- When `report === "inline"`: output the Markdown summary directly in your reply (do not write `report.md` or `findings.json`).
+- When `report === "file"`: write `report.md` and `findings.json` to `${TMPDIR:-/tmp}/solid-review-<run-id>/`.
+
+#### Unified `findings.json` schema
+
+```json
+{
+  "schemaVersion": "1.0",
+  "tool": "solid-principles-check",
+  "mode": "diff",
+  "summary": { "high": 0, "medium": 1, "low": 0, "dismissedSignals": 1 },
+  "findings": [
+    {
+      "id": "SOLID-S01::src/orders.ts::OrderService::",
+      "ruleId": "SOLID-S01",
+      "principle": "S",
+      "tier": "signal",
+      "severity": "warning",
+      "impact": "medium",
+      "source": "skill",
+      "verdict": "verified",
+      "file": "src/orders.ts",
+      "line": 42,
+      "endLine": 180,
+      "symbol": "OrderService",
+      "delta": "new",
+      "message": "OrderService couples billing math and SMTP delivery retries.",
+      "evidence": ["src/orders.ts:42-95 (pricing)", "src/orders.ts:97-180 (mail retry)"],
+      "whyItHurts": "Changes to mail transport retries require modifying and re-testing core billing logic.",
+      "minimalRefactor": "Extract SMTP delivery into an OrderReceiptNotifier injected into OrderService."
+    }
+  ],
+  "dismissedSignals": [
+    {
+      "ruleId": "SOLID-O01",
+      "file": "src/state.ts",
+      "line": 104,
+      "reason": "Exhaustive switch over closed 6-state union in a single state machine."
+    }
+  ]
+}
+```
+
+#### `report.md` / inline sections
+
+1. **Executive summary** (counts by principle and impact, plus scope reviewed).
+2. **Verified findings** grouped by impact (`high`, `medium`, `low`), each with `path:line`, principle, concrete failure mode, and minimal refactor.
+3. **Dismissed signals** (brief bulleted list showing mechanical signals checked and cleared).

@@ -242,7 +242,9 @@ export function isErrorVariableName(name) {
 }
 
 export function isFactoryOrBuilderName(name) {
-  return /(?:Factory|Builder|Provider|Container|Registry|Composer|Module|Bootstrap|Wiring)$/i.test(name ?? '');
+  const n = name ?? '';
+  return /(?:Factory|Builder|Provider|Container|Registry|Composer|Module|Bootstrap|Wiring)$/i.test(n) ||
+    /^(?:create|build|make|open|start|connect|wire)[A-Z]/.test(n);
 }
 
 export function isInfraAdapterClassName(name) {

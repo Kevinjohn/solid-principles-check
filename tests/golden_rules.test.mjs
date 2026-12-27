@@ -381,6 +381,42 @@ export class ListService {
       'src/u5.ts': `import { ui } from './ui_barrel.js'; export const u5 = ui;`,
       // Minified JS bundle -> automatically skipped as generated!
       'src/vendor_chunk.js': `/* bundle */\n${'function a(e){if(e instanceof Foo)return 1;if(e instanceof Bar)return 2;}'.repeat(40)}\n`,
+      // Injected constructor param shadowed over `import type` -> ZERO D03!
+      'src/volatile_conn.ts': `import Database from 'better-sqlite3'; export class NativeSqliteClient { open() { return new Database(':memory:'); } }`,
+      'src/injected_ctor.ts': `
+import type { NativeSqliteClient } from './volatile_conn.js';
+export function runWithDi({ NativeSqliteClient }: { NativeSqliteClient: new () => unknown }) {
+  return new NativeSqliteClient();
+}
+`,
+      // Closure parameter reads & forwarding in React-style hook -> ZERO I02!
+      'src/hook_closure.ts': `
+export interface SubmitInput {
+  a(): void; b(): void; c(): void; d(): void;
+  e(): void; f(): void; g(): void; h(): void;
+}
+function forwardTo(x: SubmitInput) { return x; }
+export function useSubmit(input: SubmitInput) {
+  const run = () => {
+    input.a();
+    input.b();
+    input.c();
+    return forwardTo(input);
+  };
+  return [input.a, run];
+}
+`,
+      // Diagnostic constructor.name !== 'Object' formatter -> ZERO O02!
+      'src/format_cause.ts': `
+export function formatErrorCause(current: unknown) {
+  return current && current.constructor?.name && current.constructor.name !== 'Object'
+    ? current.constructor.name
+    : 'Error';
+}
+`,
+      // Factory function `openDatabase` + CLI `commands/db_upgrade.ts` -> ZERO D03!
+      'src/native.ts': `import Database from 'better-sqlite3'; export function openDatabase(p: string) { return new Database(p); }`,
+      'commands/db_upgrade.ts': `import { Client } from 'pg'; export class DbUpgrade { run() { return new Client(); } }`,
     },
     async (dir) => {
       const result = await checkSolid({ repoRoot: dir, scanAll: true, failOn: 'warning' });

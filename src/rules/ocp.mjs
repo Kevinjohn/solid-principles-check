@@ -132,12 +132,15 @@ export const ocpTypeTagDispatchRule = Object.freeze({
         if (fn.isTypeGuard) continue;
         if (!fn.instanceofChecks || fn.instanceofChecks.length === 0) continue;
 
-        // Only flag `.constructor.name` when actually used in control-flow branching/comparison
-        // (never flag passive logging like `console.log(x.constructor.name)`).
+        // Only flag `.constructor.name` when actually compared in subtype dispatch
+        // (never flag passive logging, error display formatters, or duplicate occurrences on the same target).
         const ctorChecks = fn.instanceofChecks.filter(
           (c) => c.kind === 'constructor.name' && c.inControlFlow,
         );
+        const seenCtorTargets = new Set();
         for (const check of ctorChecks) {
+          if (seenCtorTargets.has(check.targetName)) continue;
+          seenCtorTargets.add(check.targetName);
           findings.push(
             createFinding({
               ruleId: 'SOLID-O02',

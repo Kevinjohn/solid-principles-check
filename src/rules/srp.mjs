@@ -1,14 +1,17 @@
 import { createFinding } from '../core/ir.mjs';
+import { isErrorOrValueClassName } from '../core/taxonomy.mjs';
 
 function findCohesionClusters(methods, minMethods) {
   const instanceMethods = methods.filter((m) => !m.isStatic);
   if (instanceMethods.length < minMethods) return [];
 
   const methodNames = new Set(instanceMethods.map((m) => m.name));
+  const nonErrorImports = (m) => m.importedUsed.filter((id) => !isErrorOrValueClassName(id));
+
   const stateful = instanceMethods.filter(
     (m) =>
       m.thisFields.length > 0 ||
-      m.importedUsed.length > 0 ||
+      nonErrorImports(m).length > 0 ||
       (m.thisMethodCalls ?? []).some((callee) => methodNames.has(callee)),
   );
   if (stateful.length < minMethods) return [];
@@ -16,7 +19,7 @@ function findCohesionClusters(methods, minMethods) {
   const idxByName = new Map(stateful.map((m, idx) => [m.name, idx]));
   const adj = Array.from({ length: stateful.length }, () => new Set());
   const featureSets = stateful.map(
-    (m) => new Set([...m.thisFields.map((f) => `this.${f}`), ...m.importedUsed.map((id) => `imp:${id}`)]),
+    (m) => new Set([...m.thisFields.map((f) => `this.${f}`), ...nonErrorImports(m).map((id) => `imp:${id}`)]),
   );
 
   // Connect methods sharing `this.<field>` or imported dependencies

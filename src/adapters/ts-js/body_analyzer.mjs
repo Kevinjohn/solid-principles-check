@@ -23,13 +23,16 @@ export function extractParamSpecs(parameters, sourceFile) {
       });
     } else if (ts.isObjectBindingPattern(param.name)) {
       const destructuredReads = [];
+      const localBindingNames = [];
       let isRestDestructured = false;
       for (const el of param.name.elements) {
         if (el.dotDotDotToken) {
           isRestDestructured = true;
+          if (ts.isIdentifier(el.name)) localBindingNames.push(el.name.text);
         } else {
           const propName = el.propertyName ? el.propertyName.getText(sourceFile) : el.name.getText(sourceFile);
           destructuredReads.push(propName);
+          if (ts.isIdentifier(el.name)) localBindingNames.push(el.name.text);
         }
       }
       specs.push({
@@ -37,6 +40,7 @@ export function extractParamSpecs(parameters, sourceFile) {
         typeName,
         isDestructured: true,
         destructuredReads,
+        localBindingNames,
         isRestDestructured,
       });
     }
@@ -64,6 +68,12 @@ export function extractInterfaceMembers(members, sourceFile) {
 
 export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBindingSet, importByBinding) {
   const paramNames = paramSpecs.map((p) => p.name);
+  const paramBindingNames = new Set(paramNames);
+  for (const spec of paramSpecs) {
+    for (const localName of spec.localBindingNames ?? []) {
+      paramBindingNames.add(localName);
+    }
+  }
   const thisFields = new Set();
   const thisMethodCalls = new Set();
   const importedUsed = new Set();
@@ -87,8 +97,53 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     };
   }
 
+  // Track parameter reads & forwarding across nested closures (e.g. React useCallback/useMemo)
+  // while respecting parameter shadowing so SOLID-I02 never undercounts hook callbacks!
+  function visitParamUsageInClosures(node, shadowed) {
+    if (node !== bodyNode && isNestedScopeNode(node)) {
+      const nextShadowed = new Set(shadowed);
+      for (const p of node.parameters ?? []) {
+        if (ts.isIdentifier(p.name)) nextShadowed.add(p.name.text);
+      }
+      ts.forEachChild(node, (child) => visitParamUsageInClosures(child, nextShadowed));
+      return;
+    }
+
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+      const target = node.expression.text;
+      if (!shadowed.has(target) && paramMemberReads.has(target)) {
+        paramMemberReads.get(target).add(node.name.text);
+        paramUsageCount.set(target, (paramUsageCount.get(target) ?? 0) + 1);
+      }
+    }
+
+    if (ts.isIdentifier(node) && !shadowed.has(node.text) && paramUsageCount.has(node.text)) {
+      const parent = node.parent;
+      const isPropAccessTarget = ts.isPropertyAccessExpression(parent) && parent.expression === node;
+      const isDeclName = ts.isParameter(parent) && parent.name === node;
+      if (!isDeclName) {
+        paramUsageCount.set(node.text, (paramUsageCount.get(node.text) ?? 0) + 1);
+        if (
+          !isPropAccessTarget &&
+          (ts.isCallExpression(parent) ||
+            ts.isNewExpression(parent) ||
+            ts.isReturnStatement(parent) ||
+            ts.isSpreadAssignment(parent) ||
+            ts.isSpreadElement(parent))
+        ) {
+          paramForwarded.add(node.text);
+        }
+      }
+    }
+
+    ts.forEachChild(node, (child) => visitParamUsageInClosures(child, shadowed));
+  }
+
   function visit(node, inCatchClause = false) {
     if (node !== bodyNode && isNestedScopeNode(node)) {
+      // Do not pollute outer scope with nested `return as any`, `this.*`, or `instanceof`,
+      // but DO track outer parameter usage inside nested callbacks/closures!
+      visitParamUsageInClosures(node, new Set());
       return;
     }
 
@@ -105,6 +160,12 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
       } else {
         thisFields.add(memberText);
       }
+    }
+
+    // Passing `this` directly to a static helper on the class (e.g. `AccountAdmission.#callDependencies(this)`)
+    // accesses shared instance state -> connect it in LCOM4!
+    if (node.kind === ts.SyntaxKind.ThisKeyword && ts.isCallExpression(node.parent) && node.parent.arguments?.includes(node)) {
+      thisFields.add('__self_ref__');
     }
 
     // Track computed Symbol method calls (`this[symbolName]()`) for LCOM4 edges
@@ -205,15 +266,20 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     if (ts.isNewExpression(node)) {
       const exprText = node.expression.getText(sourceFile);
       const rootId = exprText.split('.')[0];
-      const imp = importByBinding.get(rootId) ?? null;
-      instantiations.push({
-        targetName: exprText,
-        rootIdentifier: rootId,
-        line: getLineNumber(sourceFile, node.getStart(sourceFile)),
-        specifier: imp?.specifier ?? null,
-        resolvedTargetPath: imp?.resolvedPath ?? null,
-        concernBucket: imp?.concernBucket ?? null,
-      });
+      // If `rootId` is injected via a parameter or came from a type-only import, it is already DI — not hardcoded!
+      const isInjectedParam = paramBindingNames.has(rootId);
+      const rawImp = importByBinding.get(rootId) ?? null;
+      const imp = !isInjectedParam && rawImp && !rawImp.isTypeOnly ? rawImp : null;
+      if (!isInjectedParam) {
+        instantiations.push({
+          targetName: exprText,
+          rootIdentifier: rootId,
+          line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+          specifier: imp?.specifier ?? null,
+          resolvedTargetPath: imp?.resolvedPath ?? null,
+          concernBucket: imp?.concernBucket ?? null,
+        });
+      }
     }
 
     if (ts.isSwitchStatement(node)) {

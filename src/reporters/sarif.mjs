@@ -90,7 +90,7 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
         },
         originalUriBaseIds: {
           '%SRCROOT%': {
-            uri: 'file:///',
+            description: { text: 'Repository root' },
           },
         },
         results,
