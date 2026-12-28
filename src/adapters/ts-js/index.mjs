@@ -529,6 +529,11 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
       return;
     }
     if (ts.isCallExpression(expr)) {
+      const callee = unwrapTypeExprs(expr.expression);
+      if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) {
+        analyzeTopLevelFunction(callee, ownerName, startPos, endPos, isExported);
+        return;
+      }
       analyzeCallCallbacks(expr, ownerName, isExported);
       return;
     }
