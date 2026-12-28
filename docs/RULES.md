@@ -3,9 +3,9 @@
 
 Every rule in `solid-principles-check` belongs to one of three severity tiers:
 
-- **Law (`error`):** Objective structural break (e.g., runtime cycle, forbidden layer import, throwing `NotImplemented` override). Safe to gate CI with `--fail-on error`.
-- **Rule (`warning`):** High-precision structural smell (e.g., `instanceof` subtype dispatch, caller capability sniffing, empty no-op interface methods). Opt-in gating via `--fail-on warning`.
-- **Signal (`note`):** Advisory architectural prompt designed to focus human or Layer 2 AI review. **Signals never fail CI.**
+- **Law (`error`):** A mechanical finding eligible for `--fail-on error`, such as a runtime dependency cycle or forbidden layer import. Validate these decisions on your own history before requiring the check.
+- **Rule (`warning`):** A warning about a pattern such as subtype dispatch or an empty interface implementation. Review local exceptions before opting into `--fail-on warning`.
+- **Signal (`note`):** An advisory question for the reviewer. Signals never set the mechanical failure threshold.
 
 Run `solid-principles-check explain <RULE-ID>` in your terminal at any time to view any rule offline.
 Executable project examples for all 25 rules are covered in `tests/project_examples.test.mjs`; each asserts its exact finding identity and matched controls.
