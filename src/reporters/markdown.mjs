@@ -1,3 +1,4 @@
+import { requestedRange } from './comparison.mjs';
 import { ruleDocUrl } from '../core/explain.mjs';
 
 export const STICKY_COMMENT_MARKER = '<!-- solid-principles-check -->';
@@ -171,7 +172,7 @@ export function formatMarkdownReport(result) {
   const signals = findings.filter((finding) => finding.tier === 'signal');
   const resolved = result.resolved ?? [];
   const comparison = result.diff
-    ? `Requested comparison ${formatCodeSpan(`${result.diff.baseRef ?? 'base'}..${result.diff.headRef ?? 'HEAD'}`)}; effective commits ${formatCodeSpan(`${result.diff.baseCommit ?? result.diff.baseRef ?? 'base'}..${result.diff.headCommit ?? result.diff.headRef ?? 'HEAD'}`)}.`
+    ? `Requested comparison ${formatCodeSpan(requestedRange(result.diff))}. The effective commits are ${formatCodeSpan(`${result.diff.baseCommit ?? result.diff.baseRef ?? 'base'}..${result.diff.headCommit ?? result.diff.headRef ?? 'HEAD'}`)}.`
     : 'Full scan of the selected snapshot.';
   const header = [
     STICKY_COMMENT_MARKER,

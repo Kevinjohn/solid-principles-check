@@ -1,3 +1,5 @@
+import { requestedRange } from './comparison.mjs';
+
 function useColor(options) {
   if (typeof options.color === 'boolean') return options.color;
   return Boolean(process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb');
@@ -112,7 +114,7 @@ export function formatTerminalReport(result, options = {}) {
   const summary = result.summary ?? {};
   const timing = typeof result.durationMs === 'number' ? ` in ${result.durationMs}ms` : '';
   const scope = result.mode === 'diff'
-    ? `diff ${result.diff?.baseRef ?? 'HEAD'}..${result.diff?.headRef ?? 'WORKTREE'}${result.targetPrefix ? ` within ${result.targetPrefix}` : ''} (${result.changedFiles?.length ?? 0} changed file(s)${timing})`
+    ? `diff ${requestedRange(result.diff)}${result.targetPrefix ? ` within ${result.targetPrefix}` : ''} (${result.changedFiles?.length ?? 0} changed file(s)${timing})`
     : `full scan${result.targetPrefix ? ` within ${result.targetPrefix}` : ''} (${result.analyzedFiles ?? result.discoveredFiles ?? 0} analyzed file(s)${timing})`;
   lines.push(`${paint('1', 'solid-principles-check', color)} — ${scope}`);
   if (result.diff) lines.push(`  Compared commits: ${result.diff.baseCommit ?? result.diff.baseRef ?? 'base'}..${result.diff.headCommit ?? result.diff.headRef ?? 'HEAD'}`);

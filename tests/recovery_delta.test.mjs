@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { checkSolid } from '../src/index.mjs';
+import { checkSolid, formatReport } from '../src/index.mjs';
 import { findShortestCycleWitness } from '../src/core/graph.mjs';
 
 const config = JSON.stringify({layers: [
@@ -446,4 +446,30 @@ test('Project config in an unrelated package does not invalidate a targeted comp
   const result=await f.check({repoRoot:join(f.root,'src/domain'),diffSpec:null, scanAll:true});
   assert.equal(result.exitCode,0);
   assert.equal((await f.check({diffSpec:null, scanAll:true})).exitCode,2);
+});
+
+test('divergent revisions retain requested range, effective base and resolved location in both human reports', async t => {
+  const f = history(t, { 'solid.config.json': config, 'src/infra/db.ts': db, 'src/domain/use.ts': load });
+  const common = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-q', '-c', 'topic');
+  f.commit({ 'src/domain/use.ts': db });
+  const topic = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-q', 'main');
+  f.commit({ 'src/domain/use.ts': db, 'README.md': 'the base independently fixed the same problem' });
+  const main = f.git('rev-parse', 'HEAD');
+  for (const [diffSpec, baseCommit, resolved] of [['main...topic', common, 1], ['main..topic', main, 0]]) {
+    const report = await f.check({ diffSpec });
+    assert.equal(report.diff.baseCommit, baseCommit);
+    assert.equal(report.diff.headCommit, topic);
+    assert.equal(report.resolved.length, resolved);
+    if (resolved) {
+      const item = report.resolved[0];
+      assert.deepEqual([item.file, item.line, item.baseCommit], ['src/domain/use.ts', 1, common]);
+    }
+    for (const format of ['terminal', 'markdown']) {
+      const output = formatReport(format, report);
+      assert.ok(output.includes(diffSpec));
+      assert.ok(output.includes(baseCommit + '..' + topic));
+    }
+  }
 });
