@@ -8,117 +8,139 @@ function paint(code, text, enabled) {
 }
 
 function formatLocation(finding) {
-  return finding.endLine && finding.endLine !== finding.line
-    ? `${finding.file}:${finding.line}-${finding.endLine}`
-    : `${finding.file}:${finding.line}`;
+  const end = finding.endLine && finding.endLine !== finding.line ? `-${finding.endLine}` : '';
+  return `${finding.file}:${finding.line}${end}`;
 }
 
 function tierBadge(finding, color) {
-  const base =
-    finding.tier === 'law'
-      ? paint('1;31', '[LAW]', color)
-      : finding.tier === 'rule'
-        ? paint('1;33', '[RULE]', color)
-        : paint('1;36', '[SIGNAL]', color);
-
+  const base = finding.tier === 'law'
+    ? paint('1;31', '[LAW]', color)
+    : finding.tier === 'rule'
+      ? paint('1;33', '[RULE]', color)
+      : paint('1;36', '[SIGNAL]', color);
   if (finding.source !== 'llm') return base;
-  const tag = finding.verdict === 'verified' ? '[LLM:verified]' : '[LLM:low]';
-  return `${base} ${paint('1;35', tag, color)}`;
+  return `${base} ${paint('1;35', finding.verdict === 'verified' ? '[REVIEW:verified]' : '[REVIEW:note]', color)}`;
 }
 
-function formatLlmLine(llmReview, color) {
-  if (!llmReview) return null;
-  const label = llmReview.model ? `${llmReview.provider}/${llmReview.model}` : llmReview.provider;
-  if (llmReview.skipped) {
-    return paint('2', `LLM review (${label}): skipped (${llmReview.reason ?? 'clean'}) — $0`, color);
+function orderedFindings(findings) {
+  const rank = { law: 0, rule: 1, signal: 2 };
+  return [...findings].sort((a, b) => (rank[a.tier] ?? 9) - (rank[b.tier] ?? 9) ||
+    String(a.file).localeCompare(String(b.file)) || (a.line ?? 0) - (b.line ?? 0) || String(a.ruleId).localeCompare(String(b.ruleId)));
+}
+
+function appendFinding(lines, finding, color, { resolved = false } = {}) {
+  const badge = resolved ? paint('1;32', '[RESOLVED]', color) : tierBadge(finding, color);
+  lines.push(`${badge} ${paint('1', finding.ruleId, color)} (${finding.principle}) ${paint('2', formatLocation(finding), color)}${finding.delta === 'reactivated' ? ' [reactivated]' : ''}`);
+  lines.push(`  ${resolved ? 'Previously active and no longer detected: ' : ''}${finding.message}`);
+  if (finding.cause?.files?.length) lines.push(`  Triggering change (${finding.cause.kind ?? 'change'}): ${finding.cause.files.join(', ')}`);
+  if (finding.previousDeparture?.reason) lines.push(`  Previous exception: ${finding.previousDeparture.reason}`);
+  for (const evidence of finding.evidence ?? []) lines.push(`  Evidence: ${evidence}`);
+  for (const [index, role] of (finding.metrics?.callerRoles ?? []).entries()) {
+    lines.push(`  Caller role ${index + 1} (${role.callerCount ?? 0} caller(s)): ${(role.methods ?? []).join(', ')}`);
   }
+  if (Number.isFinite(finding.metrics?.totalCallSites)) lines.push(`  Caller sites observed: ${finding.metrics.totalCallSites}`);
+  if (finding.whyItHurts) lines.push(`  Why it matters: ${finding.whyItHurts}`);
+  if (finding.minimalRefactor) lines.push(`  Suggested change: ${paint('2', finding.minimalRefactor, color)}`);
+}
+
+function appendCoverage(lines, result) {
+  const coverage = result.coverage ?? {};
+  const omissions = coverage.omissions ?? [];
+  const unsupported = coverage.unsupportedCodeFiles ?? [];
+  const nonCode = coverage.nonCodeChangedFiles ?? [];
+  if (!omissions.length && !unsupported.length && !nonCode.length) return;
+  lines.push('', `Coverage details (${omissions.length} omission(s), ${unsupported.length} unsupported code file(s), ${nonCode.length} non-code change(s)):`);
+  for (const item of omissions) {
+    const location = Number.isInteger(item.line) ? `:${item.line}` : '';
+    const stage = item.stage ? ` at ${item.stage}` : '';
+    const side = item.side ? ` (${item.side})` : '';
+    lines.push(`  - ${item.file ?? '(project)'}${location}${side}${stage}: ${item.reason ?? 'unspecified'}`);
+    for (const diagnostic of item.diagnostics ?? []) lines.push(`      Diagnostic: ${diagnostic}`);
+    if (item.message) lines.push(`      ${item.message}`);
+  }
+  for (const file of unsupported) lines.push(`  - Unsupported code: ${file}`);
+  for (const file of nonCode) lines.push(`  - Non-code change: ${file}`);
+}
+
+function appendReview(lines, llmReview, color) {
+  if (!llmReview) return;
+  const failed = llmReview.failedShards ?? [];
+  const clipped = llmReview.truncatedFiles ?? [];
+  const omitted = llmReview.omittedFiles ?? [];
+  const incomplete = llmReview.incomplete || failed.length > 0 || clipped.length > 0 || omitted.length > 0;
+  const status = llmReview.skipped ? `skipped (${llmReview.reason ?? 'not requested'})` : incomplete ? 'incomplete' : 'complete';
+  const label = llmReview.model ? `${llmReview.provider}/${llmReview.model}` : llmReview.provider ?? 'review';
   const shardPart = llmReview.shards > 1 ? `, ${llmReview.shards} shards` : '';
-  const truncCount = llmReview.truncatedFiles?.length ?? 0;
-  const truncPart = truncCount > 0 ? ` [warning: ${truncCount} file(s) omitted due to context budget]` : '';
-  const failedShardCount = llmReview.failedShards?.length ?? 0;
-  const incompletePart = llmReview.incomplete || failedShardCount > 0 ? ` [incomplete review${failedShardCount ? `: ${failedShardCount} shard(s) failed` : ''}]` : '';
-  return paint(
-    '35',
-    `LLM review (${label}): ${llmReview.passes} pass(es)${shardPart}, ${llmReview.verifiedCount} verified, ${llmReview.disprovedCount} disproved${truncPart}${incompletePart}`,
-    color,
-  );
+  const costPart = llmReview.skipped ? ' — $0' : '';
+  lines.push(paint('1', `LLM review (${label}): ${status}${costPart}`, color));
+  if (llmReview.skipped) return;
+  lines.push(`  ${llmReview.passes ?? 0} pass(es)${shardPart}, ${llmReview.verifiedCount ?? 0} verified, ${llmReview.disprovedCount ?? 0} disproved; ${failed.length} failed shard(s), ${clipped.length} clipped file(s), ${omitted.length} omitted file(s).`);
+  if (clipped.length) lines.push(`  Warning: ${clipped.length} file(s) omitted due to context budget.`);
+  if (failed.length) lines.push(`  Partial review: ${failed.length} shard(s) failed (${failed.map((shard) => shard?.name ?? 'unknown').join(', ')}).`);
+  for (const shard of failed) lines.push(`  - Failed shard ${shard?.name ?? 'unknown'}: ${shard?.reason ?? shard?.error ?? 'review failed'}`);
+  for (const file of clipped) lines.push(`  - Clipped from review context: ${file}`);
+  for (const file of omitted) lines.push(`  - Omitted from review context: ${file}`);
 }
 
-function appendResolvedSection(lines, resolved, color) {
-  if (!Array.isArray(resolved) || resolved.length === 0) return;
-  lines.push('');
-  lines.push(paint('1;32', `Resolved in this PR (${resolved.length}):`, color));
-  for (const r of resolved) {
-    const loc = paint('2', `${r.file}:${r.line}`, color);
-    lines.push(`  ${paint('32', '✓', color)} ${r.ruleId} (${r.principle}) ${loc} — ${r.message}`);
-  }
+function formatOutcome(result) {
+  if (result.filters) return `No claim about overall cleanliness follows from the filtered view. ${result.filters.hiddenBlockers ?? 0} blocker(s) are hidden.`;
+  if (result.analysisStatus === 'incomplete') return 'Analysis is incomplete; the findings shown do not establish a clean result.';
+  if (result.analysisStatus === 'unsupported') return 'Changed code is unsupported or outside the analyzed language scope; no clean result is established.';
+  if (result.analysisStatus && result.analysisStatus !== 'complete') return `Analysis status is ${result.analysisStatus}; no clean result is established.`;
+  return 'No active SOLID findings were detected in analyzed scope.';
+}
+
+function appendPolicyImpacts(lines, impacts) {
+  if (!impacts?.length) return;
+  lines.push('', `Policy impacts (${impacts.length}):`);
+  for (const item of impacts) lines.push(`  - ${item.ruleId} ${item.change ?? 'changed'} ${formatLocation(item)} — ${item.message ?? item.symbol ?? 'policy changed'}`);
+}
+
+function filterDescription(filters) {
+  const parts = [];
+  if (filters.tiers?.length) parts.push(`tier=${filters.tiers.join(',')}`);
+  if (filters.principles?.length) parts.push(`principle=${filters.principles.join(',')}`);
+  if (filters.top !== null && filters.top !== undefined) parts.push(`top=${filters.top}`);
+  return parts.length ? ` (${parts.join(' ')})` : '';
 }
 
 export function formatTerminalReport(result, options = {}) {
   const color = useColor(options);
   const lines = [];
-  const { summary } = result;
+  const summary = result.summary ?? {};
   const timing = typeof result.durationMs === 'number' ? ` in ${result.durationMs}ms` : '';
-  const scopeDesc =
-    result.mode === 'diff'
-      ? `diff ${result.diff?.baseRef ?? 'HEAD'}..${result.diff?.headRef ?? 'WORKTREE'}${result.targetPrefix ? ` within ${result.targetPrefix}` : ''} (${result.changedFiles.length} changed file(s)${timing})`
-      : `full scan${result.targetPrefix ? ` within ${result.targetPrefix}` : ''} (${result.analyzedFiles ?? result.discoveredFiles ?? 0} analyzed file(s)${timing})`;
+  const scope = result.mode === 'diff'
+    ? `diff ${result.diff?.baseRef ?? 'HEAD'}..${result.diff?.headRef ?? 'WORKTREE'}${result.targetPrefix ? ` within ${result.targetPrefix}` : ''} (${result.changedFiles?.length ?? 0} changed file(s)${timing})`
+    : `full scan${result.targetPrefix ? ` within ${result.targetPrefix}` : ''} (${result.analyzedFiles ?? result.discoveredFiles ?? 0} analyzed file(s)${timing})`;
+  lines.push(`${paint('1', 'solid-principles-check', color)} — ${scope}`);
+  if (result.diff) lines.push(`  Compared commits: ${result.diff.baseCommit ?? result.diff.baseRef ?? 'base'}..${result.diff.headCommit ?? result.diff.headRef ?? 'HEAD'}`);
+  lines.push(`Summary: ${summary.laws ?? 0} law(s), ${summary.rules ?? 0} rule(s), ${summary.signals ?? 0} signal(s), ${summary.suppressed ?? 0} departure(s), ${summary.resolved ?? 0} resolved | fail-on: ${result.failOn ?? 'none'}`);
+  const gate = result.shouldFail ? 'breached' : result.analysisStatus === 'complete' && !result.filters ? 'within policy' : 'not established';
+  lines.push(`Threshold: ${gate} | analysis: ${result.analysisStatus ?? 'unknown'} | exit: ${result.exitCode ?? (result.shouldFail ? 1 : 0)}`);
 
-  const resolvedSuffix = summary.resolved > 0 ? `, ${summary.resolved} resolved` : '';
-  lines.push(`${paint('1', 'solid-principles-check', color)} — ${scopeDesc}`);
-  lines.push(
-    `Summary: ${summary.laws} law(s), ${summary.rules} rule(s), ${summary.signals} signal(s), ${summary.suppressed} departure(s)${resolvedSuffix} | fail-on: ${result.failOn}`,
-  );
-  lines.push(`Threshold: ${result.shouldFail ? 'breached' : 'within policy'} | analysis: ${result.analysisStatus ?? 'unknown'} | exit: ${result.exitCode ?? (result.shouldFail ? 1 : 0)}`);
+  if (result.filters) lines.push(`Filter active${filterDescription(result.filters)}: showing ${result.filters.shownCount ?? result.findings?.length ?? 0} of ${result.filters.totalMatching ?? result.findings?.length ?? 0} matching, ${result.filters.hiddenBlockers ?? 0} blocking finding(s) hidden. No overall clean claim is made from this view.`);
+  else if (!result.findings?.length) lines.push(formatOutcome(result));
 
-  const llmLine = formatLlmLine(result.llmReview, color);
-  if (llmLine) lines.push(llmLine);
-
-  if (result.filters) {
-    const f = result.filters;
-    const parts = [];
-    if (f.tiers) parts.push(`tier=${f.tiers.join(',')}`);
-    if (f.principles) parts.push(`principle=${f.principles.join(',')}`);
-    if (f.top !== null) parts.push(`top=${f.top}`);
-    lines.push(
-      paint('2', `Filter active (${parts.join(' ')}): showing ${f.shownCount} of ${f.totalMatching} matching (${f.unfilteredTotal} total). ${f.hiddenBlockers ?? 0} blocking finding(s) hidden.`, color),
-    );
-  }
-
-  if (result.analysisStatus && result.analysisStatus !== 'complete') {
-    lines.push(`Analysis status: ${result.analysisStatus}; exit ${result.exitCode ?? 2}. Coverage is incomplete or unsupported.`);
-    for (const omission of result.coverage?.omissions ?? []) {
-      lines.push(`  Coverage omission: ${omission.file ?? '(project)'} — ${omission.reason ?? 'unspecified'} (${omission.stage ?? 'analysis'})`);
-    }
-    for (const file of result.coverage?.unsupportedCodeFiles ?? []) lines.push(`  Unsupported code: ${file}`);
-  }
-
-  if (result.findings.length === 0) {
-    lines.push(result.filters
-      ? 'No findings match the active display filters.'
-      : paint('32', 'No active SOLID findings detected in scope.', color));
-  } else {
+  appendCoverage(lines, result);
+  const ordered = orderedFindings(result.findings ?? []);
+  if (ordered.length) {
     lines.push('');
-    for (const f of result.findings) {
-      const badge = tierBadge(f, color);
-      const loc = paint('2', formatLocation(f), color);
-      lines.push(`${badge} ${paint('1', f.ruleId, color)} (${f.principle}) ${loc}`);
-      lines.push(`  ${f.message}`);
-      if (f.minimalRefactor) {
-        lines.push(`  ${paint('2', `Suggestion: ${f.minimalRefactor}`, color)}`);
-      }
+    for (const finding of ordered) {
+      appendFinding(lines, finding, color);
+      lines.push('');
     }
   }
-
-  appendResolvedSection(lines, result.resolved, color);
-
-  if (result.suppressed.length > 0) {
+  appendPolicyImpacts(lines, result.policyImpacts);
+  if (result.resolved?.length) lines.push('', `Resolved in this PR (${result.resolved.length}):`);
+  for (const item of result.resolved ?? []) {
     lines.push('');
-    lines.push(`Suppressed by departures (${result.suppressed.length}):`);
-    for (const s of result.suppressed) {
-      lines.push(`  - ${s.ruleId} ${formatLocation(s)} — ${s.departure?.reason ?? 'documented departure'}`);
-    }
+    appendFinding(lines, item, color, { resolved: true });
+    if (item.baseCommit) lines.push(`  Base revision: ${item.baseCommit}`);
   }
-
+  if (result.suppressed?.length) {
+    lines.push('', `Suppressed by departures (${result.suppressed.length}):`);
+    for (const item of result.suppressed) lines.push(`  - ${item.ruleId} ${formatLocation(item)} — ${item.departure?.reason ?? 'documented departure'}`);
+  }
+  appendReview(lines, result.llmReview, color);
   return `${lines.join('\n')}\n`;
 }
