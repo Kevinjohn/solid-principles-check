@@ -199,3 +199,26 @@ test('only explicit local alias mappings identify required unresolved resolution
   assert.deepEqual(byPath.get('src/main.ts').imports.map(({ isLocalAlias, resolvedPath }) => [isLocalAlias, resolvedPath]),
     [[true, null], [false, null], [false, null], [false, null]]);
 });
+
+test('declaration modules supply contract types without generating runtime dependencies', async () => {
+  const sources = new Map([
+    ['port.d.ts', "import './side-effect.js'; export interface Port { write(): void; }"],
+    ['esm-port.d.mts', 'export interface Port { write(): void; }'],
+    ['cjs-port.d.cts', 'export interface Port { write(): void; }'],
+    ['side-effect.ts', 'export const value = 1;'],
+    ['adapter.ts', `import type { Port } from './port.js';
+export class Adapter implements Port {
+  write() { throw new Error('Unsupported'); }
+}`],
+  ]);
+  const contentFiles = ['adapter.ts'];
+  const allRepoFiles = [...sources.keys()];
+  const withContextOnly = await tsJsAdapter.analyze({ files: contentFiles, allRepoFiles, sourceMap: sources });
+  assert.equal(withContextOnly.byPath.has('port.d.ts'), false);
+  assert.equal(withContextOnly.byPath.get('adapter.ts').classes[0].contractEvidence.targets[0].members[0].file, 'port.d.ts');
+
+  const included = await tsJsAdapter.analyze({ files: allRepoFiles, allRepoFiles, sourceMap: sources });
+  assert.deepEqual(included.byPath.get('port.d.ts').imports.map(({ isEmitted, isTypeOnly }) => [isEmitted, isTypeOnly]), [[false, true]]);
+  assert.ok(included.byPath.has('esm-port.d.mts'));
+  assert.ok(included.byPath.has('cjs-port.d.cts'));
+});

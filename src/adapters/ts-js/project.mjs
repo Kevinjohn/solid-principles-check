@@ -163,9 +163,14 @@ export function createSnapshotProject({
   const checker = program.getTypeChecker();
   const emittedSpecifiers = new Map();
   for (const relPath of fileNames) {
+    const fileName = path.resolve(root, relPath);
+    if (program.getSourceFile(fileName)?.isDeclarationFile) {
+      emittedSpecifiers.set(relPath, new Map());
+      continue;
+    }
     const sourceText = normalizedSources.get(relPath);
     const output = ts.transpileModule(sourceText, {
-      fileName: path.resolve(root, relPath),
+      fileName,
       compilerOptions: { ...compilerOptions, noEmit: false },
       reportDiagnostics: true,
     });
