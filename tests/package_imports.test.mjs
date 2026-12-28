@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -105,7 +106,8 @@ test('inactive defaults and parent package scopes do not make unresolved aliases
   assert.equal(localFirst.resolvedPath, null);
   assert.equal(localFirst.isExternal, false);
   const externalFallback = imports.find((item) => item.file === 'app.mts' && item.specifier === '#external-fallback');
-  assert.equal(externalFallback.isExternal, true);
+  assert.equal(externalFallback.isExternal, false);
+  assert.equal(externalFallback.isLocalAlias, true);
   const parentOnly = imports.find((item) => item.file === 'nested/app.mts' && item.specifier === '#parent-only');
   assert.equal(parentOnly.resolvedPath, null);
   assert.equal(parentOnly.isExternal, false);
@@ -158,4 +160,64 @@ test('dynamic import in CommonJS uses the import target and preserves a real for
   assert.equal(report.exitCode, 1);
   assert.deepEqual(report.findings.filter(item => item.ruleId === 'SOLID-D02')
     .map(item => [item.file, item.metrics.target]), [['domain/main.cjs', 'infra/index.mjs']]);
+});
+
+test('emitted package arrays select a valid target before testing its existence', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-pkg-target-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const write = (file, contents) => fs.writeFile(path.join(root, file), contents);
+  await fs.mkdir(path.join(root, 'infra'));
+  await fs.mkdir(path.join(root, 'domain'));
+  await fs.mkdir(path.join(root, 'node_modules'));
+  await fs.symlink(path.join(root, 'infra'), path.join(root, 'node_modules/toolkit'), 'junction');
+  await write('solid.config.json', JSON.stringify({ layers: [
+    { name: 'domain', include: ['domain/**'], disallow: ['infra'] },
+    { name: 'infra', include: ['infra/**'] },
+  ] }));
+  await write('infra/chosen.mjs', 'export const value = 42;');
+  await write('domain/by-name.mjs', "import { value } from 'toolkit'; console.log(value);");
+  await write('domain/by-import.mjs', "import { value } from '#toolkit'; console.log(value);");
+  const cases = [
+    ['./missing.mjs', true],
+    [{ inactive: './missing.mjs' }, false],
+    ['../invalid.mjs', false],
+    ['./%2e%2e/invalid.mjs', false],
+    [{ import: '../invalid.mjs', default: './missing.mjs' }, false],
+  ];
+  for (const [first, missing] of cases) {
+    await write('package.json', JSON.stringify({ imports: { '#toolkit': [first, './infra/chosen.mjs'] } }));
+    await write('infra/package.json', JSON.stringify({ name: 'toolkit', exports: [first, './chosen.mjs'] }));
+    for (const file of ['domain/by-name.mjs', 'domain/by-import.mjs']) {
+      const actual = spawnSync(process.execPath, [file], { cwd: root, encoding: 'utf8' });
+      if (missing) assert.match(actual.stderr, /ERR_MODULE_NOT_FOUND.*missing\.mjs/s);
+      else assert.equal(actual.stdout.trim(), '42', actual.stderr);
+    }
+    const report = await checkSolid({ repoRoot: root, scanAll: true, failOn: 'error' });
+    assert.equal(report.exitCode, missing ? 2 : 1);
+    const missingImports = report.coverage.omissions.filter(x => x.reason === 'unresolved-local-import');
+    assert.deepEqual(missingImports.map(x => x.specifier).sort(), missing ? ['#toolkit', 'toolkit'] : []);
+    const targets = report.findings.filter(x => x.ruleId === 'SOLID-D02').map(x => x.metrics.target);
+    assert.deepEqual(targets, missing ? [] : ['infra/chosen.mjs', 'infra/chosen.mjs']);
+  }
+});
+
+test('successful compiler aliases precede competing package entries, including wildcard and hash aliases', async () => {
+  for (const [specifier, options] of [
+    ['toolkit', { baseUrl: './ports' }],
+    ['toolkit', { paths: { '*': ['./ports/*'] } }],
+    ['#toolkit', { paths: { '#toolkit': ['./ports/toolkit.ts'] } }],
+  ]) {
+    const imports = await analyzePackageImports({
+      packageJson: { type: 'module', imports: { '#toolkit': './infra/index.js' } },
+      files: ['domain/main.ts', 'ports/toolkit.ts', 'infra/index.ts'],
+      sourceMap: {
+        'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler', ...options } }),
+        'domain/main.ts': `import { value } from '${specifier}'; export { value };`,
+        'ports/toolkit.ts': 'export const value = 1;',
+        'infra/package.json': JSON.stringify({ name: 'toolkit', exports: './index.js' }),
+        'infra/index.ts': 'export const value = 2;',
+      },
+    });
+    assert.equal(imports[0].resolvedPath, 'ports/toolkit.ts', JSON.stringify(options));
+  }
 });

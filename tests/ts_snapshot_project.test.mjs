@@ -23,7 +23,7 @@ test('snapshot project follows import and require export conditions and blocks p
     ['node_modules/pkg/package.json', JSON.stringify({
       name: 'pkg',
       type: 'module',
-      exports: { './db': { import: './esm.mjs', require: ['./missing.cjs', './cjs.cjs'] } },
+      exports: { './db': { import: './esm.mjs', require: [{ browser: './browser.cjs' }, './cjs.cjs'] } },
     })],
     ['node_modules/pkg/esm.mjs', 'export const db = 1;'],
     ['node_modules/pkg/cjs.cjs', 'exports.db = 1;'],

@@ -164,9 +164,6 @@ function buildWorkspaceExportsMap(pkg) {
       }
     }
   }
-  if (!exportsMap['.'] && !pkg.exports) {
-    exportsMap['.'] = [pkg.source, pkg.module, pkg.main, 'src/index.ts', 'src/index.js', 'index.ts', 'index.js'].filter(Boolean);
-  }
   return exportsMap;
 }
 
@@ -190,7 +187,10 @@ function parsePackageMetadata(sourceMap) {
     packageScopes.set(pkgDir, pkg.imports && typeof pkg.imports === 'object' ? pkg.imports : {});
 
     if (pkgDir && typeof pkg.name === 'string' && pkg.name.trim()) {
-      workspacePackages.push({ name: pkg.name.trim(), pkgDir, exportsMap: buildWorkspaceExportsMap(pkg) });
+      const legacyEntries = pkg.exports == null
+        ? [pkg.source, pkg.module, pkg.main, 'src/index.ts', 'src/index.js', 'index.ts', 'index.js'].filter(Boolean)
+        : [];
+      workspacePackages.push({ name: pkg.name.trim(), pkgDir, exportsMap: buildWorkspaceExportsMap(pkg), legacyEntries });
     }
   }
 
@@ -198,37 +198,61 @@ function parsePackageMetadata(sourceMap) {
   return { packageScopes, workspacePackages };
 }
 
-export function resolveWorkspaceImport(specifier, ctx, isRequire, conditions) {
+function workspaceTarget(specifier, ctx, isRequire, conditions) {
   for (const pkg of ctx.workspacePackages) {
     if (specifier !== pkg.name && !specifier.startsWith(`${pkg.name}/`)) continue;
     const subKey = specifier === pkg.name ? '.' : `./${specifier.slice(pkg.name.length + 1)}`;
-    for (const target of mappedTargets(pkg.exportsMap, subKey, isRequire, conditions)) {
-      const hit = probeWorkspaceSourceTarget(pkg.pkgDir, target, ctx.repoFileSet);
-      if (hit) return hit;
+    const target = mappedTarget(pkg.exportsMap, subKey, isRequire, conditions);
+    if (target) return { resolvedPath: probeWorkspaceSourceTarget(pkg.pkgDir, target, ctx.repoFileSet) };
+    if (subKey !== '.') continue;
+    for (const entry of pkg.legacyEntries) {
+      const resolvedPath = probeWorkspaceSourceTarget(pkg.pkgDir, entry, ctx.repoFileSet);
+      if (resolvedPath) return { resolvedPath };
     }
   }
   return null;
 }
 
-function extractRuntimePackageTargets(value, isRequire, customConditions = []) {
-  if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.flatMap((item) => extractRuntimePackageTargets(item, isRequire, customConditions));
-  if (!value || typeof value !== 'object') return [];
-  const active = new Set([isRequire ? 'require' : 'import', 'node', ...customConditions, 'default']);
-  for (const [condition, target] of Object.entries(value)) {
-    if (active.has(condition)) return extractRuntimePackageTargets(target, isRequire, customConditions);
-  }
-  return [];
+export function resolveWorkspaceImport(specifier, ctx, isRequire, conditions) {
+  return workspaceTarget(specifier, ctx, isRequire, conditions)?.resolvedPath ?? null;
 }
 
-function mappedTargets(mapping, specifier, isRequire, conditions) {
+// A target array skips inactive or invalid alternatives. A selected path that
+// happens to be missing is a load failure, not a reason to try another entry.
+function selectPackageTarget(value, active, imports) {
+  // Undefined means no condition matched. Null stops the current condition
+  // group, but an enclosing array may still select its next alternative.
+  if (typeof value === 'string') {
+    if (value.startsWith('./')) {
+      return /(?:^|\/)(?:\.{1,2}|node_modules)(?:\/|$)/i.test(value.slice(2).replace(/%2e/gi, '.')) ? null : value;
+    }
+    return imports && value && !/^[./#]/.test(value) ? value : null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const selected = selectPackageTarget(item, active, imports);
+      if (selected) return selected;
+    }
+    return undefined;
+  }
+  if (!value || typeof value !== 'object') return null;
+  for (const [condition, target] of Object.entries(value)) {
+    if (!active.has(condition)) continue;
+    const selected = selectPackageTarget(target, active, imports);
+    if (selected !== undefined) return selected;
+  }
+  return undefined;
+}
+
+function mappedTarget(mapping, specifier, isRequire, conditions = []) {
   const pattern = Object.hasOwn(mapping, specifier) ? specifier : Object.keys(mapping)
     .filter(key => key.includes('*') && matchWildcardPattern(key, specifier) !== null)
     .sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length)[0];
-  if (!pattern) return [];
+  if (!pattern) return null;
   const wildcard = matchWildcardPattern(pattern, specifier);
-  return extractRuntimePackageTargets(mapping[pattern], isRequire, conditions)
-    .map(target => target.replaceAll('*', () => wildcard));
+  const active = new Set([isRequire ? 'require' : 'import', 'node', ...conditions, 'default']);
+  const target = selectPackageTarget(mapping[pattern], active, specifier.startsWith('#'));
+  return target?.replaceAll('*', () => wildcard) ?? null;
 }
 
 export function packageImportTarget(fromRelPath, specifier, ctx, usageNode) {
@@ -243,15 +267,33 @@ export function packageImportTarget(fromRelPath, specifier, ctx, usageNode) {
   if (!imports) return null;
   const isRequire = ctx.snapshotProject?.isCommonJsFile(fromRelPath, usageNode) ?? /\.(?:cjs|cts)$/i.test(fromRelPath);
   const conditions = ctx.snapshotProject?.compilerOptions?.customConditions;
-  for (const target of mappedTargets(imports, specifier, isRequire, conditions)) {
-    if (target.startsWith('./')) {
-      const resolvedPath = probeCandidate(path.posix.join(base, target), ctx.repoFileSet);
-      if (resolvedPath) return { resolvedPath };
-    } else if (target && !/^[./#]/.test(target)) {
-      return { external: target };
+  const target = mappedTarget(imports, specifier, isRequire, conditions);
+  if (!target) return null;
+  return target.startsWith('./')
+    ? { resolvedPath: probeCandidate(path.posix.join(base, target), ctx.repoFileSet) }
+    : { external: target };
+}
+
+export function resolveEmittedPackage(fromRelPath, specifier, ctx, usageNode, resolvedPath) {
+  if (/^[./]/.test(specifier)) return null;
+  const project = ctx.snapshotProject;
+  if (specifier.startsWith('#')) {
+    if (resolvedPath && project) {
+      const { compilerOptions, currentDirectory } = project;
+      const alias = resolveProjectPathAlias(specifier, compilerOptions, currentDirectory, ctx.repoFileSet);
+      if (alias === resolvedPath) return null;
+      if (compilerOptions.baseUrl) {
+        const base = path.relative(currentDirectory, compilerOptions.baseUrl);
+        if (probeCandidate(path.join(base, specifier), ctx.repoFileSet) === resolvedPath) return null;
+      }
     }
+    return packageImportTarget(fromRelPath, specifier, ctx, usageNode);
   }
-  return null;
+  // Existing local source resolutions include paths, baseUrl and the workspace
+  // mapping. A compiler lookup inside node_modules may have skipped a missing entry.
+  if (resolvedPath && !/(?:^|\/)node_modules\//.test(resolvedPath)) return null;
+  const isRequire = project?.isCommonJsFile(fromRelPath, usageNode) ?? /\.(?:cjs|cts)$/i.test(fromRelPath);
+  return workspaceTarget(specifier, ctx, isRequire, project?.compilerOptions?.customConditions);
 }
 
 export function buildResolverContext(allRepoFiles, sourceMap) {

@@ -25,7 +25,7 @@ import {
 import { analyzeMethodBody, extractParamSpecs, registerBodyChecker } from './body_analyzer.mjs';
 import { publicSurface } from './public_surface.mjs';
 import { analyzeClassNode } from './class_analyzer.mjs';
-import { buildResolverContext, packageImportTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
+import { buildResolverContext, resolveEmittedPackage, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
 import { detectMutableSingletons } from './pattern_detectors.mjs';
 
@@ -270,11 +270,13 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
   }
 
   function publishImport({ specifier, isTypeOnly, line, bindings, bindingAliases, flags, hasLiveBinding }, emitted) {
-    const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode);
-    const packageTarget = !resolvedPath && specifier.startsWith('#')
-      ? packageImportTarget(relPath, specifier, resolverCtx, flags.usageNode)?.external : undefined;
+    const compilerPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode);
+    const runtime = emitted ? resolveEmittedPackage(relPath, specifier, resolverCtx, flags.usageNode, compilerPath) : null;
+    const resolvedPath = runtime ? runtime.resolvedPath ?? null : compilerPath;
+    const packageTarget = runtime?.external;
+    const missingTarget = Boolean(runtime && !packageTarget && !resolvedPath);
     const isExternal =
-      !resolvedPath &&
+      !resolvedPath && !missingTarget &&
       specifier !== '.' &&
       specifier !== '..' &&
       !specifier.startsWith('./') &&
@@ -294,7 +296,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
       isDeferred,
       hasRuntimeUse,
       isExternal,
-      isLocalAlias: isLocalProjectAlias(specifier, projectContext),
+      isLocalAlias: missingTarget || isLocalProjectAlias(specifier, projectContext),
       concernBucket,
       line,
       bindings,
