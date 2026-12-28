@@ -31,7 +31,7 @@ jobs:
         with:
           comment: 'false'
           fail-on: 'none'
-      - if: always() && hashFiles('solid-principles-check.sarif') != ''
+      - if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('solid-principles-check.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           sarif_file: ${{ steps.solid.outputs.sarif-file }}
@@ -51,10 +51,10 @@ The Action compares pull requests using their base and head. Push events use the
 
 For concurrent workflows, use a workflow concurrency group keyed by repository, PR or ref, target and configuration, as in the example. Replace the final two components when you use a non-default target or configuration so updates for one scope are serialized. Before every write the Action checks that the current PR head still matches the analyzed head.
 
-The Action writes a source-free mechanical JSON report, a Markdown summary, a SARIF report and a separate preparation context. The preparation context can contain source excerpts. Keep it out of ordinary artifacts unless the workflow explicitly needs it and its retention/access policy is appropriate. The example retains machine findings and the summary after a threshold failure, and uploads SARIF independently of the Action's result. It does not retain preparation context.
+The Action writes a source-free mechanical JSON report, a Markdown summary and a SARIF report. The example retains these reports after a threshold failure and uploads SARIF independently of the Action's result. Workflows for fork pull requests should retain reports as artifacts and skip SARIF ingestion unless the run has the required repository permission.
 
 PR comments are disabled by default. To enable them grant the job permission to write pull request comments, set `comment: 'true'` and use a `pull_request` event with the default base and head. Posting on `pull_request_target` is disabled. A full scan or an unrelated explicit head cannot prove that the report describes the current PR head. Use a single shared concurrency group for all workflows that post to the same target and configuration. GitHub does not provide an atomic compare-and-write on PR comments. The head can still move between the final check and the write.
 
-Inspect `analysis-status`, `exit-code`, `review-status` and `posting-status` separately. The law, rule and signal counts are mechanical. `semantic-additions` excludes merged evidence and suppressed suggestions. `total-active` adds these separate advisory findings to the mechanical total. Posting is optional. A denied comment or provider failure leaves the mechanical exit unchanged. `posting-status` is `disabled` when the posting step is skipped. For an existing comment created by this Action, a clean run updates that comment. A clean run without an existing comment skips creation unless `comment-on-clean: 'true'` is set. A resolved-only run creates or updates a comment. The Markdown summary remains available through the job summary independently of comment posting.
+Inspect `analysis-status`, `exit-code` and `posting-status` separately. Posting is optional and its failures leave the mechanical exit unchanged. `posting-status` is `disabled` when the posting step is skipped. For an existing comment created by this Action, a clean run updates that comment. A clean run without an existing comment skips creation unless `comment-on-clean: 'true'` is set. A resolved-only run creates or updates a comment. The Markdown summary remains available through the job summary independently of comment posting.
 
 The Action installs its own production dependency from the `pnpm-lock.yaml` shipped with the Action. A consuming repository's dependency lockfile and `packageManager` field do not affect that install. Use `pnpm install --frozen-lockfile` and the package's `packageManager` pin when installing this package directly. Installation requires registry access unless the exact locked package is already in the pnpm store. Running checks after installation uses the installed package and does not require network access.

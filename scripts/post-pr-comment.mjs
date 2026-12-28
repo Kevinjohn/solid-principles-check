@@ -181,7 +181,8 @@ export async function postOrUpdatePrComment({
   const safeBody = clampCommentBody(scopedBody);
 
   const existing = await listAllIssueComments(apiBase, repo, prNumber, token, { timeoutMs });
-  const authenticatedLogin = expectedLogin ?? await resolveAuthenticatedLogin(apiBase, token, timeoutMs) ?? 'github-actions[bot]';
+  const authenticatedLogin = expectedLogin ?? await resolveAuthenticatedLogin(apiBase, token, timeoutMs);
+  if (!authenticatedLogin) return { action: 'skipped', reason: 'missing-authenticated-actor' };
   const sticky = existing.find((comment) => isOwnedStickyComment(comment, authenticatedLogin, marker));
 
   if (!sticky && totalActive === 0 && totalResolved === 0 && !commentOnClean) {

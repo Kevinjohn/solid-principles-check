@@ -39,26 +39,6 @@ inputs:
     description: 'Path where the SARIF 2.1.0 report will be written.'
     required: false
     default: 'solid-principles-check.sarif'
-  llm-review:
-    description: 'Enable opt-in 2-pass Layer 2 semantic SOLID review (Reviewer -> Fresh Hostile Verifier). Skips at $0 on clean PRs.'
-    required: false
-    default: 'false'
-  llm-provider:
-    description: 'Layer 2 LLM provider: auto | anthropic | openai | gemini | openai-compatible.'
-    required: false
-    default: 'auto'
-  llm-model:
-    description: 'Optional model override for Layer 2 LLM review.'
-    required: false
-    default: ''
-  llm-api-key:
-    description: 'API key for Layer 2 LLM review (passed via environment variable, never CLI args).'
-    required: false
-    default: ''
-  llm-base-url:
-    description: 'Optional base URL for OpenAI-compatible Layer 2 endpoints.'
-    required: false
-    default: ''
   token:
     description: 'GitHub token used for posting the sticky PR comment.'
     required: false
@@ -98,24 +78,9 @@ outputs:
   json-file:
     description: 'Path to the generated JSON report.'
     value: ${{ steps.run.outputs.json_file }}
-  signals-file:
-    description: 'Path to the generated Layer 2 prepareContext signals.json bundle.'
-    value: ${{ steps.run.outputs.signals_file }}
-  semantic-additions:
-    description: 'Additional active findings from optional semantic review, excluding merges and suppressed candidates.'
-    value: ${{ steps.run.outputs.semantic_additions }}
-  total-active:
-    description: 'Mechanical findings plus active semantic additions.'
-    value: ${{ steps.run.outputs.total_active }}
   posting-status:
     description: 'Comment write outcome, skip reason or posting failure. Independent of mechanical exit.'
     value: ${{ steps.post.outputs.status || 'disabled' }}
-  review-status:
-    description: 'Review state or skip reason. Independent of mechanical exit.'
-    value: ${{ steps.run.outputs.review_status }}
-  recommended-review-mode:
-    description: 'Recommended Layer 2 semantic review mode: skip-clean | skip-unsupported | skip-incomplete | single-pass | sharded-by-subsystem.'
-    value: ${{ steps.run.outputs.recommended_review_mode }}
 
 runs:
   using: 'composite'
@@ -168,12 +133,6 @@ runs:
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
-        INPUT_LLM_REVIEW: ${{ inputs.llm-review }}
-        INPUT_LLM_PROVIDER: ${{ inputs.llm-provider }}
-        INPUT_LLM_MODEL: ${{ inputs.llm-model }}
-        SOLID_LLM_API_KEY: ${{ inputs.llm-api-key }}
-        SOLID_LLM_BASE_URL: ${{ inputs.llm-base-url }}
-        SOLID_LLM_ALLOW_MISSING_KEY: ${{ github.event.pull_request.head.repo.fork == true && 'true' || 'false' }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         PUSH_BEFORE_SHA: ${{ github.event.before }}
@@ -182,25 +141,9 @@ runs:
       run: |
         WORK_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/solid-principles-check-XXXXXX")
         JSON_OUT="${WORK_DIR}/report.json"
-        SIGNALS_OUT="${WORK_DIR}/signals.json"
         MD_OUT="${WORK_DIR}/comment.md"
 
-        SUBCMD="check"
-        if [ "$INPUT_LLM_REVIEW" = "true" ]; then
-          SUBCMD="review"
-        fi
-
-        ARGS=("$SUBCMD" --target "$INPUT_TARGET" --json-out "$JSON_OUT" --prepare-out "$SIGNALS_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
-
-        if [ "$SUBCMD" = "review" ]; then
-          ARGS+=(--format json --out "${WORK_DIR}/review.json")
-          if [ -n "$INPUT_LLM_PROVIDER" ]; then
-            ARGS+=(--provider "$INPUT_LLM_PROVIDER")
-          fi
-          if [ -n "$INPUT_LLM_MODEL" ]; then
-            ARGS+=(--model "$INPUT_LLM_MODEL")
-          fi
-        fi
+        ARGS=(check --target "$INPUT_TARGET" --json-out "$JSON_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
 
         if [ -n "$INPUT_FAIL_ON" ]; then
           ARGS+=(--fail-on "$INPUT_FAIL_ON")
@@ -235,29 +178,11 @@ runs:
           set -e
         fi
 
-        if [ -f "${WORK_DIR}/review.json" ]; then
-          node -e '
-            const review = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).llmReview;
-            const status = review?.skipped ? review.reason : !review || review.incomplete ? "incomplete" : "complete";
-            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "review_status=" + status + "\n");
-          ' "${WORK_DIR}/review.json"
-        else
-          if [ "$SUBCMD" = review ]; then
-            echo "review_status=incomplete" >> "$GITHUB_OUTPUT"
-          else
-            echo "review_status=disabled" >> "$GITHUB_OUTPUT"
-          fi
-        fi
-
         if [ -f "$JSON_OUT" ]; then
           node -e '
             const fs = require("node:fs");
             const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const review = fs.existsSync(process.argv[4]) ? JSON.parse(fs.readFileSync(process.argv[4], "utf8")).llmReview : null;
-            const added = review?.addedCount ?? 0;
             const lines = [
-              `semantic_additions=${added}`,
-              `total_active=${(r.summary?.totalActive ?? 0) + added}`,
               `laws=${r.summary?.laws ?? 0}`,
               `rules=${r.summary?.rules ?? 0}`,
               `signals=${r.summary?.signals ?? 0}`,
@@ -266,13 +191,11 @@ runs:
               `should_fail=${r.shouldFail ?? false}`,
               `analysis_status=${r.analysisStatus ?? "unknown"}`,
               `mechanical_exit_code=${r.exitCode ?? Number(r.shouldFail)}`,
-              `recommended_review_mode=${r.recommendedReviewMode ?? "unknown"}`,
               `json_file=${process.argv[1]}`,
               `markdown_file=${process.argv[2]}`,
-              `signals_file=${process.argv[3]}`
             ];
             fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-          ' "$JSON_OUT" "$MD_OUT" "$SIGNALS_OUT" "${WORK_DIR}/review.json" || echo '::warning::Could not read the generated JSON report for outputs.'
+          ' "$JSON_OUT" "$MD_OUT" || echo '::warning::Could not read the generated JSON report for outputs.'
         fi
 
         if [ -f "$MD_OUT" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

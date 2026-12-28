@@ -32,8 +32,9 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function startApi({ head = 'head-1', comments = [], commentsStatus = 200, headStatus = 200, writeStatus = 201, writeBody = '', writeHeaders = {}, headBarrier = null, pageForever = false } = {}) {
+async function startApi({ head = 'head-1', comments = [], commentsStatus = 200, headStatus = 200, userStatus = 200, writeStatus = 201, writeBody = '', writeHeaders = {}, headBarrier = null, pageForever = false } = {}) {
   let currentHead = head;
+  let headBarrierUsed = false;
   let mutableComments = comments.map((comment) => ({ ...comment }));
   const writes = [];
   const server = http.createServer(async (req, res) => {
@@ -49,12 +50,18 @@ async function startApi({ head = 'head-1', comments = [], commentsStatus = 200, 
       return;
     }
     if (req.method === 'GET' && url.pathname === '/user') {
+      if (userStatus !== 200) {
+        res.writeHead(userStatus, { 'content-type': 'text/plain' });
+        res.end('actor unavailable');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ login: 'release-user' }));
       return;
     }
     if (req.method === 'GET' && url.pathname.endsWith('/pulls/7')) {
-      if (headBarrier) {
+      if (headBarrier && !headBarrierUsed) {
+        headBarrierUsed = true;
         headBarrier.requested.resolve();
         await headBarrier.release.promise;
       }
@@ -141,6 +148,39 @@ test('follow-up updates only the authenticated author comment for the matching s
   assert.equal(api.writes.length, 2);
   assert.match(api.writes[1].url, /issues\/comments\/8$/);
   assert.equal(api.writes[1].body.body, `${targetMarker}\nsecond`);
+});
+
+test('cannot claim or update a bot comment when the token actor cannot be verified', async (t) => {
+  const marker = scopedCommentMarker('.', '');
+  const api = await startApi({ userStatus: 403, comments: [
+    { id: 3, body: `${marker}\nold`, user: { login: 'github-actions[bot]', type: 'Bot' } },
+  ] });
+  t.after(() => api.close());
+  const outcome = await postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'new', expectedHead: 'head-1', apiBase: api.apiBase });
+  assert.deepEqual(outcome, { action: 'skipped', reason: 'missing-authenticated-actor' });
+  assert.equal(api.writes.length, 0);
+});
+
+test('a stale overlapping run cannot overwrite the result for a newer head', async (t) => {
+  const requested = deferred();
+  const release = deferred();
+  const marker = scopedCommentMarker('.', '');
+  const api = await startApi({
+    comments: [{ id: 8, body: `${marker}\nnewer result`, user: { login: 'release-user', type: 'User' } }],
+    headBarrier: { requested, release: release.promise },
+  });
+  t.after(() => api.close());
+  const oldRun = postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'stale result', expectedHead: 'head-1', apiBase: api.apiBase });
+  await requested.promise;
+  api.setHead('head-2');
+  const newRun = postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'newer result', expectedHead: 'head-2', apiBase: api.apiBase });
+  assert.equal((await newRun).action, 'updated');
+  release.resolve();
+  const outcome = await oldRun;
+  assert.equal(outcome.reason, 'stale-head');
+  assert.equal(api.writes.length, 1);
+  assert.equal(api.writes[0].method, 'PATCH');
+  assert.match(api.writes[0].body.body, /newer result/);
 });
 
 test('pagination exhaustion has its own failure classification', async (t) => {
@@ -257,6 +297,31 @@ test('CLI reports a failed API write through GITHUB_OUTPUT without exposing resp
   assert.equal(result.status, 1);
   assert.doesNotMatch(result.stderr, /private upstream detail/);
   assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=server-error\n');
+});
+
+test('posting failure stays separate from a report that already exceeded its threshold', async (t) => {
+  const api = await startApi({ writeStatus: 503, writeBody: 'private upstream detail' });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-comment-threshold-'));
+  t.after(async () => { await api.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const reportFile = path.join(dir, 'report.json');
+  const markdownFile = path.join(dir, 'report.md');
+  const outputFile = path.join(dir, 'github-output');
+  const report = {
+    schemaVersion: '1.0', reportType: 'mechanical', analysisStatus: 'complete',
+    targetPrefix: '', configPath: 'solid.config.json', diff: { headCommit: 'head-1' },
+    shouldFail: true, exitCode: 1, summary: { totalActive: 1, resolved: 0 },
+  };
+  await fs.writeFile(reportFile, JSON.stringify(report));
+  await fs.writeFile(markdownFile, 'summary');
+  const result = await runCli({
+    ...process.env, GITHUB_TOKEN: 'synthetic', GITHUB_REPOSITORY: 'owner/repo', PR_NUMBER: '7', PR_HEAD_SHA: 'head-1',
+    GITHUB_API_URL: api.apiBase, GITHUB_OUTPUT: outputFile, JSON_FILE: reportFile, MARKDOWN_FILE: markdownFile,
+    TARGET: '.', CONFIG: '',
+  });
+  assert.equal(result.status, 1);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=server-error\n');
+  assert.deepEqual(JSON.parse(await fs.readFile(reportFile, 'utf8')), report);
+  assert.equal(api.writes.length, 1);
 });
 
 test('clean and resolved-only runs update owned comments without creating duplicates', async t => {

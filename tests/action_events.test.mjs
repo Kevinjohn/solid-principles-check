@@ -60,12 +60,6 @@ async function runActionStep(repoDir, overrides = {}) {
     INPUT_CONFIG: '',
     INPUT_FAIL_ON: '',
     INPUT_SARIF_FILE: path.join(runnerTemp, 'report.sarif'),
-    INPUT_LLM_REVIEW: 'false',
-    INPUT_LLM_PROVIDER: 'auto',
-    INPUT_LLM_MODEL: '',
-    SOLID_LLM_API_KEY: '',
-    SOLID_LLM_BASE_URL: '',
-    SOLID_LLM_ALLOW_MISSING_KEY: 'false',
     PR_BASE_SHA: '',
     PR_HEAD_SHA: '',
     PUSH_BEFORE_SHA: '',
@@ -224,22 +218,7 @@ test('bad config reports exit 2 without claiming analysis outputs', async () => 
   }
 });
 
-test('clean opt-in review skips provider calls and reports explicit skip status', async () => {
-  const repo = await createRepo();
-  try {
-    const run = await runActionStep(repo.dir, {
-      EVENT_NAME: 'push', PUSH_BEFORE_SHA: repo.before, PUSH_AFTER_SHA: repo.after,
-      INPUT_LLM_REVIEW: 'true', SOLID_LLM_ALLOW_MISSING_KEY: 'true',
-    });
-    assert.equal(run.code, 0, run.stderr);
-    assert.equal(run.outputs.review_status, 'skip-clean');
-    assert.equal(run.outputs.recommended_review_mode, 'skip-clean');
-  } finally {
-    await fs.rm(repo.dir, { recursive: true, force: true });
-  }
-});
-
-test('unsupported, mixed and supported changes agree across the Action, check, preparation and review', async () => {
+test('unsupported, mixed and supported changes are reported without creating preparation bundles', async () => {
   const repo = await createRepo();
   try {
     const retired = ['cs', 'go', 'java', 'kt', 'php', 'py', 'rb', 'rs', 'swift'].map(extension => 'other.' + extension);
@@ -254,20 +233,34 @@ test('unsupported, mixed and supported changes agree across the Action, check, p
     ]) {
       const run = await runActionStep(repo.dir, {
         EVENT_NAME: 'pull_request', PR_BASE_SHA: from, PR_HEAD_SHA: to,
-        INPUT_FAIL_ON: 'error', INPUT_LLM_REVIEW: 'true', INPUT_LLM_PROVIDER: 'unavailable',
+        INPUT_FAIL_ON: 'error',
       });
       assert.equal(run.code, 0, run.stderr);
       assert.equal(run.outputs.analysis_status, expected, run.stderr);
       assert.equal(run.outputs.exit_code, expected === 'unsupported' ? '2' : '0');
-      assert.equal(run.outputs.review_status, expected === 'unsupported' ? 'skip-unsupported' : 'skip-clean');
-      assert.equal(run.outputs.semantic_additions, '0');
-      assert.equal(run.outputs.total_active, '0');
       assert.deepEqual(run.report.coverage.unsupportedCodeFiles.sort(), unsupported);
-      assert.deepEqual(run.prepared.prepareContext.unsupportedCodeFiles.sort(), unsupported);
-      assert.equal(run.prepared.prepareContext.recommendedReviewMode, run.outputs.review_status);
-      assert.ok(Object.keys(run.prepared.prepareContext.changedContext).every(file => file.endsWith('.ts')));
+      assert.equal(run.prepared, null);
+      assert.equal(run.outputs.signals_file, undefined);
     }
   } finally {
     await fs.rm(repo.dir, { recursive: true, force: true });
   }
+});
+
+test('manual explicit range requires both refs to be present in shallow history', async () => {
+  const repo = await createRepo();
+  try {
+    const run = await runActionStep(repo.dir, { EVENT_NAME: 'workflow_dispatch', INPUT_DIFF: `${'f'.repeat(40)}..${repo.after}` });
+    assert.equal(run.code, 0, run.stderr);
+    assert.equal(run.outputs.exit_code, '2');
+    assert.match(run.stderr, /could not be resolved|not available/i);
+  } finally {
+    await fs.rm(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('Action has no native review inputs, environment or command routing', async () => {
+  const action = await fs.readFile(ACTION_YML, 'utf8');
+  assert.doesNotMatch(action, /llm-review|llm-provider|llm-model|llm-api-key|llm-base-url|SOLID_LLM|review_status|semantic_additions|signals_file|SUBCMD=.*review/i);
+  assert.match(action, /ARGS=\(check --target/);
 });

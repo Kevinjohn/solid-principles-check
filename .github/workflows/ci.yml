@@ -39,7 +39,6 @@ jobs:
         run: pnpm run check:self
 
   dogfood-action:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -57,7 +56,7 @@ jobs:
           comment: 'false'
           fail-on: 'none'
       - name: Upload SARIF
-        if: always() && vars.SOLID_CHECK_UPLOAD_SARIF == 'true' && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('solid-principles-check.sarif') != ''
+        if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('solid-principles-check.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           sarif_file: ${{ steps.solid.outputs.sarif-file }}
@@ -73,49 +72,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  verify-keyless-clean-review:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
-      - name: Create a clean committed target
-        run: |
-          mkdir -p .solid-clean-fixture
-          printf 'export const answer = 42;\n' > .solid-clean-fixture/answer.ts
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add .solid-clean-fixture/answer.ts
-          git commit -m 'Add temporary clean review fixture'
-      - name: Verify keyless clean review is skipped
-        id: review
-        uses: ./
-        with:
-          target: .solid-clean-fixture
-          all: 'true'
-          comment: 'false'
-          llm-review: 'true'
-          fail-on: error
-      - name: Require clean skip recommendation
-        env:
-          MODE: ${{ steps.review.outputs.recommended-review-mode }}
-          STATUS: ${{ steps.review.outputs.review-status }}
-        run: |
-          test "$MODE" = 'skip-clean' || { echo "Expected skip-clean, found $MODE"; exit 1; }
-          test "$STATUS" = 'skip-clean'
-          echo 'Keyless clean review skipped before provider setup.'
-
   verify-threshold-report-retention:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -157,6 +119,7 @@ jobs:
           test -s "$JSON_FILE"
           test -s "$MARKDOWN_FILE"
           test -s "$SARIF_FILE"
+          test -s "$GITHUB_STEP_SUMMARY"
           node --input-type=module -e '
             import fs from "node:fs";
             const report = JSON.parse(fs.readFileSync(process.env.JSON_FILE, "utf8"));
@@ -166,6 +129,11 @@ jobs:
             const sarif = JSON.parse(fs.readFileSync(process.env.SARIF_FILE, "utf8"));
             if (!sarif.runs?.[0]?.results?.some((finding) => finding.ruleId === "SOLID-D01")) throw new Error("Expected D01 in retained SARIF report");
           '
+      - name: Upload SARIF after threshold failure
+        if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('threshold-report.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          sarif_file: threshold-report.sarif
       - name: Retain reports after the threshold breach
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
