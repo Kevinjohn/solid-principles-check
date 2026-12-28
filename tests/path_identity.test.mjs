@@ -81,6 +81,19 @@ test('snapshot project keeps TypeScript resolution precedence and real config id
   });
   assert.equal(resolution.resolveModule('index.ts', './lib'), 'lib/entry.ts');
 
+  const alias = createSnapshotProject({
+    files: ['index.ts'],
+    configPath: 'tsconfig.json',
+    partitioned: true,
+    sources: new Map([
+      ['tsconfig.json', '{"compilerOptions":{"baseUrl":".","paths":{"~/*":["./lib/*"]},"moduleSuffixes":[".native",""]}}'],
+      ['index.ts', 'import { value } from "~/impl"; export { value };'],
+      ['lib/impl.native.ts', 'export const value = "native";'],
+      ['lib/impl.ts', 'export const value = "default";'],
+    ]),
+  });
+  assert.equal(alias.resolveModule('index.ts', '~/impl'), 'lib/impl.native.ts');
+
   for (const directory of ['p~kg', 'p\\kg']) {
     const configPath = `${directory}/tsconfig.json`;
     const sourcePath = `${directory}/index.ts`;
@@ -96,4 +109,16 @@ test('snapshot project keeps TypeScript resolution precedence and real config id
     assert.ok(project.files.includes(sourcePath));
     assert.equal(project.projectDiagnostics.length, 0);
   }
+
+  const extended = createSnapshotProject({
+    files: ['index.ts'],
+    configPath: 'tsconfig.json',
+    partitioned: true,
+    sources: new Map([
+      ['tsconfig.json', '{"extends":"./~cfg/base.json"}'],
+      ['~cfg/base.json', '{"compilerOptions":{"target":"ES2022"}}'],
+      ['index.ts', 'export const value = 1;'],
+    ]),
+  });
+  assert.equal(extended.projectDiagnostics.length, 0);
 });

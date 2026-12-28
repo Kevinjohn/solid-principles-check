@@ -13,13 +13,20 @@ function normalizedRelative(fileName, currentDirectory) {
 
 // TypeScript normalizes backslashes as separators even on POSIX. Escape both
 // escape markers and literal backslashes before giving snapshot paths to TS.
-function hostRelativePath(relativePath) {
-  return process.platform === 'win32' ? relativePath : relativePath.replaceAll('~', '~7E').replaceAll('\\', '~5C');
+function createSnapshotPathCodec(relativePaths) {
+  if (process.platform === 'win32') return { toHost: (value) => value, fromHost: (value) => value };
+  let markerCodePoint = 0xe000;
+  while (relativePaths.some((fileName) => fileName.includes(String.fromCodePoint(markerCodePoint)))) markerCodePoint += 1;
+  const marker = String.fromCodePoint(markerCodePoint);
+  return {
+    toHost: (value) => value.replaceAll('\\', marker),
+    fromHost: (value) => value.replaceAll(marker, '\\'),
+  };
 }
 
-function sourceRelativePath(fileName, currentDirectory) {
+function sourceRelativePath(fileName, currentDirectory, pathCodec) {
   const relative = normalizedRelative(fileName, currentDirectory);
-  return process.platform === 'win32' ? relative : relative.replaceAll('~5C', '\\').replaceAll('~7E', '~');
+  return pathCodec.fromHost(relative);
 }
 
 export function selectSnapshotProjectFile(fileName, sources, currentDirectory = '/snapshot') {
@@ -55,10 +62,11 @@ export function createSnapshotProject({
   for (const [fileName, text] of sourceMap) {
     normalizedSources.set(normalizedRelative(fileName, root), text);
   }
+  const pathCodec = createSnapshotPathCodec([...normalizedSources.keys()]);
   const requested = files.map((fileName) => normalizedRelative(fileName, root));
   const fileNames = [...new Set(partitioned ? requested : [...requested, ...normalizedSources.keys()])]
     .filter((fileName) => SOURCE_EXTENSIONS.has(path.extname(fileName).toLowerCase()) && normalizedSources.has(fileName));
-  const absoluteFiles = new Map([...normalizedSources].map(([rel, text]) => [path.resolve(root, hostRelativePath(rel)), text]));
+  const absoluteFiles = new Map([...normalizedSources].map(([rel, text]) => [path.resolve(root, pathCodec.toHost(rel)), text]));
   if (!partitioned && !configPath && !config && requested.length) {
     configPath = selectSnapshotProjectFile(requested[0], normalizedSources, root);
   }
@@ -129,7 +137,7 @@ export function createSnapshotProject({
     for (const error of errors) {
       if (INPUT_OR_EMIT_DIAGNOSTICS.has(error.code)) continue;
       projectDiagnostics.push({
-        file: error.file ? sourceRelativePath(error.file.fileName, root) : fallbackFile,
+        file: error.file ? sourceRelativePath(error.file.fileName, root, pathCodec) : fallbackFile,
         code: error.code,
         message: ts.flattenDiagnosticMessageText(error.messageText, '\n'),
       });
@@ -143,7 +151,7 @@ export function createSnapshotProject({
     recordConfigDiagnostics(parsed.errors, configPath);
   } else if (configPath && normalizedSources.has(normalizeConfigPath(configPath, root))) {
     const realConfig = normalizeConfigPath(configPath, root);
-    const hostConfig = hostRelativePath(realConfig);
+    const hostConfig = pathCodec.toHost(realConfig);
     const parsedJson = ts.parseConfigFileTextToJson(hostConfig, normalizedSources.get(realConfig));
     if (parsedJson.error) recordConfigDiagnostics([parsedJson.error], realConfig);
     if (parsedJson.config) {
@@ -153,11 +161,11 @@ export function createSnapshotProject({
     }
   }
 
-  const absoluteRoots = fileNames.map((fileName) => path.resolve(root, hostRelativePath(fileName)));
+  const absoluteRoots = fileNames.map((fileName) => path.resolve(root, pathCodec.toHost(fileName)));
   const resolver = resolverContext ?? buildResolverContext([...normalizedSources.keys()], normalizedSources);
   function resolveSnapshotModule(specifier, containingFile, usageMode, redirectedReference) {
-    const hostSpecifier = process.platform !== 'win32' && /[\\~]/.test(specifier)
-      ? hostRelativePath(specifier)
+    const hostSpecifier = process.platform !== 'win32' && specifier.includes('\\') && /^\.\.?($|\/)|^\//.test(specifier)
+      ? pathCodec.toHost(specifier)
       : specifier;
     const resolved = ts.resolveModuleName(hostSpecifier, containingFile, compilerOptions, host, undefined,
       redirectedReference, usageMode);
@@ -168,7 +176,7 @@ export function createSnapshotProject({
           usageMode === undefined ? isCommonJsFile(containingFile) : usageMode === ts.ModuleKind.CommonJS,
           compilerOptions.customConditions);
     if (!target) return { ...resolved, resolvedModule: undefined };
-    return { ...resolved, resolvedModule: { resolvedFileName: path.resolve(root, hostRelativePath(target)), extension: path.extname(target) } };
+    return { ...resolved, resolvedModule: { resolvedFileName: path.resolve(root, pathCodec.toHost(target)), extension: path.extname(target) } };
   }
   const programHost = {
     ...host,
@@ -183,7 +191,7 @@ export function createSnapshotProject({
   const checker = program.getTypeChecker();
   const emittedSpecifiers = new Map();
   for (const relPath of fileNames) {
-    const fileName = path.resolve(root, hostRelativePath(relPath));
+    const fileName = path.resolve(root, pathCodec.toHost(relPath));
     if (program.getSourceFile(fileName)?.isDeclarationFile) {
       emittedSpecifiers.set(relPath, new Map());
       continue;
@@ -213,17 +221,17 @@ export function createSnapshotProject({
   }
   const sourceFiles = new Map();
   for (const sourceFile of program.getSourceFiles()) {
-    const relPath = sourceRelativePath(sourceFile.fileName, root);
+    const relPath = sourceRelativePath(sourceFile.fileName, root, pathCodec);
     if (normalizedSources.has(relPath)) sourceFiles.set(relPath, sourceFile);
   }
 
   function resolveModule(fromRelPath, specifier, usageNode = null) {
-    const containingFile = path.resolve(root, hostRelativePath(normalizedRelative(fromRelPath, root)));
+    const containingFile = path.resolve(root, pathCodec.toHost(normalizedRelative(fromRelPath, root)));
     const sourceFile = sourceFiles.get(normalizedRelative(fromRelPath, root));
     const mode = sourceFile && usageNode ? ts.getModeForUsageLocation(sourceFile, usageNode, compilerOptions) : undefined;
     const result = resolveSnapshotModule(specifier, containingFile, mode).resolvedModule;
     if (!result) return null;
-    const relPath = sourceRelativePath(result.resolvedFileName, root);
+    const relPath = sourceRelativePath(result.resolvedFileName, root, pathCodec);
     return normalizedSources.has(relPath) ? relPath : null;
   }
 
