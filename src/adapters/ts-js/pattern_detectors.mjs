@@ -2,8 +2,6 @@ import ts from 'typescript';
 import { BUILTIN_ERROR_KEYS } from '../../core/taxonomy.mjs';
 import { getLineNumber, unwrapParens } from './ast_utils.mjs';
 
-const PURE_CACHE_NAME_RE = /(?:CACHE|MEMO|REGEX|COMPILED|CATALOG)/i;
-
 function extractEqualityComparison(expr, sourceFile) {
   const inner = unwrapParens(expr);
   if (!inner || !ts.isBinaryExpression(inner)) return null;
@@ -17,12 +15,15 @@ function extractEqualityComparison(expr, sourceFile) {
   const left = unwrapParens(inner.left);
   const right = unwrapParens(inner.right);
 
-  if (ts.isStringLiteralLike(right)) {
-    return { discriminant: left.getText(sourceFile), literal: right.text };
-  }
-  if (ts.isStringLiteralLike(left)) {
-    return { discriminant: right.getText(sourceFile), literal: left.text };
-  }
+  const literal = (node) => {
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isNumericLiteral(node)) return `number:${node.text}`;
+    return null;
+  };
+  const rightLiteral = literal(right);
+  if (rightLiteral !== null) return { expression: left, discriminant: left.getText(sourceFile), literal: rightLiteral };
+  const leftLiteral = literal(left);
+  if (leftLiteral !== null) return { expression: right, discriminant: right.getText(sourceFile), literal: leftLiteral };
   return null;
 }
 
@@ -43,13 +44,13 @@ function extractEqualityComparisons(expr, sourceFile, out = []) {
  * Extracts `if (x === 'a') ... else if (x === 'b') ...` chains matching the same discriminant.
  * Only called on chain-head `IfStatement`s (not nested `elseStatement`s).
  */
-export function extractIfElseChain(ifNode, sourceFile) {
+export function extractIfElseChain(ifNode, sourceFile, describeDiscriminant, describeBranch) {
   if (ifNode.parent && ts.isIfStatement(ifNode.parent) && ifNode.parent.elseStatement === ifNode) {
     return null;
   }
 
   const countsByDisc = new Map();
-  const literalsByDisc = new Map();
+  const comparisonsByDisc = new Map();
   let curr = ifNode;
   let endPos = ifNode.getEnd();
 
@@ -62,8 +63,8 @@ export function extractIfElseChain(ifNode, sourceFile) {
         seenDiscInClause.add(cmp.discriminant);
         countsByDisc.set(cmp.discriminant, (countsByDisc.get(cmp.discriminant) ?? 0) + 1);
       }
-      if (!literalsByDisc.has(cmp.discriminant)) literalsByDisc.set(cmp.discriminant, []);
-      literalsByDisc.get(cmp.discriminant).push(cmp.literal);
+      if (!comparisonsByDisc.has(cmp.discriminant)) comparisonsByDisc.set(cmp.discriminant, []);
+      comparisonsByDisc.get(cmp.discriminant).push({ ...cmp, branch: curr.thenStatement });
     }
     curr = curr.elseStatement;
   }
@@ -72,7 +73,7 @@ export function extractIfElseChain(ifNode, sourceFile) {
   let bestCount = 0;
   let bestLiteralCount = 0;
   for (const [disc, count] of countsByDisc.entries()) {
-    const litCount = literalsByDisc.get(disc)?.length ?? 0;
+    const litCount = comparisonsByDisc.get(disc)?.length ?? 0;
     if (count > bestCount || (count === bestCount && litCount > bestLiteralCount)) {
       bestDisc = disc;
       bestCount = count;
@@ -82,11 +83,21 @@ export function extractIfElseChain(ifNode, sourceFile) {
 
   if (!bestDisc || (bestCount < 2 && bestLiteralCount < 2)) return null;
 
+  const comparisons = comparisonsByDisc.get(bestDisc);
+  const variants = new Map();
+  for (const { literal, branch } of comparisons) {
+    for (const dependency of describeBranch?.([branch]) ?? []) {
+      if (!variants.has(literal)) variants.set(literal, new Set());
+      variants.get(literal).add(dependency);
+    }
+  }
   return {
     kind: 'if-chain',
     discriminant: bestDisc,
     branchCount: bestCount,
-    matchedLiterals: literalsByDisc.get(bestDisc) ?? [],
+    matchedLiterals: comparisons.map(({ literal }) => literal),
+    discriminantType: describeDiscriminant?.(comparisons[0].expression) ?? null,
+    branchDependencies: Object.fromEntries([...variants].map(([literal, deps]) => [literal, [...deps]])),
     isExhaustiveNeverDefault: false,
     line: getLineNumber(sourceFile, ifNode.getStart(sourceFile)),
     endLine: getLineNumber(sourceFile, endPos),
@@ -109,6 +120,7 @@ export function extractCapabilitySniff(node, sourceFile, typedParamMap) {
       if (BUILTIN_ERROR_KEYS.has(lhs.text)) return null;
       return {
         kind: 'in-operator',
+        operator: 'in',
         paramName: rhs.text,
         paramType: param.typeName,
         memberName: lhs.text,
@@ -145,6 +157,7 @@ export function extractCapabilitySniff(node, sourceFile, typedParamMap) {
       if (BUILTIN_ERROR_KEYS.has(memberName)) return null;
       return {
         kind: 'typeof-function',
+        operator: node.operatorToken.getText(sourceFile),
         paramName: target.expression.text,
         paramType: param.typeName,
         memberName,
@@ -187,15 +200,12 @@ function collectSingletonCandidates(sourceFile) {
     for (const decl of stmt.declarationList.declarations) {
       if (!ts.isIdentifier(decl.name)) continue;
       const name = decl.name.text;
-      if (PURE_CACHE_NAME_RE.test(name)) continue;
-      if (!isConst) {
-        candidates.set(name, { name, kind: 'let-binding', line: getLineNumber(sourceFile, decl.getStart(sourceFile)), mutatedInFunction: false });
-      } else if (decl.initializer && ts.isNewExpression(unwrapParens(decl.initializer))) {
-        const ctor = unwrapParens(decl.initializer).expression.getText(sourceFile);
-        if (ctor === 'Map' || ctor === 'Set') {
-          candidates.set(name, { name, kind: `mutable-${ctor.toLowerCase()}`, line: getLineNumber(sourceFile, decl.getStart(sourceFile)), mutatedInFunction: false });
-        }
-      }
+      const initializer = decl.initializer && unwrapParens(decl.initializer);
+      const collection = initializer && ts.isNewExpression(initializer) &&
+        /^(Map|Set)$/.test(initializer.expression.getText(sourceFile));
+      const kind = collection ? `mutable-${initializer.expression.getText(sourceFile).toLowerCase()}`
+        : !isConst ? 'let-binding' : 'object-binding';
+      candidates.set(name, { name, kind, declaration: decl, line: getLineNumber(sourceFile, decl.getStart(sourceFile)), mutationSites: [] });
     }
   }
   return candidates;
@@ -231,61 +241,105 @@ function extendShadowedScope(node, isFn, insideFn, shadowed) {
 
 const MUTATING_COLLECTION_METHODS = new Set(['set', 'add', 'delete', 'clear']);
 
-function markCandidateMutation(node, shadowed, candidates) {
+function getMutationTarget(node, candidates) {
   if (
     ts.isBinaryExpression(node) &&
     node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
-    ts.isIdentifier(node.left) &&
-    !shadowed.has(node.left.text) &&
-    candidates.has(node.left.text)
-  ) {
-    candidates.get(node.left.text).mutatedInFunction = true;
-  }
-
+    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+  ) return node.left;
   if (
     (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-    (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
-    ts.isIdentifier(node.operand) &&
-    !shadowed.has(node.operand.text) &&
-    candidates.has(node.operand.text)
-  ) {
-    candidates.get(node.operand.text).mutatedInFunction = true;
+    (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+  ) return node.operand;
+  if (ts.isDeleteExpression(node)) return node.expression;
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+    const { expression, name } = node.expression;
+    if (!ts.isIdentifier(expression) || !MUTATING_COLLECTION_METHODS.has(name.text)) return null;
+    if (candidates.get(expression.text)?.kind.startsWith('mutable-')) return expression;
   }
-
-  if (
-    ts.isCallExpression(node) &&
-    ts.isPropertyAccessExpression(node.expression) &&
-    ts.isIdentifier(node.expression.expression) &&
-    MUTATING_COLLECTION_METHODS.has(node.expression.name.text) &&
-    !shadowed.has(node.expression.expression.text) &&
-    candidates.has(node.expression.expression.text)
-  ) {
-    candidates.get(node.expression.expression.text).mutatedInFunction = true;
-  }
+  return null;
 }
 
-/**
- * Detects top-level mutable singleton state (`let x = ...` reassigned inside a function,
- * or non-cache top-level `new Map()` / `new Set()` mutated inside functions),
- * tracking local parameter/block shadowing so local variables never false-positive.
- */
-export function detectMutableSingletons(sourceFile) {
+function isCachePopulation(node, candidate, owner) {
+  if (candidate.kind !== 'mutable-map' || !ts.isCallExpression(node) ||
+    !ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'set' ||
+    !node.arguments[0] || !owner.body || !ts.isBlock(owner.body)) return false;
+  const key = node.arguments[0].getText();
+  function matchesCall(expression, method) {
+    return expression && ts.isCallExpression(expression) && ts.isPropertyAccessExpression(expression.expression) &&
+      expression.expression.expression.getText() === candidate.name &&
+      expression.expression.name.text === method && expression.arguments[0]?.getText() === key;
+  }
+  function returnValue(statement) {
+    let value = statement && ts.isReturnStatement(statement) && statement.expression;
+    while (value && (ts.isNonNullExpression(value) || ts.isParenthesizedExpression(value))) value = value.expression;
+    return value;
+  }
+  return owner.body.statements.some((stmt) => {
+    if (!ts.isIfStatement(stmt)) return false;
+    const arm = ts.isBlock(stmt.thenStatement) ? stmt.thenStatement.statements[0] : stmt.thenStatement;
+    const condition = unwrapParens(stmt.expression);
+    if (matchesCall(condition, 'has') && stmt.getStart() < node.getStart()) {
+      return matchesCall(returnValue(arm), 'get');
+    }
+    if (ts.isIdentifier(condition) && ts.isIdentifier(returnValue(arm) ?? stmt) &&
+      returnValue(arm).text === condition.text && stmt.getStart() < node.getStart()) {
+      const readsCachedValue = owner.body.statements.some((part) => ts.isVariableStatement(part) &&
+        part.getStart() < stmt.getStart() && part.declarationList.declarations.some((decl) =>
+          ts.isIdentifier(decl.name) && decl.name.text === condition.text && matchesCall(decl.initializer, 'get')));
+      const cachedValue = node.arguments[1]?.getText();
+      const returnsNewValue = owner.body.statements.some((part) =>
+        part.getStart() > node.getStart() && returnValue(part)?.getText() === cachedValue);
+      if (readsCachedValue && returnsNewValue) return true;
+    }
+    if (!ts.isPrefixUnaryExpression(condition) || condition.operator !== ts.SyntaxKind.ExclamationToken ||
+      !matchesCall(unwrapParens(condition.operand), 'has') || !ts.isExpressionStatement(arm) || arm.expression !== node) {
+      return false;
+    }
+    return owner.body.statements.some((part) => part.getStart() > node.getStart() && matchesCall(returnValue(part), 'get'));
+  });
+}
+
+function localOwnerName(node, sourceFile) {
+  if (node.name) return node.name.getText(sourceFile);
+  if (ts.isVariableDeclaration(node.parent) || ts.isPropertyAssignment(node.parent)) {
+    return node.parent.name.getText(sourceFile);
+  }
+  return `<callback at line ${getLineNumber(sourceFile, node.getStart(sourceFile))}>`;
+}
+
+export function detectMutableSingletons(sourceFile, checker) {
   const candidates = collectSingletonCandidates(sourceFile);
   if (candidates.size === 0) return [];
 
-  function walk(node, insideFn, shadowed) {
-    const isFn =
-      ts.isFunctionDeclaration(node) ||
-      ts.isFunctionExpression(node) ||
-      ts.isArrowFunction(node) ||
-      ts.isMethodDeclaration(node);
-    const nextInsideFn = insideFn || isFn;
-    const nextShadowed = extendShadowedScope(node, isFn, insideFn, shadowed);
-    if (nextInsideFn) markCandidateMutation(node, nextShadowed, candidates);
-    ts.forEachChild(node, (child) => walk(child, nextInsideFn, nextShadowed));
+  function walk(node, owner, shadowed) {
+    const isFn = ts.isFunctionLike(node) && Boolean(node.body);
+    const nextOwner = isFn ? node : owner;
+    const nextShadowed = checker ? shadowed : extendShadowedScope(node, isFn, Boolean(owner), shadowed);
+    if (nextOwner) {
+      let target = getMutationTarget(node, candidates);
+      const isPropertyWrite = target && (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target));
+      while (target && (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))) {
+        target = unwrapParens(target.expression);
+      }
+      if (target && ts.isIdentifier(target)) {
+        const candidate = candidates.get(target.text);
+        const bindingMatches = checker
+          ? checker.getSymbolAtLocation(target)?.valueDeclaration === candidate?.declaration
+          : !nextShadowed.has(target.text);
+        if (candidate && bindingMatches && (isPropertyWrite || candidate.kind !== 'object-binding') &&
+          !isCachePopulation(node, candidate, nextOwner)) {
+          candidate.mutationSites.push({
+            owner: localOwnerName(nextOwner, sourceFile),
+            line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+          });
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => walk(child, nextOwner, nextShadowed));
   }
 
-  walk(sourceFile, false, new Set());
-  return [...candidates.values()].filter((c) => c.mutatedInFunction);
+  walk(sourceFile, null, new Set());
+  return [...candidates.values()].filter((entry) => entry.mutationSites.length > 0)
+    .map(({ name, kind, line, mutationSites }) => ({ name, kind, line, mutationSites, mutatedInFunction: true }));
 }

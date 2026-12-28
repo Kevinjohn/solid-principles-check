@@ -1,7 +1,6 @@
 import { resolveContractMembers, resolveSymbolInScope } from '../core/contracts.mjs';
 import { createFinding } from '../core/ir.mjs';
 import {
-  isCallbackOrHookTypeName,
   isNoopClassName,
   LIFECYCLE_HOOK_NAMES,
 } from '../core/taxonomy.mjs';
@@ -9,41 +8,51 @@ import {
 function collectInterfaceCallers(ownerFilePath, iface, headIR) {
   const ifaceMethodSet = new Set(iface.methods);
   const callerUsages = [];
+  let typedFields = 0;
+  let consumingMethods = 0;
+
+  function resolvesToInterface(file, typeName) {
+    if (!typeName) return false;
+    const resolved = resolveSymbolInScope(file, typeName, headIR);
+    return resolved?.kind === 'interface' && resolved.file.path === ownerFilePath && resolved.decl.name === iface.name;
+  }
 
   for (const file of headIR.files) {
     if (file.isTest || file.isGenerated) continue;
     for (const fn of file.functions) {
       for (const param of fn.params) {
-        if (!param.typeName || param.isForwarded) continue;
-        const resolved = resolveSymbolInScope(file, param.typeName, headIR);
-        if (!resolved || resolved.kind !== 'interface') continue;
-        if (resolved.file.path !== ownerFilePath || resolved.decl.name !== iface.name) continue;
-
-        const methodsUsed = param.memberReads.filter((m) => ifaceMethodSet.has(m));
-        if (methodsUsed.length === 0) continue;
+        if (!resolvesToInterface(file, param.typeName)) continue;
+        const methods = param.memberReads.filter((method) => ifaceMethodSet.has(method));
+        if (methods.length === 0 && !param.isForwarded) continue;
         callerUsages.push({
-          caller: `${file.path}:${fn.name}`,
-          methods: [...new Set(methodsUsed)],
+          caller: `${file.path}:${fn.line} ${fn.name}(${param.name})`,
+          methods,
+          accesses: param.memberAccesses ?? [],
+          unknownUse: Boolean(param.isForwarded),
         });
       }
     }
     for (const cls of file.classes) {
       for (const usage of cls.typedFieldUsages ?? []) {
-        const resolved = resolveSymbolInScope(file, usage.typeName, headIR);
-        if (!resolved || resolved.kind !== 'interface') continue;
-        if (resolved.file.path !== ownerFilePath || resolved.decl.name !== iface.name) continue;
-
-        const methodsUsed = usage.memberReads.filter((m) => ifaceMethodSet.has(m));
-        if (methodsUsed.length === 0) continue;
+        if (!resolvesToInterface(file, usage.typeName)) continue;
+        const methods = usage.memberReads.filter((method) => ifaceMethodSet.has(method));
+        if (methods.length === 0) continue;
+        typedFields += 1;
+        const fieldConsumers = (usage.consumers ?? []).filter(({ accesses }) =>
+          accesses.some(({ member }) => ifaceMethodSet.has(member)));
+        consumingMethods += fieldConsumers.length;
+        const accesses = fieldConsumers.flatMap(({ accesses }) => accesses);
         callerUsages.push({
-          caller: `${file.path}:${cls.name}.${usage.field}`,
-          methods: [...new Set(methodsUsed)],
+          caller: `${file.path}:${accesses[0]?.line ?? cls.line} ${cls.name}.${usage.field}`,
+          methods,
+          accesses,
+          unknownUse: false,
         });
       }
     }
   }
 
-  return callerUsages;
+  return { callerUsages, typedFields, consumingMethods };
 }
 
 /**
@@ -52,12 +61,17 @@ function collectInterfaceCallers(ownerFilePath, iface, headIR) {
  * and groups co-used methods into disjoint caller roles to suggest concrete interface splits.
  */
 export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
-  const callerUsages = collectInterfaceCallers(ownerFilePath, iface, headIR);
-  if (callerUsages.length < 2) return null;
+  const observations = collectInterfaceCallers(ownerFilePath, iface, headIR);
+  return clusterCallerUsages(observations.callerUsages);
+}
+
+function clusterCallerUsages(callerUsages) {
+  const withMethods = callerUsages.filter(({ methods }) => methods.length > 0);
+  if (withMethods.length < 2) return null;
 
   // Build undirected co-usage graph over accessed methods.
   const adj = new Map();
-  for (const usage of callerUsages) {
+  for (const usage of withMethods) {
     for (const m of usage.methods) {
       if (!adj.has(m)) adj.set(m, new Set());
     }
@@ -71,7 +85,7 @@ export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
 
   // Require sufficient signal (at least 3 call sites OR at least 3 distinct methods accessed)
   // to avoid noisy splits from two trivial 1-method call sites.
-  if (callerUsages.length < 3 && adj.size < 3) return null;
+  if (withMethods.length < 3 && adj.size < 3) return null;
 
   const visited = new Set();
   const roles = [];
@@ -92,20 +106,20 @@ export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
     }
     group.sort();
     const groupSet = new Set(group);
-    const callerCount = callerUsages.filter((u) => u.methods.some((m) => groupSet.has(m))).length;
+    const callerCount = withMethods.filter((u) => u.methods.some((m) => groupSet.has(m))).length;
     roles.push({ methods: group, callerCount });
   }
 
   if (roles.length < 2) return null;
   roles.sort((a, b) => b.callerCount - a.callerCount || b.methods.length - a.methods.length);
-  return { totalCallSites: callerUsages.length, roles };
+  return { totalCallSites: withMethods.length, roles };
 }
 
 function formatRoleSplitSuggestion(roleData) {
   const parts = roleData.roles.map(
     (r, idx) => `Role ${idx + 1} (${r.callerCount} caller${r.callerCount === 1 ? '' : 's'}): [${r.methods.join(', ')}]`,
   );
-  return `Observed ${roleData.roles.length} disjoint caller roles across ${roleData.totalCallSites} call sites — split along: ${parts.join(' vs ')}.`;
+  return `Observed ${roleData.roles.length} disjoint caller roles across ${roleData.totalCallSites} typed parameter or field sites — split along: ${parts.join(' vs ')}.`;
 }
 
 export const ispNoopImplementationRule = Object.freeze({
@@ -118,35 +132,39 @@ export const ispNoopImplementationRule = Object.freeze({
       if (file.isTest || file.isGenerated) continue;
 
       for (const cls of file.classes) {
-        if (cls.isAbstract) continue;
         if (cls.implementsNames.length === 0) continue;
-        if (isNoopClassName(cls.name)) continue;
-
-        const contractInfo = resolveContractMembers(file, cls.implementsNames, headIR);
+        const implementationTargets = cls.contractEvidence?.targets.filter((target) =>
+          cls.implementsNames.includes(target.name));
+        const contractInfo = resolveContractMembers(file, cls.implementsNames, headIR,
+          implementationTargets ? { targets: implementationTargets, complete: implementationTargets.every(({ resolved }) => resolved) } : null);
 
         for (const method of cls.methods) {
-          if (method.isStatic || method.isAbstract || method.isPrivate) continue;
-          if (!method.isEmptyNoop) continue;
-          if (LIFECYCLE_HOOK_NAMES.has(method.name)) continue;
-
-          const isConfirmed = contractInfo.knownMembers.has(method.name);
-          if (contractInfo.resolvedCount === contractInfo.totalTargets && !isConfirmed) {
-            continue;
-          }
+          if (method.isStatic || method.isAbstract || method.isPrivate || !method.isEmptyNoop || method.isDocumentedNoop) continue;
+          const declarations = contractInfo.membersByName?.get(method.name) ?? [];
+          const required = declarations.filter((member) => !member.optional && member.line !== undefined);
+          if (!required.length && declarations.length) continue;
+          if (!required.length && contractInfo.resolvedCount === contractInfo.totalTargets) continue;
+          const governing = required.find((member) => member.effect) ?? required[0];
+          const explicitEffect = governing?.effect;
+          if (!explicitEffect && (isNoopClassName(cls.name) || LIFECYCLE_HOOK_NAMES.has(method.name))) continue;
 
           findings.push(
             createFinding({
               ruleId: 'SOLID-I01',
-              tierOverride: isConfirmed ? 'rule' : 'signal',
+              tierOverride: explicitEffect ? 'rule' : 'signal',
               file: file.path,
               line: method.line,
               endLine: method.endLine,
               symbol: `${cls.name}.${method.name}`,
-              message: `"${cls.name}.${method.name}" has an empty no-op body while implementing ${cls.implementsNames.join(', ')}.`,
-              whyItHurts:
-                'Forced empty methods indicate the interface bundles capabilities that not all implementors support.',
-              minimalRefactor:
-                'Segregate the optional capability into a smaller role interface, or rename/document if this is an intentional Null Object.',
+              message: explicitEffect
+                ? `"${cls.name}.${method.name}" has an empty body despite the contract requirement: ${explicitEffect}.`
+                : `"${cls.name}.${method.name}" has an empty implementation while implementing ${cls.implementsNames.join(', ')}.`,
+              evidence: governing ? [`${governing.file}:${governing.line} declares ${method.name}`] : [],
+              whyItHurts: explicitEffect
+                ? 'Callers relying on the documented effect can observe its absence.'
+                : 'An empty body can indicate a bundled capability or an intentional no-op.',
+              minimalRefactor: 'Verify the intended effect with callers. Segregate the capability if implementors cannot provide it.',
+              metrics: governing ? { contractFile: governing.file, contractLine: governing.line } : null,
             }),
           );
         }
@@ -170,13 +188,16 @@ export const ispFatParameterRule = Object.freeze({
 
       for (const fn of file.functions) {
         for (const param of fn.params) {
-          if (!param.typeName || param.isForwarded) continue;
+          if (!param.typeName) continue;
           const resolved = resolveSymbolInScope(file, param.typeName, headIR);
-          if (!resolved || resolved.kind !== 'interface') continue;
-          const iface = resolved.decl;
-          if (iface.isOptionsLike || iface.isDataOnly) continue;
-          if (iface.memberCount < minMembers) continue;
+          if (!resolved) continue;
+          if (resolved.kind === 'interface' && resolved.decl.isDataOnly) continue;
+          const { knownMembers } = resolveContractMembers(file, [param.typeName], headIR);
+          const memberCount = knownMembers.size;
+          if (memberCount < minMembers) continue;
           if (param.memberReads.length === 0 || param.memberReads.length > maxUsed) continue;
+          const allUsesKnown = !param.isForwarded && !fn.isMethod && resolved.kind === 'interface' &&
+            param.memberReads.every((member) => knownMembers.has(member));
 
           findings.push(
             createFinding({
@@ -186,14 +207,16 @@ export const ispFatParameterRule = Object.freeze({
               endLine: fn.endLine,
               symbol: `${fn.name}(${param.name})`,
               detailKey: `${param.name}:${param.typeName}`,
-              worseningMetric: iface.memberCount - param.memberReads.length,
-              message: `"${fn.name}" takes "${param.name}: ${param.typeName}" (${iface.memberCount} members) but only accesses ${param.memberReads.length} (${param.memberReads.join(', ')}).`,
+              worseningMetric: memberCount - param.memberReads.length,
+              message: `"${fn.name}" takes "${param.name}: ${param.typeName}" (${memberCount} members) and the checker observes ${param.memberReads.length} (${param.memberReads.join(', ')}).`,
               whyItHurts:
                 'Depending on a wide context or service interface forces callers and tests to construct far more surface than the function actually needs.',
-              minimalRefactor:
-                `Narrow the parameter type to Pick<${param.typeName}, ${param.memberReads.map((m) => `'${m}'`).join(' | ')}> or accept only the needed value(s).`,
+              minimalRefactor: allUsesKnown
+                ? `Consider Pick<${param.typeName}, ${param.memberReads.map((m) => JSON.stringify(m)).join(' | ')}> if callers do not require the wider signature.`
+                : 'Trace forwarded values, aliases, and required signatures before narrowing the parameter.',
               metrics: {
-                interfaceMembers: iface.memberCount,
+                interfaceMembers: memberCount,
+                unknownUse: !allUsesKnown,
                 membersUsed: param.memberReads.length,
                 used: param.memberReads,
               },
@@ -221,13 +244,26 @@ export const ispBloatedInterfaceRule = Object.freeze({
         if (!iface.exported || iface.isDataOnly || iface.isOptionsLike) continue;
         if (iface.methods.length < maxMethods) continue;
 
-        const roleData = computeCallerRoleClusters(file.path, iface, headIR);
+        const { callerUsages, typedFields, consumingMethods } = collectInterfaceCallers(file.path, iface, headIR);
+        const roleData = clusterCallerUsages(callerUsages);
+        const observed = new Set(callerUsages.flatMap(({ methods }) => methods));
+        const unobservedMembers = iface.methods.filter((method) => !observed.has(method));
+        const unknownTypedUses = callerUsages.filter(({ unknownUse }) => unknownUse).map(({ caller }) => caller);
+        const sharedMethods = [...observed].filter((method) => callerUsages.filter(({ methods }) => methods.includes(method)).length > 1);
         const minimalRefactor = roleData
           ? formatRoleSplitSuggestion(roleData)
           : 'Split into smaller role-focused interfaces (e.g. Reader / Writer) that callers can compose as needed.';
-        const evidence = roleData
-          ? roleData.roles.map((r, i) => `Role ${i + 1} (${r.callerCount} callers): [${r.methods.join(', ')}]`)
-          : [];
+        const evidence = [
+          ...callerUsages.slice(0, 8).map(({ caller, methods, accesses, unknownUse }) => {
+            const calls = [...new Set(accesses.filter(({ invoked }) => invoked).map(({ member }) => member))];
+            const refs = [...new Set(accesses.filter(({ invoked }) => !invoked).map(({ member }) => member))];
+            const other = methods.filter((method) => !calls.includes(method) && !refs.includes(method));
+            return `${caller}: calls [${calls.join(', ')}], references [${refs.join(', ')}], other reads [${other.join(', ')}]${unknownUse ? ', forwarding or unresolved uses' : ''}`;
+          }),
+          `Observed ${typedFields} typed fields and ${consumingMethods} consuming methods. Untyped uses are outside this count.`,
+          `Unobserved declared methods: ${unobservedMembers.join(', ') || 'none'}.`,
+          `Shared methods can connect otherwise separate roles: ${sharedMethods.join(', ') || 'none'}.`,
+        ];
 
         findings.push(
           createFinding({
@@ -244,6 +280,11 @@ export const ispBloatedInterfaceRule = Object.freeze({
             minimalRefactor,
             metrics: {
               methodCount: iface.methods.length,
+              typedFields,
+              consumingMethods,
+              unknownTypedUses,
+              unobservedMembers,
+              sharedMethods,
               ...(roleData ? { callerRoles: roleData.roles, totalCallSites: roleData.totalCallSites } : {}),
             },
           }),
@@ -266,8 +307,7 @@ export const ispOptionalMethodsRule = Object.freeze({
       if (file.isTest || file.isGenerated) continue;
 
       for (const iface of file.interfaces) {
-        if (!iface.exported || iface.isDataOnly || iface.isOptionsLike) continue;
-        if (isCallbackOrHookTypeName(iface.name)) continue;
+        if (!iface.exported || iface.isDataOnly) continue;
 
         const optionalCount = iface.optionalMethods?.length ?? 0;
         const totalMethods = iface.methods.length;
@@ -286,17 +326,18 @@ export const ispOptionalMethodsRule = Object.freeze({
             line: iface.line,
             endLine: iface.endLine,
             symbol: iface.name,
-            worseningMetric: optionalCount,
+            worseningMetric: optionalCount / totalMethods,
             message: `Behavioral interface "${iface.name}" marks ${optionalCount} of ${totalMethods} methods optional (${iface.optionalMethods.join(', ')}).`,
             evidence: roleData
               ? roleData.roles.map((r, i) => `Role ${i + 1} (${r.callerCount} callers): [${r.methods.join(', ')}]`)
               : [],
             whyItHurts:
-              'Many optional methods on a behavioral contract force callers to guard against missing methods and signal unsegregated capabilities.',
+              'Optional methods may be intentional extension points. Where callers repeatedly guard for the same capabilities, the contract may describe several roles.',
             minimalRefactor,
             metrics: {
               optionalMethods: optionalCount,
               totalMethods,
+              optionalMethodRatio: optionalCount / totalMethods,
               ...(roleData ? { callerRoles: roleData.roles } : {}),
             },
           }),
@@ -322,13 +363,15 @@ export const ispWideSignatureRule = Object.freeze({
       for (const fn of file.functions) {
         if (fn.isPrivate || fn.isConstructor || !fn.isExported) continue;
 
-        const boolCount = fn.booleanParamCount ?? 0;
+        const boolCount = fn.branchFlags?.length ?? 0;
         const posCount = fn.positionalParamCount ?? 0;
-        if (boolCount < maxBooleans && posCount < maxPositional) continue;
+        const coordinateArguments = fn.params.length === posCount && fn.params.every((param) =>
+          /^(?:[xyzw](?:\d+|Min|Max)?|min[XYZ]|max[XYZ]|width|height|depth|radius|angle)$/i.test(param.name));
+        if (boolCount < maxBooleans && (posCount < maxPositional || coordinateArguments)) continue;
 
         const reason =
           boolCount >= maxBooleans
-            ? `Public function "${fn.name}" accepts ${boolCount} boolean control-flag parameters.`
+            ? `Public function "${fn.name}" branches on ${boolCount} boolean parameters (${fn.branchFlags.join(', ')}).`
             : `Public function "${fn.name}" accepts ${posCount} positional parameters (threshold ${maxPositional}).`;
 
         findings.push(
@@ -345,7 +388,7 @@ export const ispWideSignatureRule = Object.freeze({
               boolCount >= maxBooleans
                 ? 'Split distinct modes into separate explicitly-named functions or accept a narrow typed options object.'
                 : 'Group related inputs into a small cohesive parameter object or split the function responsibility.',
-            metrics: { booleanParamCount: boolCount, positionalParamCount: posCount },
+            metrics: { booleanParamCount: fn.booleanParamCount ?? 0, branchFlags: fn.branchFlags ?? [], positionalParamCount: posCount },
           }),
         );
       }

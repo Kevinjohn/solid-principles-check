@@ -1,0 +1,276 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { checkSolid } from '../src/index.mjs';
+
+async function writeProject(repoRoot, files) {
+  await Promise.all(Object.entries(files).map(async ([name, contents]) => {
+    const file = path.join(repoRoot, name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, contents);
+  }));
+}
+
+async function scan(files, updates) {
+  const repoRoot = await mkdtemp(path.join(tmpdir(), 'solid-analysis-'));
+  try {
+    await writeProject(repoRoot, files);
+    if (!updates) return await checkSolid({ repoRoot, scanAll: true, failOn: 'warning' });
+    const git = (...args) => execFileSync('git', args, { cwd: repoRoot, stdio: 'pipe' });
+    git('init', '-q');
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'Fixture baseline');
+    await writeProject(repoRoot, updates);
+    return await checkSolid({ repoRoot, diffSpec: 'HEAD', failOn: 'warning' });
+  } finally {
+    await rm(repoRoot, { recursive: true, force: true });
+  }
+}
+
+test('constructors and ambient reads are attributed to the execution owner', async () => {
+  const { findings } = await scan({
+    'src/domain/invoices.ts': `import { PrismaClient as Db } from '@prisma/client';
+const db = new Db();
+const region = process.env.REGION;
+export function createInvoice() { return new Db(); }
+export function injected(Db: new () => object, process: { env: { REGION: string } }) {
+  return [new Db(), process.env.REGION];
+}
+export function localFetch() {
+  const fetch = (url: string) => url;
+  return fetch('local');
+}
+export function selectRegion(preferred: string) {
+  return preferred ?? process.env.REGION;
+}
+export function defaultRegion(value = process.env.REGION) { return value; }
+export function register(add: (fn: () => void) => void) {
+  add(() => { new Db(); fetch('https://example.test/'); });
+}
+export { db, region };`,
+    'src/bootstrap.ts': `import { PrismaClient } from '@prisma/client'; export const db = new PrismaClient();`,
+  });
+  const constructors = findings.filter(({ ruleId }) => ruleId === 'SOLID-D03');
+  assert.deepEqual(constructors.map(({ symbol }) => symbol).sort(), ['<module>', 'createInvoice', 'register.callback:17']);
+  const ambient = findings.filter(({ ruleId }) => ruleId === 'SOLID-D05');
+  assert.deepEqual(ambient.map(({ symbol, metrics }) => [symbol, metrics.condition]).sort(), [
+    ['<module>', null], ['defaultRegion', 'parameter default'], ['register.callback:17', null], ['selectRegion', 'fallback'],
+  ]);
+});
+
+test('mutable singleton evidence uses lexical bindings and distinguishes memoization', async () => {
+  const { findings } = await scan({
+    'src/state.ts': `const shared = { value: 0 };
+let tenantCache = 'initial';
+let tenant = 'initial';
+const memo = new Map<string, number>();
+function internal() { shared.value++; tenantCache = 'changed'; }
+function shadow(tenant: string) { tenant = 'local'; return tenant; }
+export function length(key: string) {
+  if (!memo.has(key)) memo.set(key, key.length);
+  return memo.get(key);
+}
+export { internal, shadow };`,
+  });
+  const singletonFindings = findings.filter(({ ruleId }) => ruleId === 'SOLID-D06');
+  assert.deepEqual(singletonFindings.map(({ symbol, metrics }) => [symbol, metrics.mutationSites]).sort(), [
+    ['shared', [{ owner: 'internal', line: 5 }]],
+    ['tenantCache', [{ owner: 'internal', line: 5 }]],
+  ]);
+});
+
+test('dispatch warnings require behavior and provider signals name concrete branch dependencies', async () => {
+  const { findings } = await scan({
+    'src/domain/dispatch.ts': `import { Client } from 'pg';
+import { S3Client } from '@aws-sdk/client-s3';
+class Dog { bark() { return 1; } }
+class Cat { meow() { return 2; } }
+export function passive(animal: Dog | Cat) { return [animal instanceof Dog, animal instanceof Cat]; }
+export function active(animal: Dog | Cat) {
+  if (animal instanceof Dog) return animal.bark();
+  if (animal instanceof Cat) return animal.meow();
+}
+export function visit(animal: Dog | Cat, visitor: { visitDog(a: Dog): number; visitCat(a: Cat): number }) {
+  if (animal instanceof Dog) return visitor.visitDog(animal);
+  if (animal instanceof Cat) return visitor.visitCat(animal);
+}
+export function serialize(animal: Dog | Cat) {
+  if (animal instanceof Dog) return { type: 'dog' };
+  if (animal instanceof Cat) return { type: 'cat' };
+}
+export function caption(provider: string) {
+  if (provider === 'pg') return 'Database';
+  if (provider === 's3') return 'Storage';
+}
+export function connect(provider: string) {
+  if (provider === 'pg') return new Client();
+  else if (provider === 's3') return new S3Client();
+}`,
+  });
+  assert.deepEqual(findings.filter(({ ruleId, tier }) => ruleId === 'SOLID-O02' && tier === 'rule')
+    .map(({ symbol }) => symbol), ['active']);
+  assert.deepEqual(findings.filter(({ ruleId, tier }) => ruleId === 'SOLID-O02' && tier === 'signal')
+    .map(({ symbol }) => symbol).sort(), ['serialize', 'visit']);
+  const providers = findings.filter(({ ruleId }) => ruleId === 'SOLID-O03');
+  assert.equal(providers.length, 1);
+  assert.deepEqual(providers[0].metrics.clients, { pg: ['pg'], s3: ['@aws-sdk/client-s3'] });
+});
+
+test('public CommonJS and ESM flags must control branches', async () => {
+  const flags = '(force = false, dryRun = false) { if (force) return "force"; if (dryRun) return "dry"; }';
+  const { findings } = await scan({
+    'src/esm.ts': `function run${flags} export { run }; export function both(a: boolean, b: boolean) { return a && b; }`,
+    'src/direct.cjs': `module.exports = function${flags};`,
+    'src/member.cjs': `function run${flags} exports.run = run; function hidden${flags}`,
+    'src/object.cjs': `module.exports = { run${flags} };`,
+    'src/coords.ts': 'export function edge(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number) { return [x1, y1, z1, x2, y2, z2]; }',
+  });
+  assert.deepEqual(findings.filter(({ ruleId }) => ruleId === 'SOLID-I05').map(({ file }) => file).sort(),
+    ['src/direct.cjs', 'src/esm.ts', 'src/member.cjs', 'src/object.cjs']);
+});
+
+test('mixed concern evidence counts live bindings and ignores re-exports and unused imports', async () => {
+  const imports = `import Db from 'pg';\nimport Http from 'axios';\nimport Fs from 'node:fs';`;
+  const { findings } = await scan({
+    'src/live.ts': `${imports}\nexport function clients() { return [Db, Http, Fs]; }`,
+    'src/unused.ts': `${imports}\nexport const live = 1;`,
+    'src/public.ts': `export { default as Db } from 'pg';\nexport { default as Http } from 'axios';\nexport { default as Fs } from 'node:fs';`,
+  });
+  assert.deepEqual(findings.filter(({ ruleId }) => ruleId === 'SOLID-S02').map(({ file, metrics }) => [file, metrics.concerns]),
+    [['src/live.ts', ['db', 'fs', 'http']]]);
+});
+
+test('executable function length excludes comments and nested callback bodies', async () => {
+  function workflow(name, lines, branches, nested = false) {
+    return `export function ${name}(mode: number) {
+      ${nested ? 'const callback = () => {\n' + Array.from({ length: 60 }, () => 'mode += 1;').join('\n') + '\n};' : ''}
+      ${Array.from({ length: branches }, (_, i) => `if (mode === ${i}) mode += 1;`).join('\n')}
+      ${Array.from({ length: lines - branches - 1 - Number(nested) }, () => 'mode += 2;').join('\n')}
+      /* comment\n${'words\n'.repeat(90)}*/
+      return mode;
+    }`;
+  }
+  const { findings } = await scan({
+    'src/workflow.ts': [workflow('hits', 80, 11), workflow('short', 79, 11, true), workflow('linear', 80, 10)].join('\n'),
+  });
+  assert.deepEqual(findings.filter(({ ruleId }) => ruleId === 'SOLID-S04').map(({ symbol, metrics }) => [symbol, metrics]),
+    [['hits', { codeLines: 80, complexity: 12 }]]);
+});
+
+test('I01 warns for a documented required effect and leaves optional hooks and intended sinks nonblocking', async () => {
+  const { findings, exitCode } = await scan({
+    'src/writer.ts': `interface Writer {
+  /** @remarks Must persist the record to storage. */
+  write(): void;
+  flush?(): void;
+}
+export class FakeWriter implements Writer {
+  write() {}
+  flush() {}
+}
+export class DiscardWriter implements Writer {
+  /** Intentionally empty because this is an explicit discard sink. */
+  write() {}
+}`,
+  });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(findings.filter(({ ruleId }) => ruleId === 'SOLID-I01')
+    .map(({ symbol, tier, metrics }) => [symbol, tier, metrics.contractFile]),
+  [['FakeWriter.write', 'rule', 'src/writer.ts']]);
+});
+
+test('exhaustive default evidence must be syntax bound to a narrowed discriminant', async () => {
+  const valid = `type Kind = 'a' | 'b' | 'c' | 'd' | 'e';
+export function handled(kind: Kind) {
+  switch (kind) {
+    case 'a': return 1;
+    case 'b': return 2;
+    case 'c': return 3;
+    case 'd': return 4;
+    case 'e': return 5;
+    default: return kind satisfies never;
+  }
+}`;
+  const imitation = valid.replace('return kind satisfies never;', "return 'kind: never';");
+  const { findings } = await scan({ 'src/valid.ts': valid, 'src/imitation.ts': imitation });
+  assert.deepEqual(findings.filter(({ ruleId }) => ruleId === 'SOLID-O01').map(({ file }) => file), ['src/imitation.ts']);
+});
+
+test('interface role evidence names field consumers, calls and references', async () => {
+  const { findings } = await scan({
+    'src/ports.ts': `export interface Port {
+  start(): void; stop(): void; pause(): void; resume(): void;
+  update(): void; reset(): void; connect(): void; disconnect(): void; check(): void; handle(): void;
+}
+export class Owner {
+  constructor(private port: Port) {}
+  consume() { this.port.start(); }
+  reference() { return this.port.stop; }
+}
+export function other(port: Port) { port.connect(); port.disconnect(); }`,
+  });
+  const result = findings.find(({ ruleId }) => ruleId === 'SOLID-I03');
+  assert.equal(result.metrics.typedFields, 1);
+  assert.equal(result.metrics.consumingMethods, 2);
+  assert.ok(result.metrics.unobservedMembers.includes('handle'));
+  assert.ok(result.evidence.some((line) => /Owner\.port: calls \[start\], references \[stop\]/.test(line)));
+});
+
+test('O01 matches nearby dispatch sites individually and links only shared types and new variants', async () => {
+  const switches = (labels) => `switch (kind) { ${labels.map((label, idx) =>
+    `case '${label}': total += ${idx + 1}; break;`).join(' ')} }`;
+  const many = (labels) => `export function dispatch(kind: string) {
+    let total = 0;
+    ${switches(labels)}
+    ${switches(['m', 'n', 'o', 'p', 'q', 'r'])}
+    return total;
+  }`;
+  const shared = (labels, typed) => `${typed ? "import type { Kind } from './kind.js';" : ''}
+    export function dispatch(kind: ${typed ? 'Kind' : 'string'}) {
+      let total = 0;
+      ${switches(labels)}
+      return total;
+    }`;
+  const long = 'src/multiple.ts';
+  const baseLabels = ['a', 'b'];
+  const headLabels = [...baseLabels, 'c'];
+  const baseline = {
+    'src/kind.ts': "export type Kind = 'a' | 'b' | 'c';",
+    'src/sharedA.ts': shared(baseLabels, true),
+    'src/sharedB.ts': shared(baseLabels, true),
+    'src/unrelatedA.ts': shared(baseLabels, false),
+    'src/unrelatedB.ts': shared(baseLabels, false),
+    [long]: many(['a', 'b', 'c', 'd']),
+  };
+  const result = await scan(baseline, {
+    'src/sharedA.ts': shared(headLabels, true),
+    'src/sharedB.ts': shared(headLabels, true),
+    'src/unrelatedA.ts': shared(headLabels, false),
+    'src/unrelatedB.ts': shared(headLabels, false),
+    [long]: many(['a', 'b', 'c', 'd', 'e']),
+  });
+  assert.deepEqual(result.findings.filter(({ ruleId }) => ruleId === 'SOLID-O01')
+    .map(({ file, metrics }) => [file, metrics.prevBranches, metrics.branchCount, metrics.shotgunFiles]),
+  [[long, 4, 5, 0], ['src/sharedA.ts', 2, 3, 2], ['src/sharedB.ts', 2, 3, 2]]);
+});
+
+test('S03 uses exact percentage admission and separates snapshot-size and growth prompts', async () => {
+  const file = 'src/workflow.ts';
+  const body = (lines) => Array.from({ length: lines }, (_, index) => `const row${index} = ${index};`).join('\n');
+  const growthFindings = (result) => result.findings.filter(({ ruleId }) => ruleId === 'SOLID-S03');
+  const [small, boundary, justBelow, exact, prior] = await Promise.all([
+    scan({ [file]: body(999) }),
+    scan({ [file]: body(1000) }),
+    scan({ [file]: body(1000) }, { [file]: body(1199) }),
+    scan({ [file]: body(1000) }, { [file]: body(1200) }),
+    scan({ [file]: body(1000) }, { [file]: body(999) }),
+  ]);
+  assert.equal(growthFindings(small).length, 0);
+  assert.equal(growthFindings(boundary).length, 1);
+  assert.equal(growthFindings(justBelow).length, 0);
+  assert.equal(growthFindings(exact)[0].metrics.growthPercent, 20);
+  assert.ok(!prior.resolved.some(({ ruleId }) => ruleId === 'SOLID-S03'));
+});

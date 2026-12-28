@@ -3,30 +3,47 @@ import {
   CONCRETE_PROVIDER_LITERALS,
   isErrorOrValueClassName,
   isErrorVariableName,
-  isFactoryOrBuilderName,
+  isDomainOrServicePath,
+  VOLATILE_CONCERN_BUCKETS,
 } from '../core/taxonomy.mjs';
 
 function switchKey(sw) {
   return `${sw.inFunction ?? '<top>'}::${sw.discriminant}`;
 }
 
-function normalizeDiscriminantStem(discriminant) {
-  const cleaned = String(discriminant ?? '').trim().replace(/\?\.|!/g, '.');
-  const parts = cleaned.split('.');
-  const last = parts[parts.length - 1] || cleaned;
-  return last.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase();
+function describeSites(fileIR) {
+  const counts = new Map();
+  return (fileIR?.switches ?? []).map((sw) => {
+    const key = `${sw.kind}:${switchKey(sw)}`;
+    const ordinal = (counts.get(key) ?? 0) + 1;
+    counts.set(key, ordinal);
+    return { sw, key, ordinal, detailKey: `dispatch:${key}:${ordinal}` };
+  });
 }
 
-function maxBranchesBySwitchKey(fileIR) {
-  const map = new Map();
-  for (const sw of fileIR?.switches ?? []) {
-    const key = switchKey(sw);
-    const prev = map.get(key) ?? 0;
-    if (sw.branchCount > prev) {
-      map.set(key, sw.branchCount);
+function matchDispatchSites(headSites, baseSites) {
+  const matches = new Map();
+  const available = new Set(baseSites);
+  // Match identical labels before scoring changed sites so an unchanged nearby site
+  // cannot hide growth in a smaller dispatch on the same discriminant.
+  for (const exact of [true, false]) {
+    for (const site of headSites) {
+      if (matches.has(site)) continue;
+      const labels = new Set(site.sw.matchedLiterals);
+      const candidates = [...available].filter((base) => base.key === site.key).map((base) => {
+        const old = new Set(base.sw.matchedLiterals);
+        const overlap = [...old].filter((label) => labels.has(label)).length;
+        return { base, overlap, identical: overlap === labels.size && overlap === old.size };
+      }).filter((candidate) => exact ? candidate.identical : candidate.overlap > 0);
+      candidates.sort((a, b) => b.overlap - a.overlap ||
+        Math.abs(a.base.ordinal - site.ordinal) - Math.abs(b.base.ordinal - site.ordinal));
+      const match = candidates[0]?.base;
+      if (!match) continue;
+      matches.set(site, match);
+      available.delete(match);
     }
   }
-  return map;
+  return matches;
 }
 
 export const ocpSwitchGrowthRule = Object.freeze({
@@ -40,7 +57,7 @@ export const ocpSwitchGrowthRule = Object.freeze({
     if (mode === 'all') {
       for (const file of headIR.files) {
         if (file.isTest || file.isGenerated) continue;
-        for (const sw of file.switches) {
+        for (const { sw, detailKey } of describeSites(file)) {
           if (sw.isExhaustiveNeverDefault) continue;
           if (sw.branchCount < maxBranches) continue;
           const label = sw.kind === 'if-chain' ? 'if/else-if chain' : 'Switch';
@@ -51,6 +68,7 @@ export const ocpSwitchGrowthRule = Object.freeze({
               line: sw.line,
               endLine: sw.endLine,
               symbol: `${sw.inFunction}:switch(${sw.discriminant})`,
+              detailKey,
               worseningMetric: sw.branchCount,
               message: `${label} on "${sw.discriminant}" has ${sw.branchCount} branches (threshold ${maxBranches}).`,
               whyItHurts:
@@ -66,39 +84,41 @@ export const ocpSwitchGrowthRule = Object.freeze({
     }
 
     const grownEntries = [];
-    const filesByStem = new Map();
+    const filesByVariant = new Map();
 
     for (const file of headIR.files) {
-      if (file.isTest || file.isGenerated) continue;
-      if (!changedFileSet.has(file.path)) continue;
-
+      if (file.isTest || file.isGenerated || !changedFileSet.has(file.path)) continue;
       const basePath = renameMap?.get(file.path) ?? file.path;
-      const baseFile = baseIR.byPath.get(basePath);
-      const baseMax = maxBranchesBySwitchKey(baseFile);
-
-      for (const sw of file.switches) {
+      const headSites = describeSites(file);
+      const matches = matchDispatchSites(headSites, describeSites(baseIR.byPath.get(basePath)));
+      for (const site of headSites) {
+        const { sw } = site;
         if (sw.isExhaustiveNeverDefault) continue;
-        const prevBranches = baseMax.get(switchKey(sw)) ?? 0;
+        const before = matches.get(site)?.sw;
+        const prevBranches = before?.branchCount ?? 0;
         if (sw.branchCount <= prevBranches) continue;
-
-        const stem = normalizeDiscriminantStem(sw.discriminant);
-        if (prevBranches > 0 && stem) {
-          if (!filesByStem.has(stem)) filesByStem.set(stem, new Set());
-          filesByStem.get(stem).add(file.path);
+        const addedVariants = [...new Set(sw.matchedLiterals)].filter((label) => !before?.matchedLiterals.includes(label));
+        const variants = prevBranches && sw.discriminantType
+          ? addedVariants.map((label) => JSON.stringify([sw.discriminantType, label])) : [];
+        for (const variant of variants) {
+          if (!filesByVariant.has(variant)) filesByVariant.set(variant, new Set());
+          filesByVariant.get(variant).add(file.path);
         }
-        grownEntries.push({ file, sw, prevBranches, stem });
+        grownEntries.push({ file, site, prevBranches, variants });
       }
     }
 
-    for (const { file, sw, prevBranches, stem } of grownEntries) {
-      const shotgunFiles = stem ? (filesByStem.get(stem)?.size ?? 0) : 0;
-      const partOfShotgun = prevBranches > 0 && shotgunFiles >= shotgunFilesThreshold;
+    for (const { file, site, prevBranches, variants } of grownEntries) {
+      const { sw, detailKey } = site;
+      const linkedVariant = variants.find((variant) => filesByVariant.get(variant).size >= shotgunFilesThreshold);
+      const shotgunFiles = linkedVariant ? filesByVariant.get(linkedVariant).size : 0;
+      const partOfShotgun = Boolean(linkedVariant);
       const hitsBranchThreshold = sw.branchCount >= maxBranches;
       if (!hitsBranchThreshold && !partOfShotgun) continue;
 
       const label = sw.kind === 'if-chain' ? 'if/else-if chain' : 'Switch';
       const reason = partOfShotgun
-        ? `PR expanded existing "${stem}" dispatch branches across ${shotgunFiles} files (shotgun surgery: "${sw.discriminant}" grew ${prevBranches} -> ${sw.branchCount}).`
+        ? `PR added variant "${JSON.parse(linkedVariant)[1]}" to dispatches of the same type in ${shotgunFiles} files ("${sw.discriminant}" grew ${prevBranches} to ${sw.branchCount} branches).`
         : `${label} on "${sw.discriminant}" grew to ${sw.branchCount} branches (threshold ${maxBranches}).`;
 
       findings.push(
@@ -108,6 +128,7 @@ export const ocpSwitchGrowthRule = Object.freeze({
           line: sw.line,
           endLine: sw.endLine,
           symbol: `${sw.inFunction}:switch(${sw.discriminant})`,
+          detailKey,
           delta: prevBranches > 0 ? 'worsened' : 'new',
           worseningMetric: sw.branchCount,
           message: reason,
@@ -124,6 +145,15 @@ export const ocpSwitchGrowthRule = Object.freeze({
   },
 });
 
+function dispatchTier(file, fn, operations) {
+  const subject = `${file.path} ${fn.name}`;
+  if (/visit(?:or)?/i.test(subject) && operations.every((action) => /\bvisit[A-Z_]/.test(action))) return 'signal';
+  if (/serializ|encod|format/i.test(subject) && operations.every((action) =>
+    /^(?:return )?(?:["'`{[]|.*\b(?:toJSON|JSON\.stringify|serialize[A-Z_]\w*|encode[A-Z_]\w*)\()/u.test(action)
+  )) return 'signal';
+  return 'rule';
+}
+
 export const ocpTypeTagDispatchRule = Object.freeze({
   id: 'SOLID-O02',
   handlesOwnDelta: false,
@@ -138,7 +168,7 @@ export const ocpTypeTagDispatchRule = Object.freeze({
         if (!fn.instanceofChecks || fn.instanceofChecks.length === 0) continue;
 
         const ctorChecks = fn.instanceofChecks.filter(
-          (c) => c.kind === 'constructor.name' && c.inControlFlow,
+          (c) => c.kind === 'constructor.name' && c.inControlFlow && c.branchOperations?.length >= 2,
         );
         const seenCtorTargets = new Set();
         for (const check of ctorChecks) {
@@ -147,6 +177,7 @@ export const ocpTypeTagDispatchRule = Object.freeze({
           findings.push(
             createFinding({
               ruleId: 'SOLID-O02',
+              tierOverride: dispatchTier(file, fn, check.branchOperations),
               file: file.path,
               line: check.line,
               symbol: fn.name,
@@ -162,7 +193,7 @@ export const ocpTypeTagDispatchRule = Object.freeze({
 
         const byTarget = new Map();
         for (const check of fn.instanceofChecks) {
-          if (check.kind !== 'instanceof') continue;
+          if (check.kind !== 'instanceof' || !check.inControlFlow || !check.branchOperations?.length) continue;
           if (isErrorVariableName(check.targetName) && /(?:Error|Exception|Handler|Failure|Fault|Catch)/i.test(fn.name)) {
             continue;
           }
@@ -173,11 +204,12 @@ export const ocpTypeTagDispatchRule = Object.freeze({
 
         for (const [targetName, checks] of byTarget.entries()) {
           const uniqueTypes = [...new Set(checks.map((c) => c.checkedType))];
-          if (uniqueTypes.length < 2) continue;
+          if (uniqueTypes.length < 2 || new Set(checks.flatMap((check) => check.branchOperations)).size < 2) continue;
 
           findings.push(
             createFinding({
               ruleId: 'SOLID-O02',
+              tierOverride: dispatchTier(file, fn, checks.flatMap((check) => check.branchOperations)),
               file: file.path,
               line: checks[0].line,
               endLine: checks[checks.length - 1].line,
@@ -209,16 +241,23 @@ export const ocpProviderBranchingRule = Object.freeze({
 
     for (const file of headIR.files) {
       if (file.isTest || file.isGenerated || file.isCompositionRoot) continue;
-      if (/(?:^|\/)(?:config|providers?|adapters?|factories|drivers?)\//i.test(file.path)) continue;
+      if (!isDomainOrServicePath(file.path)) continue;
 
       for (const sw of file.switches) {
         if (!sw.matchedLiterals || sw.matchedLiterals.length < 2) continue;
-        if (isFactoryOrBuilderName(sw.inFunction?.split('.').pop() ?? '')) continue;
 
         const providerHits = [
           ...new Set(sw.matchedLiterals.map((s) => s.toLowerCase()).filter((s) => CONCRETE_PROVIDER_LITERALS.has(s))),
         ];
         if (providerHits.length < 2) continue;
+        const clients = Object.fromEntries(providerHits.map((provider) => [provider,
+          (sw.branchDependencies?.[provider] ?? []).filter((specifier) =>
+            file.imports.some((imp) => imp.specifier === specifier &&
+              VOLATILE_CONCERN_BUCKETS.has(imp.concernBucket))
+          )]));
+        const groundedProviders = providerHits.filter((provider) => clients[provider].length > 0);
+        const dependencySets = groundedProviders.map((provider) => JSON.stringify([...clients[provider]].sort()));
+        if (new Set(dependencySets).size < 2 || new Set(Object.values(clients).flat()).size < 2) continue;
 
         findings.push(
           createFinding({
@@ -227,13 +266,14 @@ export const ocpProviderBranchingRule = Object.freeze({
             line: sw.line,
             endLine: sw.endLine,
             symbol: `${sw.inFunction}:provider(${sw.discriminant})`,
-            worseningMetric: providerHits.length,
-            message: `"${sw.inFunction}" branches on hardcoded infrastructure providers (${providerHits.join(', ')}) via "${sw.discriminant}".`,
+            worseningMetric: groundedProviders.length,
+            message: `"${sw.inFunction}" branches on hardcoded infrastructure providers (${groundedProviders.join(', ')}) via "${sw.discriminant}".`,
             whyItHurts:
               'Embedding concrete backend/vendor names in business logic violates Open/Closed and Dependency Inversion whenever a new provider is added.',
             minimalRefactor:
               'Move provider selection to a factory/registry and depend on a shared adapter interface inside business logic.',
-            metrics: { providers: providerHits },
+            evidence: groundedProviders.map((provider) => `${provider} selects ${clients[provider].join(', ')}`),
+            metrics: { providers: groundedProviders, clients },
           }),
         );
       }

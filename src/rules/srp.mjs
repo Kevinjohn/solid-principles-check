@@ -4,12 +4,15 @@ import { isErrorOrValueClassName } from '../core/taxonomy.mjs';
 const ERROR_MODULE_PATH_RE =
   /(?:^|\/)(?:exceptions?|errors?)(?:\/|\.[^.]+$)|(?:_exception|_error|Exception|Error)\.[^.]+$/i;
 
+const isCohesionImport = (id) => !isErrorOrValueClassName(id) &&
+  !/^(?:log|logger|logging|telemetry|metrics|trace|tracer)$/i.test(id);
+
 function findCohesionClusters(methods, minMethods) {
   const instanceMethods = methods.filter((m) => !m.isStatic);
   if (instanceMethods.length < minMethods) return [];
 
   const methodNames = new Set(instanceMethods.map((m) => m.name));
-  const nonErrorImports = (m) => m.importedUsed.filter((id) => !isErrorOrValueClassName(id));
+  const nonErrorImports = (m) => m.importedUsed.filter(isCohesionImport);
 
   const stateful = instanceMethods.filter(
     (m) =>
@@ -73,27 +76,30 @@ function findExportedFunctionClusters(file, minExports) {
   const exported = file.functions.filter((fn) => !fn.isMethod && fn.isExported);
   if (exported.length < minExports) return [];
 
-  const allLocalFnNames = new Set(file.functions.filter((fn) => !fn.isMethod).map((fn) => fn.name));
-  const nonErrorImports = (fn) => (fn.importedUsed ?? []).filter((id) => !isErrorOrValueClassName(id));
+  const localFns = new Map(file.functions.filter((fn) => !fn.isMethod).map((fn) => [fn.name, fn]));
+  const nonErrorImports = (fn) => (fn.importedUsed ?? []).filter(isCohesionImport);
+  function collectFeatures(fn, visited = new Set()) {
+    if (visited.has(fn)) return [];
+    visited.add(fn);
+    const features = nonErrorImports(fn).map((id) => `import:${id}`);
+    for (const id of fn.calledIdentifiers ?? []) {
+      const helper = localFns.get(id);
+      if (helper && !visited.has(helper)) features.push(`call:${id}`, ...collectFeatures(helper, visited));
+    }
+    return features;
+  }
 
   // Only cluster functions that depend on at least one non-error import or internal helper call
   const dependent = exported.filter(
     (fn) =>
       nonErrorImports(fn).length > 0 ||
-      (fn.calledIdentifiers ?? []).some((id) => allLocalFnNames.has(id)),
+      (fn.calledIdentifiers ?? []).some((id) => localFns.has(id)),
   );
   if (dependent.length < minExports) return [];
 
   const idxByName = new Map(dependent.map((fn, idx) => [fn.name, idx]));
   const adj = Array.from({ length: dependent.length }, () => new Set());
-  const featureSets = dependent.map((fn) => {
-    const feats = new Set();
-    for (const id of nonErrorImports(fn)) feats.add(`imp:${id}`);
-    for (const callee of fn.calledIdentifiers ?? []) {
-      if (allLocalFnNames.has(callee)) feats.add(`fn:${callee}`);
-    }
-    return feats;
-  });
+  const featureSets = dependent.map((fn) => new Set(collectFeatures(fn)));
 
   for (let i = 0; i < dependent.length; i += 1) {
     for (let j = i + 1; j < dependent.length; j += 1) {
@@ -134,8 +140,10 @@ function findExportedFunctionClusters(file, minExports) {
     components.push(group);
   }
 
-  const meaningful = components.filter((group) => group.length >= 2);
-  return meaningful.length >= 2 ? meaningful : [];
+  return components.filter((group) => group.length >= 2).map((group) => ({
+    functions: group,
+    features: [...new Set(group.flatMap((fn) => [...featureSets[idxByName.get(fn.name)]]))],
+  }));
 }
 
 export const srpCohesionRule = Object.freeze({
@@ -166,8 +174,12 @@ export const srpCohesionRule = Object.freeze({
             endLine: cls.endLine,
             symbol: cls.name,
             worseningMetric: clusters.length,
-            message: `Class "${cls.name}" has ${clusters.length} disjoint method/state clusters: ${clusterDesc.join(' vs ')}.`,
-            evidence: clusterDesc.map((desc, idx) => `Cluster ${idx + 1}: ${desc}`),
+            message: `Class "${cls.name}" has ${clusters.length} disjoint method/state clusters under a cohesion heuristic: ${clusterDesc.join(' vs ')}.`,
+            evidence: [
+              ...clusters.map((group) => group.map((method) =>
+                `${method.name} (fields: ${method.thisFields.join(', ') || 'none'}; calls: ${method.thisMethodCalls.join(', ') || 'none'}; imports: ${method.importedUsed.filter(isCohesionImport).join(', ') || 'none'})`).join(', ')),
+              'Groups require at least two connected methods. Stateless methods without a recognized dependency and singleton groups do not count.',
+            ],
             whyItHurts:
               'Disjoint clusters of methods touching separate fields or dependencies often signal two unrelated actors sharing one class.',
             minimalRefactor:
@@ -186,6 +198,9 @@ export const srpMixedConcernsRule = Object.freeze({
   id: 'SOLID-S02',
   handlesOwnDelta: true,
   evaluate({ headIR, baseIR, changedFileSet, renameMap, mode, config }) {
+    function concernImports(file) {
+      return (file?.imports ?? []).filter((imp) => !imp.isTypeOnly && imp.concernBucket && imp.hasRuntimeUse);
+    }
     const findings = [];
     const minBuckets = config.thresholds.mixedConcernBuckets;
 
@@ -193,23 +208,21 @@ export const srpMixedConcernsRule = Object.freeze({
       if (file.isTest || file.isGenerated || file.isCompositionRoot) continue;
       if (mode === 'diff' && !changedFileSet.has(file.path)) continue;
 
-      const concernImports = file.imports.filter((imp) => !imp.isTypeOnly && imp.concernBucket);
-      const headBuckets = new Set(concernImports.map((imp) => imp.concernBucket));
+      const headImports = concernImports(file);
+      const headBuckets = new Set(headImports.map((imp) => imp.concernBucket));
       if (headBuckets.size < minBuckets) continue;
 
       const basePath = renameMap?.get(file.path) ?? file.path;
       const baseFile = baseIR.byPath.get(basePath);
       const baseBuckets = new Set(
-        (baseFile?.imports ?? [])
-          .filter((imp) => !imp.isTypeOnly && imp.concernBucket)
-          .map((imp) => imp.concernBucket),
+        concernImports(baseFile).map((imp) => imp.concernBucket),
       );
 
       if (mode === 'diff' && baseFile && headBuckets.size <= baseBuckets.size) {
         continue;
       }
 
-      const newlyAddedImport = concernImports.find((imp) => !baseBuckets.has(imp.concernBucket)) ?? concernImports[0];
+      const newlyAddedImport = headImports.find((imp) => !baseBuckets.has(imp.concernBucket)) ?? headImports[0];
       const sortedBuckets = [...headBuckets].sort();
 
       findings.push(
@@ -220,13 +233,13 @@ export const srpMixedConcernsRule = Object.freeze({
           symbol: file.path,
           delta: baseFile ? 'worsened' : 'new',
           worseningMetric: sortedBuckets.length,
-          message: `File mixes ${sortedBuckets.length} distinct architectural concerns (${sortedBuckets.join(', ')}).`,
-          evidence: concernImports.map((imp) => `${file.path}:${imp.line} imports "${imp.specifier}" (${imp.concernBucket})`),
+          message: `File mixes ${sortedBuckets.length} recognized package categories (${sortedBuckets.join(', ')}).`,
+          evidence: headImports.map((imp) => `${file.path}:${imp.line} imports "${imp.specifier}" (${imp.concernBucket})`),
           whyItHurts:
             'Combining transport, persistence, filesystem, or UI concerns in one module couples unrelated failure modes and complicates testing.',
           minimalRefactor:
             'Separate pure domain logic from infrastructure adapters so each module owns one architectural concern.',
-          metrics: { concerns: sortedBuckets },
+          metrics: { concerns: sortedBuckets, replacedCategories: [...baseBuckets].filter((bucket) => !headBuckets.has(bucket)) },
         }),
       );
     }
@@ -271,7 +284,7 @@ export const srpSeamSizeRule = Object.freeze({
       const basePath = renameMap?.get(file.path) ?? file.path;
       const baseFile = baseIR.byPath.get(basePath);
       const baseLines = baseFile?.codeLines ?? 0;
-      const growthPercent = baseLines > 0 ? Math.round(((file.codeLines - baseLines) / baseLines) * 100) : 100;
+      const growthPercent = baseLines > 0 ? ((file.codeLines - baseLines) * 100) / baseLines : 100;
 
       if (baseFile && growthPercent < growthPctThreshold) continue;
 
@@ -286,7 +299,7 @@ export const srpSeamSizeRule = Object.freeze({
           delta: baseFile ? 'worsened' : 'new',
           worseningMetric: file.codeLines,
           message: baseFile
-            ? `File grew from ${baseLines} to ${file.codeLines} code lines (+${growthPercent}%, above seam prompt ${warnLines}).`
+            ? `File grew from ${baseLines} to ${file.codeLines} code lines (+${Number(growthPercent.toFixed(2))}%, above seam prompt ${warnLines}).`
             : `New file introduces ${file.codeLines} code lines (above seam prompt ${warnLines}).`,
           whyItHurts:
             'Rapid file growth above the seam threshold is a strong prompt to check whether a new responsibility was bolted on.',
@@ -363,11 +376,11 @@ export const srpHighFanOutRule = Object.freeze({
             symbol: cls.name,
             detailKey: 'ctor-fanout',
             worseningMetric: cls.constructorParamCount,
-            message: `Class "${cls.name}" constructor injects ${cls.constructorParamCount} dependencies (threshold ${maxCtorParams}).`,
+            message: `Class "${cls.name}" constructor declares ${cls.constructorParamCount} parameters (threshold ${maxCtorParams}).`,
             whyItHurts:
-              'A constructor requiring many collaborators is a classic sign of a God orchestrator serving multiple actors.',
+              'A wide constructor signature can make initialization difficult to read and test.',
             minimalRefactor:
-              'Group closely-related collaborators behind a focused domain facade or split the class along actor seams.',
+              'Group closely related inputs or separate construction responsibilities where the callers support it.',
             metrics: { constructorParamCount: cls.constructorParamCount },
           }),
         );
@@ -392,7 +405,14 @@ export const srpHighFanOutRule = Object.freeze({
               'High efferent coupling turns a single module into a change magnet whenever any collaborator evolves.',
             minimalRefactor:
               'Split orchestration responsibilities into smaller cohesive modules with narrower dependency surfaces.',
-            metrics: { localRuntimeImports: uniqueLocalRuntimeImports.size },
+            evidence: [...uniqueLocalRuntimeImports].map((target) => `Resolved local runtime import: ${target}`),
+            metrics: {
+              localRuntimeImports: uniqueLocalRuntimeImports.size,
+              resolvedLocalImports: [...uniqueLocalRuntimeImports],
+              unresolvedLocalCandidates: [...new Set(file.imports
+                .filter((imp) => !imp.isTypeOnly && !imp.resolvedPath && imp.specifier.startsWith('.'))
+                .map((imp) => imp.specifier))],
+            },
           }),
         );
       }
@@ -417,7 +437,7 @@ export const srpModuleCohesionRule = Object.freeze({
       const clusters = findExportedFunctionClusters(file, minExports);
       if (clusters.length < 2) continue;
 
-      const clusterDesc = clusters.map((group) => `[${group.map((fn) => fn.name).join(', ')}]`);
+      const clusterDesc = clusters.map((group) => `[${group.functions.map((fn) => fn.name).join(', ')}]`);
       findings.push(
         createFinding({
           ruleId: 'SOLID-S06',
@@ -426,7 +446,10 @@ export const srpModuleCohesionRule = Object.freeze({
           symbol: file.path,
           worseningMetric: clusters.length,
           message: `Module exports ${clusters.length} disjoint function clusters with non-overlapping dependencies: ${clusterDesc.join(' vs ')}.`,
-          evidence: clusterDesc.map((desc, idx) => `Cluster ${idx + 1}: ${desc}`),
+          evidence: [
+            ...clusters.map((group, idx) => `${clusterDesc[idx]} uses ${group.features.join(', ')}`),
+            'Only multi-function groups count. The heuristic excludes conventional logging bindings and traces calls to local helpers.',
+          ],
           whyItHurts:
             'Functional "grab-bag" modules bundle unrelated capabilities and pull unnecessary transitive dependencies into callers.',
           minimalRefactor:

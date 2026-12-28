@@ -1,7 +1,6 @@
 import ts from 'typescript';
 import { STANDARD_RUNTIME_ENV_KEYS } from '../../core/taxonomy.mjs';
 import {
-  countCodeLines,
   getLineNumber,
   isConstructorNameInControlFlow,
   isNestedScopeNode,
@@ -10,6 +9,70 @@ import {
   unwrapTypeName,
 } from './ast_utils.mjs';
 import { extractCapabilitySniff, extractIfElseChain } from './pattern_detectors.mjs';
+
+const checkers = new WeakMap();
+
+export function registerBodyChecker(sourceFile, checker) {
+  checkers.set(sourceFile, checker);
+}
+
+function hasLocalBinding(identifier, state) {
+  const symbol = state.checker?.getSymbolAtLocation(identifier);
+  return Boolean(symbol?.declarations?.some((declaration) => declaration.getSourceFile() === state.sourceFile));
+}
+
+function sameBinding(identifier, declaration, state) {
+  if (!state.checker) return true;
+  const symbol = ts.isShorthandPropertyAssignment(identifier.parent) && identifier.parent.name === identifier
+    ? state.checker.getShorthandAssignmentValueSymbol(identifier.parent)
+    : state.checker.getSymbolAtLocation(identifier);
+  return symbol?.declarations?.includes(declaration);
+}
+
+function controllingBranch(node) {
+  let child = node;
+  for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (
+      ts.isIfStatement(parent) || ts.isConditionalExpression(parent) ||
+      ts.isWhileStatement(parent) || ts.isDoStatement(parent) || ts.isForStatement(parent) ||
+      ts.isSwitchStatement(parent)
+    ) return (parent.condition ?? parent.expression) === child ? parent : null;
+    if (!ts.isExpression(parent)) return null;
+  }
+  return null;
+}
+
+function isBranchCondition(node) {
+  return Boolean(controllingBranch(node));
+}
+
+function operationSignature(node) {
+  const operations = [];
+  function visit(child) {
+    if (isNestedScopeNode(child)) return;
+    if (ts.isCallExpression(child) || ts.isNewExpression(child) || ts.isThrowStatement(child) ||
+      (ts.isBinaryExpression(child) && child.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        child.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+      (ts.isReturnStatement(child) && child.expression &&
+        ![ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(child.expression.kind))) {
+      operations.push(child.getText());
+      return;
+    }
+    ts.forEachChild(child, visit);
+  }
+  visit(node);
+  return operations.join(' | ');
+}
+
+function branchOperations(node) {
+  const branch = controllingBranch(node);
+  if (!branch) return [];
+  let arms = [];
+  if (ts.isIfStatement(branch)) arms = [branch.thenStatement, branch.elseStatement];
+  if (ts.isConditionalExpression(branch)) arms = [branch.whenTrue, branch.whenFalse];
+  if (ts.isSwitchStatement(branch)) arms = [...branch.caseBlock.clauses];
+  return [...new Set(arms.filter(Boolean).map(operationSignature).filter(Boolean))];
+}
 
 const NON_CONTRACT_TYPE_NAMES = new Set([
   'unknown',
@@ -40,7 +103,12 @@ const NON_CONTRACT_TYPE_NAMES = new Set([
 ]);
 
 function isBooleanParam(param) {
-  if (param.type && param.type.kind === ts.SyntaxKind.BooleanKeyword) return true;
+  const booleanType = (type) => type.kind === ts.SyntaxKind.BooleanKeyword ||
+    (ts.isLiteralTypeNode(type) && [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(type.literal.kind));
+  if (param.type && (booleanType(param.type) || (ts.isUnionTypeNode(param.type) &&
+    param.type.types.some(booleanType) &&
+    param.type.types.every((part) => booleanType(part) || part.kind === ts.SyntaxKind.UndefinedKeyword ||
+      (ts.isLiteralTypeNode(part) && part.literal.kind === ts.SyntaxKind.NullKeyword))))) return true;
   if (
     param.initializer &&
     (param.initializer.kind === ts.SyntaxKind.TrueKeyword || param.initializer.kind === ts.SyntaxKind.FalseKeyword)
@@ -61,6 +129,7 @@ export function extractParamSpecs(parameters, sourceFile) {
     if (ts.isIdentifier(param.name)) {
       specs.push({
         name: param.name.text,
+        index: idx,
         typeName,
         isTypedContract,
         isBoolean,
@@ -69,11 +138,13 @@ export function extractParamSpecs(parameters, sourceFile) {
         localBindingNames: [param.name.text],
         isRestDestructured: false,
       });
-    } else if (ts.isObjectBindingPattern(param.name)) {
+      Object.defineProperty(specs.at(-1), 'declaration', { value: param });
+    } else if (ts.isObjectBindingPattern(param.name) || ts.isArrayBindingPattern(param.name)) {
       const destructuredReads = [];
       const localBindingNames = [];
       let isRestDestructured = false;
       for (const el of param.name.elements) {
+        if (!ts.isBindingElement(el)) continue;
         if (el.dotDotDotToken) {
           isRestDestructured = true;
           if (ts.isIdentifier(el.name)) localBindingNames.push(el.name.text);
@@ -85,6 +156,7 @@ export function extractParamSpecs(parameters, sourceFile) {
       }
       specs.push({
         name: `param${idx}`,
+        index: idx,
         typeName,
         isTypedContract,
         isBoolean: false,
@@ -159,6 +231,14 @@ function collectParamNames(parameters, targetSet) {
   }
 }
 
+function memberAccess(node, member, sourceFile) {
+  return {
+    member,
+    invoked: ts.isCallExpression(node.parent) && node.parent.expression === node,
+    line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+  };
+}
+
 function recordThisAccess(node, sourceFile, state) {
   if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword) {
     const memberText = node.name.getText(sourceFile);
@@ -170,6 +250,8 @@ function recordThisAccess(node, sourceFile, state) {
       if (ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) {
         if (!state.thisFieldMemberReads.has(memberText)) state.thisFieldMemberReads.set(memberText, new Set());
         state.thisFieldMemberReads.get(memberText).add(node.parent.name.getText(sourceFile));
+        if (!state.thisFieldMemberAccesses.has(memberText)) state.thisFieldMemberAccesses.set(memberText, []);
+        state.thisFieldMemberAccesses.get(memberText).push(memberAccess(node.parent, node.parent.name.text, sourceFile));
       }
     }
     return;
@@ -196,12 +278,12 @@ function recordThisAccess(node, sourceFile, state) {
   }
 }
 
-function isProcessEnvFallback(node) {
+function ambientCondition(node) {
   let prev = node;
   let curr = node.parent;
   while (curr) {
     if (ts.isParameter(curr) && curr.initializer === prev) {
-      return true;
+      return 'parameter default';
     }
     if (
       ts.isBinaryExpression(curr) &&
@@ -209,7 +291,7 @@ function isProcessEnvFallback(node) {
         curr.operatorToken.kind === ts.SyntaxKind.BarBarToken) &&
       curr.right === prev
     ) {
-      return true;
+      return 'fallback';
     }
     if (ts.isStatement(curr) || ts.isBlock(curr) || isNestedScopeNode(curr)) {
       break;
@@ -217,50 +299,72 @@ function isProcessEnvFallback(node) {
     prev = curr;
     curr = curr.parent;
   }
-  return false;
+  return null;
+}
+
+function accessedMember(node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+    return node.argumentExpression.text;
+  }
+  return null;
 }
 
 function recordAmbientAndInstantiations(node, sourceFile, state, shadowed) {
   if (
-    ts.isPropertyAccessExpression(node) &&
-    node.name.text === 'env' &&
+    accessedMember(node) === 'env' &&
     ts.isIdentifier(node.expression) &&
     node.expression.text === 'process' &&
+    !state.paramBindingNames.has('process') &&
     !shadowed.has('process') &&
-    !isProcessEnvFallback(node)
+    !hasLocalBinding(node.expression, state)
   ) {
-    const envKey = node.parent && ts.isPropertyAccessExpression(node.parent) ? node.parent.name.text : null;
-    if (!envKey || !STANDARD_RUNTIME_ENV_KEYS.has(envKey)) {
+    let owner = node;
+    while (ts.isParenthesizedExpression(owner.parent)) owner = owner.parent;
+    const keyedAccess = (ts.isPropertyAccessExpression(owner.parent) || ts.isElementAccessExpression(owner.parent)) &&
+      owner.parent.expression === owner;
+    const envKey = keyedAccess ? accessedMember(owner.parent) : null;
+    const condition = ambientCondition(node);
+    // Accepting an injectable environment object may use the whole runtime object as a default.
+    if (!(condition && !keyedAccess) && (!envKey || !STANDARD_RUNTIME_ENV_KEYS.has(envKey))) {
       state.ambientCouplings.push({
         kind: 'process.env',
-        detail: envKey ? `process.env.${envKey}` : 'process.env',
+        condition,
+        detail: envKey ? `process.env.${envKey}` : keyedAccess ? 'process.env[computed]' : 'process.env',
         line: getLineNumber(sourceFile, node.getStart(sourceFile)),
       });
     }
   }
 
-  if (
-    ts.isCallExpression(node) &&
-    ts.isIdentifier(node.expression) &&
-    node.expression.text === 'fetch' &&
-    !state.paramBindingNames.has('fetch') &&
-    !shadowed.has('fetch')
-  ) {
-    state.ambientCouplings.push({
-      kind: 'global-fetch',
-      detail: 'fetch(...)',
-      line: getLineNumber(sourceFile, node.getStart(sourceFile)),
-    });
+  if (ts.isCallExpression(node)) {
+    const target = unwrapParens(node.expression);
+    const globalFetch = ts.isIdentifier(target) && target.text === 'fetch' ? target
+      : accessedMember(target) === 'fetch' && ts.isIdentifier(target.expression) &&
+        target.expression.text === 'globalThis' ? target.expression : null;
+    if (globalFetch && !state.paramBindingNames.has(globalFetch.text) && !shadowed.has(globalFetch.text) &&
+      !hasLocalBinding(globalFetch, state)) {
+      state.ambientCouplings.push({
+        kind: 'global-fetch',
+        detail: 'fetch(...)',
+        line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+      });
+    }
   }
 
   if (ts.isNewExpression(node)) {
     const exprText = node.expression.getText(sourceFile);
-    const rootId = exprText.split('.')[0];
-    const isInjected = state.paramBindingNames.has(rootId) || shadowed.has(rootId);
+    const callee = unwrapParens(node.expression);
+    let root = callee;
+    while (ts.isPropertyAccessExpression(root)) root = unwrapParens(root.expression);
+    if (!ts.isIdentifier(root)) return;
+    const rootId = root.text;
+    const binding = state.checker?.getSymbolAtLocation(root);
+    const isInjected = state.paramBindingNames.has(rootId) || shadowed.has(rootId) ||
+      Boolean(binding?.declarations?.some((declaration) => ts.isParameter(declaration) || ts.isBindingElement(declaration)));
     const rawImp = state.importByBinding.get(rootId) ?? null;
-    const imp = !isInjected && rawImp && !rawImp.isTypeOnly ? rawImp : null;
+    const imp = !isInjected && rawImp && !rawImp.isTypeOnly &&
+      (!state.checker || Boolean(binding?.flags & ts.SymbolFlags.Alias)) ? rawImp : null;
     if (!isInjected) {
-      const callee = unwrapParens(node.expression);
       const resolvedSymbolName = ts.isPropertyAccessExpression(callee)
         ? callee.name.text
         : (imp?.bindingAliases?.[rootId] ?? rootId);
@@ -277,18 +381,64 @@ function recordAmbientAndInstantiations(node, sourceFile, state, shadowed) {
   }
 }
 
+function discriminantType(expression, state) {
+  const checker = state.checker;
+  if (!checker) return null;
+  const root = ts.isPropertyAccessExpression(expression) ? expression.expression : expression;
+  const binding = checker.getSymbolAtLocation(root);
+  const declaration = binding?.valueDeclaration;
+  const type = declaration?.type
+    ? checker.getTypeFromTypeNode(declaration.type) : checker.getTypeAtLocation(root);
+  const named = type.aliasSymbol ?? type.getSymbol();
+  const origin = named?.declarations?.[0];
+  if (!origin || !named) return null;
+  const member = ts.isPropertyAccessExpression(expression) ? expression.name.text : '';
+  return `${origin.getSourceFile().fileName}:${named.getName()}:${member}`;
+}
+
+function branchDependencies(statements, state) {
+  const found = new Set();
+  function visit(node) {
+    if (isNestedScopeNode(node)) return;
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      let expression = unwrapParens(node.expression);
+      while (ts.isPropertyAccessExpression(expression)) expression = unwrapParens(expression.expression);
+      if (ts.isIdentifier(expression)) {
+        const imp = state.importByBinding.get(expression.text);
+        const binding = state.checker?.getSymbolAtLocation(expression);
+        if (imp && !imp.isTypeOnly && imp.concernBucket &&
+          (!state.checker || Boolean(binding?.flags & ts.SymbolFlags.Alias))) found.add(imp.specifier);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  for (const stmt of statements) visit(stmt);
+  return [...found];
+}
+
 function recordDispatchAndSniffs(node, sourceFile, state, inCatchClause) {
   if (ts.isIfStatement(node)) {
-    const chain = extractIfElseChain(node, sourceFile);
+    const chain = extractIfElseChain(node, sourceFile,
+      (expression) => discriminantType(expression, state),
+      (statements) => branchDependencies(statements, state));
     if (chain) state.switches.push(chain);
   }
 
   if (ts.isSwitchStatement(node)) {
     const caseClauses = node.caseBlock.clauses.filter((c) => ts.isCaseClause(c));
     const matchedLiterals = [];
+    const branchDependenciesByLiteral = new Map();
+    const pending = [];
     for (const c of caseClauses) {
       const expr = unwrapParens(c.expression);
-      if (ts.isStringLiteralLike(expr)) matchedLiterals.push(expr.text);
+      const label = ts.isStringLiteralLike(expr) ? expr.text
+        : ts.isNumericLiteral(expr) ? `number:${expr.text}` : expr.getText(sourceFile);
+      matchedLiterals.push(label);
+      pending.push(label);
+      if (c.statements.length) {
+        const dependencies = branchDependencies(c.statements, state);
+        for (const literal of pending.splice(0)) branchDependenciesByLiteral.set(literal, dependencies);
+      }
     }
     const executableBranches = caseClauses.filter((c) => c.statements.length > 0).length;
     state.switches.push({
@@ -296,7 +446,9 @@ function recordDispatchAndSniffs(node, sourceFile, state, inCatchClause) {
       discriminant: node.expression.getText(sourceFile),
       branchCount: executableBranches > 0 ? executableBranches : caseClauses.length,
       matchedLiterals,
-      isExhaustiveNeverDefault: isSwitchExhaustiveNever(node, sourceFile),
+      discriminantType: discriminantType(node.expression, state),
+      branchDependencies: Object.fromEntries(branchDependenciesByLiteral),
+      isExhaustiveNeverDefault: isSwitchExhaustiveNever(node, state.checker),
       line: getLineNumber(sourceFile, node.getStart(sourceFile)),
       endLine: getLineNumber(sourceFile, node.getEnd()),
     });
@@ -312,7 +464,8 @@ function recordDispatchAndSniffs(node, sourceFile, state, inCatchClause) {
       kind: 'instanceof',
       targetName: node.left.getText(sourceFile),
       checkedType: node.right.getText(sourceFile),
-      inControlFlow: true,
+      inControlFlow: isBranchCondition(node),
+      branchOperations: branchOperations(node),
       line: getLineNumber(sourceFile, node.getStart(sourceFile)),
     });
   }
@@ -327,7 +480,8 @@ function recordDispatchAndSniffs(node, sourceFile, state, inCatchClause) {
       kind: 'constructor.name',
       targetName: node.expression.expression.getText(sourceFile),
       checkedType: 'constructor.name',
-      inControlFlow: isConstructorNameInControlFlow(node),
+      inControlFlow: isConstructorNameInControlFlow(node) && isBranchCondition(node),
+      branchOperations: branchOperations(node),
       line: getLineNumber(sourceFile, node.getStart(sourceFile)),
     });
   }
@@ -340,8 +494,10 @@ function recordParamAndImportUsage(node, sourceFile, state, shadowed) {
 
   if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
     const target = node.expression.text;
-    if (!shadowed.has(target) && state.paramMemberReads.has(target)) {
+    if (!shadowed.has(target) && state.paramMemberReads.has(target) &&
+      sameBinding(node.expression, state.typedParamMap.get(target)?.declaration, state)) {
       state.paramMemberReads.get(target).add(node.name.text);
+      state.paramMemberAccesses.get(target).push(memberAccess(node, node.name.text, sourceFile));
       state.paramUsageCount.set(target, (state.paramUsageCount.get(target) ?? 0) + 1);
     }
   }
@@ -352,7 +508,8 @@ function recordParamAndImportUsage(node, sourceFile, state, shadowed) {
     node.initializer &&
     ts.isIdentifier(node.initializer) &&
     !shadowed.has(node.initializer.text) &&
-    state.paramMemberReads.has(node.initializer.text)
+    state.paramMemberReads.has(node.initializer.text) &&
+    sameBinding(node.initializer, state.typedParamMap.get(node.initializer.text)?.declaration, state)
   ) {
     const target = node.initializer.text;
     for (const el of node.name.elements) {
@@ -366,20 +523,21 @@ function recordParamAndImportUsage(node, sourceFile, state, shadowed) {
     state.paramUsageCount.set(target, (state.paramUsageCount.get(target) ?? 0) + 1);
   }
 
-  if (ts.isIdentifier(node) && !shadowed.has(node.text) && state.paramUsageCount.has(node.text)) {
+  if (ts.isIdentifier(node) && !shadowed.has(node.text)) {
+    const spec = state.typedParamMap.get(node.text);
     const parent = node.parent;
-    const isPropAccessTarget = ts.isPropertyAccessExpression(parent) && parent.expression === node;
-    const isDeclName = ts.isParameter(parent) && parent.name === node;
-    if (!isDeclName) {
+    const isPropertyName = (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) &&
+      parent.name === node;
+    if (spec && !isPropertyName && node !== spec.declaration?.name && sameBinding(node, spec.declaration, state)) {
       state.paramUsageCount.set(node.text, (state.paramUsageCount.get(node.text) ?? 0) + 1);
-      if (
-        !isPropAccessTarget &&
-        (ts.isCallExpression(parent) ||
-          ts.isNewExpression(parent) ||
-          ts.isReturnStatement(parent) ||
-          ts.isSpreadAssignment(parent) ||
-          ts.isSpreadElement(parent))
-      ) {
+      if (spec.isBoolean && isBranchCondition(node)) state.branchFlags.add(node.text);
+      if (ts.isElementAccessExpression(parent) && parent.expression === node &&
+        ts.isStringLiteralLike(parent.argumentExpression)) {
+        state.paramMemberReads.get(node.text).add(parent.argumentExpression.text);
+        state.paramMemberAccesses.get(node.text).push(memberAccess(parent, parent.argumentExpression.text, sourceFile));
+      } else if (ts.isVariableDeclaration(parent) && ts.isObjectBindingPattern(parent.name)) {
+        // The destructuring branch above records the members.
+      } else if (!(ts.isPropertyAccessExpression(parent) && parent.expression === node)) {
         state.paramForwarded.add(node.text);
       }
     }
@@ -388,7 +546,8 @@ function recordParamAndImportUsage(node, sourceFile, state, shadowed) {
   if (ts.isIdentifier(node) && !shadowed.has(node.text) && state.importedBindingSet.has(node.text)) {
     const parent = node.parent;
     const isPropName = ts.isPropertyAccessExpression(parent) && parent.name === node;
-    if (!isPropName) {
+    const boundImport = !state.checker || Boolean(state.checker.getSymbolAtLocation(node)?.flags & ts.SymbolFlags.Alias);
+    if (!isPropName && boundImport && !state.importByBinding.get(node.text)?.isTypeOnly) {
       state.importedUsed.add(node.text);
     }
   }
@@ -404,13 +563,18 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
   }
 
   const state = {
+    sourceFile,
+    checker: checkers.get(sourceFile),
+    branchFlags: new Set(),
     thisFields: new Set(),
     thisMethodCalls: new Set(),
     thisFieldMemberReads: new Map(),
+    thisFieldMemberAccesses: new Map(),
     importedUsed: new Set(),
     calledIdentifiers: new Set(),
     paramUsageCount: new Map(paramNames.map((name) => [name, 0])),
     paramMemberReads: new Map(paramSpecs.map((p) => [p.name, new Set(p.destructuredReads ?? [])])),
+    paramMemberAccesses: new Map(paramNames.map((name) => [name, []])),
     paramForwarded: new Set(paramSpecs.filter((p) => p.isRestDestructured).map((p) => p.name)),
     typedParamMap: new Map(paramSpecs.map((p) => [p.name, p])),
     paramBindingNames,
@@ -427,10 +591,12 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
   if (!bodyNode) {
     return {
       codeLines: 0,
+      branchFlags: [],
       complexity: 1,
       thisFields: [],
       thisMethodCalls: [],
       thisFieldMemberReads: {},
+      thisFieldMemberAccesses: {},
       importedUsed: [],
       calledIdentifiers: [],
       unusedParams: [],
@@ -443,10 +609,33 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     };
   }
 
-  const bodyCodeLines = countCodeLines(bodyNode.getText(sourceFile));
+  const executableLines = new Set();
+  function recordExecutableLines(node) {
+    if (node !== bodyNode && isNestedScopeNode(node)) return;
+    if (ts.isJsxElement(node) || ts.isJsxFragment(node) || ts.isJsxSelfClosingElement(node)) {
+      let expression = node;
+      while (ts.isParenthesizedExpression(expression.parent)) expression = expression.parent;
+      if (!ts.isReturnStatement(expression.parent)) {
+        executableLines.add(getLineNumber(sourceFile, expression.getStart(sourceFile)));
+      }
+      return;
+    }
+    const children = node.getChildren(sourceFile);
+    if (children.length) {
+      for (const child of children) recordExecutableLines(child);
+    } else if (
+      node.kind > ts.SyntaxKind.LastTriviaToken && node.kind !== ts.SyntaxKind.OpenBraceToken &&
+      node.kind !== ts.SyntaxKind.CloseBraceToken && node.kind !== ts.SyntaxKind.SemicolonToken &&
+      node.kind !== ts.SyntaxKind.OpenParenToken && node.kind !== ts.SyntaxKind.CloseParenToken &&
+      node.kind !== ts.SyntaxKind.CommaToken && node.kind !== ts.SyntaxKind.EndOfFileToken && node.getWidth(sourceFile)
+    ) {
+      executableLines.add(getLineNumber(sourceFile, node.getStart(sourceFile)));
+    }
+  }
+  recordExecutableLines(bodyNode);
 
   function visit(node, inCatchClause, inheritThis, shadowed, countBranching) {
-    if (node !== bodyNode && isNestedScopeNode(node)) {
+    if (isNestedScopeNode(node)) {
       if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
         return;
       }
@@ -470,13 +659,20 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     if (inheritThis) {
       recordThisAccess(node, sourceFile, state);
     }
-    recordAmbientAndInstantiations(node, sourceFile, state, shadowed);
-    recordDispatchAndSniffs(node, sourceFile, state, inCatchClause);
+    if (countBranching) {
+      recordAmbientAndInstantiations(node, sourceFile, state, shadowed);
+      recordDispatchAndSniffs(node, sourceFile, state, inCatchClause);
+    }
     recordParamAndImportUsage(node, sourceFile, state, shadowed);
 
     ts.forEachChild(node, (child) => visit(child, inCatchClause, inheritThis, shadowed, countBranching));
   }
 
+  if (bodyNode.parent && ts.isFunctionLike(bodyNode.parent) && bodyNode.parent.body === bodyNode) {
+    for (const param of bodyNode.parent.parameters) {
+      if (param.initializer) visit(param.initializer, false, true, new Set(), true);
+    }
+  }
   visit(bodyNode, false, true, new Set(), true);
 
   const unusedParams = paramSpecs
@@ -486,6 +682,7 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
   const paramSummaries = paramSpecs.map((p) => ({
     name: p.name,
     memberReads: [...(state.paramMemberReads.get(p.name) ?? [])],
+    memberAccesses: state.paramMemberAccesses.get(p.name),
     isForwarded: state.paramForwarded.has(p.name),
   }));
 
@@ -495,11 +692,13 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
   }
 
   return {
-    codeLines: bodyCodeLines,
+    codeLines: executableLines.size,
+    branchFlags: [...state.branchFlags],
     complexity: state.complexity,
     thisFields: [...state.thisFields],
     thisMethodCalls: [...state.thisMethodCalls],
     thisFieldMemberReads: serializedFieldReads,
+    thisFieldMemberAccesses: Object.fromEntries(state.thisFieldMemberAccesses),
     importedUsed: [...state.importedUsed],
     calledIdentifiers: [...state.calledIdentifiers],
     unusedParams,

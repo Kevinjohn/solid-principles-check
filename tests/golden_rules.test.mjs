@@ -78,8 +78,8 @@ export class ReadOnlyStorage extends BaseStorage {
     throw new Error(\`Not implemented for \${value}\`);
   }
   // @ts-expect-error incompatible return
-  override delete(key: string, force: boolean): boolean {
-    return (key as any);
+  override delete(key: string, force: boolean): string {
+    return key;
   }
 }
 export default class extends BaseStorage {
@@ -101,7 +101,10 @@ export function speak(animal: Dog | Cat) {
 `,
       'src/isp_violations.ts': `
 export interface MegaService {
-  m1(): void; m2(): void; m3(): void; m4(): void; m5(): void;
+  m1(): void;
+  /** @remarks Must persist the record. */
+  m2(): void;
+  m3(): void; m4(): void; m5(): void;
   m6(): void; m7(): void; m8(): void; m9(): void; m10(): void;
 }
 export class PartialWorker implements MegaService {
@@ -238,6 +241,7 @@ export class NoopLogger implements Logger {
 }
 export class RealLogger implements Logger {
   info(msg: string) { console.log(msg); }
+  /** Intentionally empty because this logger has nothing to close. */
   close() {}
 }
 `,
@@ -312,8 +316,8 @@ export function render(opts: RenderOptions) {
   return opts.a ?? 0;
 }
 `,
-      // Value objects, Factories, and Repository/Adapter classes -> ZERO D03!
-      'src/clean_values_and_adapters.ts': `
+      // Value objects and database wiring at an entrypoint do not trigger D03.
+      'src/bootstrap.ts': `
 import { Client } from 'pg';
 export class DatabaseFactory {
   create() { return new Client(); }
@@ -420,8 +424,8 @@ export function formatErrorCause(current: unknown) {
     : 'Error';
 }
 `,
-      // Factory function `openDatabase` + CLI `commands/db_upgrade.ts` -> ZERO D03!
-      'src/native.ts': `import Database from 'better-sqlite3'; export function openDatabase(p: string) { return new Database(p); }`,
+      // Database wiring and a CLI command are composition roots.
+      'src/wiring.ts': `import Database from 'better-sqlite3'; export function openDatabase(p: string) { return new Database(p); }`,
       'commands/db_upgrade.ts': `import { Client } from 'pg'; export class DbUpgrade { run() { return new Client(); } }`,
     },
     async (dir) => {

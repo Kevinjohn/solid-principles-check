@@ -215,6 +215,8 @@ export function createFileIR(partial) {
     codeLines: partial.codeLines ?? 0,
     isTest: Boolean(partial.isTest),
     isGenerated: Boolean(partial.isGenerated),
+    isMinified: Boolean(partial.isMinified),
+    parseErrors: partial.parseErrors ?? [],
     isBarrel: Boolean(partial.isBarrel),
     isCompositionRoot: Boolean(partial.isCompositionRoot),
     imports: partial.imports ?? [],
@@ -270,6 +272,7 @@ export function createFinding({
   const fingerprint = computeFingerprint({ ruleId, file, symbol, detailKey });
   return {
     id: fingerprint,
+    detailKey,
     ruleId: meta.id,
     principle: meta.principle,
     tier,
