@@ -1,5 +1,5 @@
 name: 'SOLID Principles Check'
-description: 'Framework-agnostic mechanical SOLID principles PR check with git-snapshot delta scoping, sticky PR summary, SARIF annotations, and optional 2-pass Layer 2 AI review.'
+description: 'Compare TypeScript and JavaScript changes against a Git baseline and produce mechanical findings, a summary and SARIF.'
 author: 'Kevinjohn'
 
 branding:
@@ -101,8 +101,14 @@ outputs:
   signals-file:
     description: 'Path to the generated Layer 2 prepareContext signals.json bundle.'
     value: ${{ steps.run.outputs.signals_file }}
+  posting-status:
+    description: 'Comment write outcome, skip reason or posting failure. Independent of mechanical exit.'
+    value: ${{ steps.post.outputs.status || 'disabled' }}
+  review-status:
+    description: 'Review state or skip reason. Independent of mechanical exit.'
+    value: ${{ steps.run.outputs.review_status }}
   recommended-review-mode:
-    description: 'Recommended Layer 2 semantic review mode: skip-clean | single-pass | sharded-by-subsystem.'
+    description: 'Recommended Layer 2 semantic review mode: skip-clean | skip-unsupported | skip-incomplete | single-pass | sharded-by-subsystem.'
     value: ${{ steps.run.outputs.recommended_review_mode }}
 
 runs:
@@ -112,7 +118,7 @@ runs:
       shell: bash
       run: |
         if ! command -v node >/dev/null 2>&1; then
-          echo "::error::solid-principles-check requires Node.js >= 20 on PATH. Add actions/setup-node@v4 before this step."
+          echo "::error::solid-principles-check requires Node.js >= 20 on PATH. Add actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 before this step."
           exit 2
         fi
         NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]")
@@ -121,9 +127,22 @@ runs:
           exit 2
         fi
 
-    - uses: pnpm/action-setup@v4
+    - name: Locate the checker manifest
+      id: checker
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        node -e '
+          const path = require("node:path");
+          const file = path.relative(process.env.GITHUB_WORKSPACE, path.join(process.env.ACTION_PATH, "package.json"));
+          require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "manifest=" + file + "\n");
+        '
+
+    - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
       with:
         version: 10.21.0
+        package_json_file: ${{ steps.checker.outputs.manifest }}
         run_install: false
 
     - name: Install and verify Action dependency
@@ -168,6 +187,7 @@ runs:
         ARGS=("$SUBCMD" --target "$INPUT_TARGET" --json-out "$JSON_OUT" --prepare-out "$SIGNALS_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
 
         if [ "$SUBCMD" = "review" ]; then
+          ARGS+=(--format json --out "${WORK_DIR}/review.json")
           if [ -n "$INPUT_LLM_PROVIDER" ]; then
             ARGS+=(--provider "$INPUT_LLM_PROVIDER")
           fi
@@ -198,7 +218,7 @@ runs:
           ARGS=()
         fi
 
-        if [ -n "$INPUT_CONFIG" ]; then
+        if [ ${#ARGS[@]} -gt 0 ] && [ -n "$INPUT_CONFIG" ]; then
           ARGS+=(--config "$INPUT_CONFIG")
         fi
 
@@ -207,6 +227,20 @@ runs:
           node "${ACTION_PATH}/bin/solid-principles-check.mjs" "${ARGS[@]}"
           EXIT_CODE=$?
           set -e
+        fi
+
+        if [ -f "${WORK_DIR}/review.json" ]; then
+          node -e '
+            const review = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).llmReview;
+            const status = review?.skipped ? review.reason : !review || review.incomplete ? "incomplete" : "complete";
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "review_status=" + status + "\n");
+          ' "${WORK_DIR}/review.json"
+        else
+          if [ "$SUBCMD" = review ]; then
+            echo "review_status=incomplete" >> "$GITHUB_OUTPUT"
+          else
+            echo "review_status=disabled" >> "$GITHUB_OUTPUT"
+          fi
         fi
 
         if [ -f "$JSON_OUT" ]; then
@@ -220,9 +254,9 @@ runs:
               `suppressed=${r.summary?.suppressed ?? 0}`,
               `resolved=${r.summary?.resolved ?? 0}`,
               `should_fail=${r.shouldFail ?? false}`,
-              `analysis_status=${r.analysisStatus ?? "complete"}`,
+              `analysis_status=${r.analysisStatus ?? "unknown"}`,
               `mechanical_exit_code=${r.exitCode ?? Number(r.shouldFail)}`,
-              `recommended_review_mode=${r.recommendedReviewMode ?? "skip-clean"}`,
+              `recommended_review_mode=${r.recommendedReviewMode ?? "unknown"}`,
               `json_file=${process.argv[1]}`,
               `markdown_file=${process.argv[2]}`,
               `signals_file=${process.argv[3]}`
@@ -238,7 +272,8 @@ runs:
         echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
 
     - name: Post or update sticky PR comment
-      if: ${{ inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.run.outputs.markdown_file != '' }}
+      id: post
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && steps.run.outputs.markdown_file != '' }}
       shell: bash
       continue-on-error: true
       env:
