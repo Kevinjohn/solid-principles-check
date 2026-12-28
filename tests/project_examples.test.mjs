@@ -52,7 +52,7 @@ const cases = {
   'SOLID-O01': {
     file: 'src/channel.ts',
     bad: `export function deliver(channel, value) {\nswitch (channel) { case 'email': return email(value); case 'sms': return sms(value); case 'push': return push(value); case 'webhook': return webhook(value); case 'fax': return fax(value); default: return null; }\n}`,
-    clean: `const handlers = { email, sms, push, webhook, fax };\nexport function deliver(channel, value) { return handlers[channel] ? handlers[channel](value) : null; }`,
+    clean: `const handlers = { email, sms, push, webhook, fax };\nexport function deliver(channel, value) { return Object.hasOwn(handlers, channel) ? handlers[channel](value) : null; }`,
   },
   'SOLID-O02': {
     file: 'src/area.ts',

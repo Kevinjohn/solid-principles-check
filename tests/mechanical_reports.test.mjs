@@ -131,16 +131,21 @@ test('mechanical SARIF retains locations and levels without client provenance fi
   assert.equal(parsed.runs[0].properties.reviewIncomplete, undefined);
 });
 
-test('CLI output written from a TTY remains plain text', { skip: !process.stdout.isTTY }, async () => {
+test('a color-capable CLI prints ANSI to the terminal but saves plain text', async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'mechanical-report-'));
   try {
     const config = path.join(temp, 'solid.config.json');
     const output = path.join(temp, 'report.txt');
     await fs.writeFile(config, JSON.stringify({ failOn: 'none' }));
-    execFileSync(process.execPath, [CLI, 'check', '--all', '--target', temp, '--config', config, '--out', output], {
-      env: { ...process.env, TERM: 'xterm-256color', FORCE_COLOR: '1' }, encoding: 'utf8', stdio: ['ignore', 'inherit', 'inherit'],
-    });
+    const env = { ...process.env, TERM: 'xterm-256color' };
+    delete env.NO_COLOR;
+    const args = ['--import', 'data:text/javascript,process.stdout.isTTY%3Dtrue',
+      CLI, 'check', '--all', '--target', temp, '--config', config];
+    const terminal = execFileSync(process.execPath, args, { env, encoding: 'utf8' });
+    assert.match(terminal, /\x1b\[1msolid-principles-check/);
+    execFileSync(process.execPath, [...args, '--out', output], { env, encoding: 'utf8' });
     const contents = await fs.readFile(output, 'utf8');
+    assert.match(contents, /^solid-principles-check/);
     assert.doesNotMatch(contents, /\x1b\[/);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });

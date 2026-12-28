@@ -79,6 +79,6 @@ pnpm exec solid-principles-check check --diff origin/main...HEAD --fail-on none 
 
 ## Development
 
-Run `pnpm test`, `pnpm run check:self` and `pnpm run docs:rules`. Check the generated diff before committing. The [example tests](tests/project_examples.test.mjs) exercise each detector with a trigger, near miss and correction. The self-check covers this repository’s selected source under [its own policy](solid.config.json). It does not measure accuracy in a consumer codebase.
+Run `pnpm test`, `pnpm run check:self` and `pnpm run docs:rules`. Check the generated diff before committing. The [example tests](tests/project_examples.test.mjs) exercise each detector with a trigger, near miss and correction. These structural fixtures test the reported finding. Some corrections deliberately change behavior, such as fixing an incompatible return type or removing recursion. The [role examples](tests/rule_examples.test.mjs) also compare calls before and after splitting a contract. The self-check covers this repository’s selected source under [its own policy](solid.config.json). It does not measure accuracy in a consumer codebase.
 
 [MIT license](LICENSE)
