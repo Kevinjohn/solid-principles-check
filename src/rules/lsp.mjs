@@ -135,15 +135,26 @@ export const lspBehavioralNarrowingRule = Object.freeze({
 
       for (const cls of file.classes) {
         if (cls.isAbstract) continue;
-        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR);
+        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR, cls.contractEvidence);
 
         for (const method of cls.methods) {
           if (method.isAbstract || method.isStatic) continue;
           if (method.throwsNotImplemented || method.isEmptyNoop) continue;
-          if (method.unusedParams.length === 0) continue;
 
           const confidence = classifyMethodContractConfidence(cls, method, contractInfo);
           if (confidence !== 'confirmed') continue;
+
+          const contractMembers = contractInfo.membersByName?.get(method.name) ?? [];
+          if (contractMembers.length === 0 || contractMembers.every((member) => member.optional)) continue;
+          const requiredPositions = new Set(contractMembers.flatMap((member) =>
+            (member.parameters?.flat() ?? [])
+              .filter((parameter) => !parameter.optional && !parameter.rest)
+              .map((parameter) => parameter.index),
+          ));
+          const unusedParams = (method.parameterBindings ?? [])
+            .filter((parameter) => requiredPositions.has(parameter.index) && method.unusedParams.includes(parameter.name))
+            .map((parameter) => parameter.name);
+          if (unusedParams.length === 0) continue;
 
           findings.push(
             createFinding({
@@ -152,13 +163,18 @@ export const lspBehavioralNarrowingRule = Object.freeze({
               line: method.line,
               endLine: method.endLine,
               symbol: `${cls.name}.${method.name}`,
-              worseningMetric: method.unusedParams.length,
-              message: `Contract method "${cls.name}.${method.name}" ignores declared parameter(s): ${method.unusedParams.join(', ')}.`,
+              worseningMetric: unusedParams.length,
+              message: `Contract method "${cls.name}.${method.name}" ignores required contract parameter(s): ${unusedParams.join(', ')}.`,
               whyItHurts:
                 'Silently dropping base-contract inputs can violate caller expectations about filtering, scoping, or side effects.',
               minimalRefactor:
                 'Verify the subtype truly satisfies the base contract; prefix intentionally unused parameters with "_" or narrow the contract.',
-              metrics: { unusedParams: method.unusedParams },
+              metrics: {
+                unusedParams,
+                baseParameters: contractMembers.flatMap((member) => member.parameters?.flat() ?? []).filter((parameter) => !parameter.optional && !parameter.rest),
+                contractFile: contractMembers[0].file,
+                contractLine: contractMembers[0].line,
+              },
             }),
           );
         }
@@ -260,6 +276,10 @@ export const lspSilentNoopOverrideRule = Object.freeze({
           const confidence = classifyMethodContractConfidence(cls, method, contractInfo);
           if (confidence !== 'confirmed') continue;
 
+          const contractMembers = contractInfo.membersByName?.get(method.name) ?? [];
+          const baseBehavior = contractMembers.find((member) => member.baseBehavior?.evidence?.length > 0);
+          if (!baseBehavior) continue;
+
           findings.push(
             createFinding({
               ruleId: 'SOLID-L05',
@@ -267,11 +287,17 @@ export const lspSilentNoopOverrideRule = Object.freeze({
               line: method.line,
               endLine: method.endLine,
               symbol: `${cls.name}.${method.name}`,
-              message: `Subclass "${cls.name}" overrides "${cls.extendsName}.${method.name}" with an empty no-op body.`,
+              message: `Subclass "${cls.name}" overrides "${cls.extendsName}.${method.name}" with an empty body. The base method at ${baseBehavior.file}:${baseBehavior.baseBehavior.line} ${baseBehavior.baseBehavior.evidence.join(' and ')}.`,
               whyItHurts:
                 'Silently neutralizing an inherited method weakens the base class postcondition and surprises callers expecting base behavior.',
               minimalRefactor:
                 'Prefer composition over inheritance or split the base contract so this subtype does not inherit unsupported behavior.',
+              metrics: {
+                baseFile: baseBehavior.file,
+                baseLine: baseBehavior.baseBehavior.line,
+                baseEndLine: baseBehavior.baseBehavior.endLine,
+                baseEvidence: baseBehavior.baseBehavior.evidence,
+              },
             }),
           );
         }

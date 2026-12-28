@@ -75,7 +75,7 @@ const cases = {
   },
   'SOLID-L05': {
     file: 'src/exporter.ts',
-    bad: `export class BaseExporter { writeAuditLog() { return audit(); } }\nexport class PreviewExporter extends BaseExporter { writeAuditLog() {} }`,
+    bad: `export class BaseExporter { constructor(private auditSink) {} writeAuditLog() { this.auditSink.write(); } }\nexport class PreviewExporter extends BaseExporter { writeAuditLog() {} }`,
     clean: `export class Exporter { constructor(private auditSink) {} writeAuditLog() { return this.auditSink.write(); } }`,
   },
   'SOLID-I01': {

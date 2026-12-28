@@ -145,6 +145,12 @@ function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard,
     isAbstract: isAbstractMethod,
     hasOverrideKeyword,
     paramCount: paramSpecs.length,
+    parameterBindings: paramSpecs.map((param) => ({
+      name: param.name,
+      index: param.index,
+      optional: Boolean(param.declaration?.questionToken || param.declaration?.initializer || param.declaration?.dotDotDotToken),
+      rest: Boolean(param.declaration?.dotDotDotToken),
+    })),
     unusedParams: bodyInfo.unusedParams,
     thisFields: bodyInfo.thisFields,
     thisMethodCalls: bodyInfo.thisMethodCalls,
@@ -284,6 +290,52 @@ function recordAbstractClassInterface({ node, className, extendsName, implements
   });
 }
 
+function getConcreteBaseBehavior(declaration, file, sourceFile) {
+  if (!declaration?.body) return null;
+  const effectCalls = new Set();
+  const writes = new Set();
+  const visit = (node) => {
+    if (node !== declaration.body && ts.isFunctionLike(node)) return;
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      let receiver = node.expression.expression;
+      while (ts.isPropertyAccessExpression(receiver)) receiver = receiver.expression;
+      const methodName = node.expression.name.text;
+      const isConsoleOutput = ts.isIdentifier(receiver) && receiver.text === 'console' && /^(?:log|info|warn|error)$/u.test(methodName);
+      if ((receiver.kind === ts.SyntaxKind.ThisKeyword && /^(?:write|save|persist|send|emit|notify|update|delete|create|commit|publish|record|mutate|release|acquire|log|post|put|flush|close|remove|insert|append)$/iu.test(methodName)) || isConsoleOutput) {
+        effectCalls.add(node.expression.getText(sourceFile));
+      }
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+      const target = node.left;
+      if (ts.isPropertyAccessExpression(target) && target.expression.kind === ts.SyntaxKind.ThisKeyword) {
+        writes.add(target.getText(sourceFile));
+      }
+    }
+    if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) {
+      const target = ts.isPrefixUnaryExpression(node) ? node.operand : node.operand;
+      if (ts.isPropertyAccessExpression(target) && target.expression.kind === ts.SyntaxKind.ThisKeyword) {
+        writes.add(target.getText(sourceFile));
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(declaration.body);
+  const evidence = [
+    ...[...effectCalls].map((call) => `calls ${call}`),
+    ...[...writes].map((field) => `writes ${field}`),
+  ];
+  return {
+    file,
+    line: getLineNumber(sourceFile, declaration.getStart(sourceFile)),
+    endLine: getLineNumber(sourceFile, declaration.getEnd()),
+    concrete: true,
+    effectCalls: [...effectCalls],
+    writes: [...writes],
+    evidence,
+  };
+}
+
 function extractContractEvidence(node, ctx) {
   const checker = ctx.checker;
   if (!checker) return null;
@@ -325,6 +377,7 @@ function extractContractEvidence(node, ctx) {
         files: projectContext.files,
         sources,
         compilerOptionsOverride: projectContext.compilerOptions,
+        partitioned: projectContext.partitioned,
         currentDirectory: projectContext.currentDirectory,
       });
       const replaySource = replay.sourceFiles.get(sourcePath);
@@ -397,12 +450,37 @@ function extractContractEvidence(node, ctx) {
         const source = declaration.getSourceFile?.();
         const relativePath = snapshotPathFor(source);
         let typeText = '';
+        let memberType;
         try {
-          const memberType = checker.getTypeOfSymbolAtLocation(member, declaration);
+          memberType = checker.getTypeOfSymbolAtLocation(member, declaration);
           typeText = checker.typeToString(memberType, declaration, ts.TypeFormatFlags.NoTruncation);
         } catch {
           typeText = '';
         }
+        const parameters = (memberType ? checker.getSignaturesOfType(memberType, ts.SignatureKind.Call) : []).map((signature) =>
+          signature.getParameters().map((parameter, index) => {
+            const parameterDeclaration = parameter.valueDeclaration ?? parameter.declarations?.[0];
+            let parameterType = '';
+            try {
+              if (parameterDeclaration) {
+                parameterType = checker.typeToString(
+                  checker.getTypeOfSymbolAtLocation(parameter, parameterDeclaration),
+                  parameterDeclaration,
+                  ts.TypeFormatFlags.NoTruncation,
+                );
+              }
+            } catch {
+              parameterType = '';
+            }
+            return {
+              name: parameter.getName(),
+              index,
+              optional: Boolean(parameter.flags & ts.SymbolFlags.Optional),
+              rest: Boolean(parameterDeclaration?.dotDotDotToken),
+              typeText: parameterType,
+            };
+          }),
+        );
         const tags = member.getJsDocTags?.() ?? [];
         const explicitText = tags
           .filter((tag) => tag.name === 'remarks' || tag.name === 'throws')
@@ -416,13 +494,16 @@ function extractContractEvidence(node, ctx) {
         const ownDeclaration = node.members.find((candidate) => candidate.name?.getText(ctx.sourceFile) === member.getName());
         const diagnostic = ownDeclaration ? getSuppressedContractDiagnostic(ownDeclaration) : { code: null, start: null, length: null };
         const incompatible = diagnostic.code === 2416;
+        const baseBehavior = getConcreteBaseBehavior(declaration, relativePath, source);
         members.push({
           name: member.getName(),
           optional: Boolean(member.flags & ts.SymbolFlags.Optional),
           file: relativePath,
           line: getLineNumber(source, declaration.getStart(source)),
           typeText,
+          parameters,
           effect,
+          baseBehavior,
           incompatible,
           diagnosticCode: diagnostic.code,
           diagnosticStart: diagnostic.start,

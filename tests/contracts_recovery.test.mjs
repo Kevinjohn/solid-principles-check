@@ -43,11 +43,15 @@ export class ShadowedPromise implements AsyncPort {
     return Promise.reject(new Error('Unsupported'));
   }
 }
+export class UnknownBaseOverride extends MissingBase {
+  override run(): string { throw new Error('Unsupported'); }
+}
 ` ,
   });
   const l01 = report.findings.filter((finding) => finding.ruleId === 'SOLID-L01');
-  assert.deepEqual(l01.map((finding) => finding.symbol), ['AbstractPort.run']);
-  assert.equal(l01[0].tier, 'law');
+  assert.deepEqual(l01.filter((finding) => finding.tier === 'law').map((finding) => finding.symbol), ['AbstractPort.run']);
+  const uncertain = report.findings.find((finding) => finding.ruleId === 'SOLID-L01' && finding.symbol === 'UnknownBaseOverride.run');
+  assert.equal(uncertain?.tier, 'signal');
 });
 
 test('L02 only makes a suppressed incompatible contract diagnostic a law', async () => {
@@ -120,4 +124,49 @@ export class EmptyWriter implements Writer {
   const i01 = report.findings.filter((finding) => finding.ruleId === 'SOLID-I01');
   assert.deepEqual(i01.map((finding) => finding.symbol), ['EmptyWriter.write']);
   assert.match(i01[0].message, /persist the record/u);
+});
+
+test('L03 binds body reads and reports only unused required base parameters', async () => {
+  const report = await checkFixture({
+    'base.ts': `
+export interface Limiter { check(key: string, cost: number): number; }
+`,
+    'implementation.ts': `
+import type { Limiter } from './base.js';
+export class MemoryLimiter implements Limiter {
+  private cost = 1;
+  check(key: string, cost: number, options?: { trace: boolean }): number {
+    return key.length + this.cost;
+  }
+}
+`,
+  });
+  const l03 = report.findings.filter((finding) => finding.ruleId === 'SOLID-L03');
+  assert.deepEqual(l03.map((finding) => finding.symbol), ['MemoryLimiter.check']);
+  assert.deepEqual(l03[0].metrics.unusedParams, ['cost']);
+  assert.equal(l03[0].metrics.baseParameters.length, 2);
+  assert.equal(l03[0].metrics.contractFile, 'base.ts');
+});
+
+test('L05 distinguishes abstract hooks, named no-op classes, and concrete base behavior', async () => {
+  const report = await checkFixture({
+    'base.ts': `
+export abstract class AbstractHook { abstract onChange(): void; }
+export class BaseExporter {
+  constructor(private auditSink: { write(): void }) {}
+  writeAuditLog() { this.auditSink.write(); }
+}
+`,
+    'child.ts': `
+import { AbstractHook, BaseExporter } from './base.js';
+export class ActiveExporter extends BaseExporter { writeAuditLog() {} }
+export class FakeExporter extends BaseExporter { writeAuditLog() {} }
+export class HookAdapter extends AbstractHook { onChange() {} }
+`,
+  });
+  const l05 = report.findings.filter((finding) => finding.ruleId === 'SOLID-L05');
+  assert.deepEqual(l05.map((finding) => finding.symbol), ['ActiveExporter.writeAuditLog']);
+  assert.equal(l05[0].metrics.baseFile, 'base.ts');
+  assert.equal(l05[0].metrics.baseLine, 5);
+  assert.deepEqual(l05[0].metrics.baseEvidence, ['calls this.auditSink.write']);
 });
