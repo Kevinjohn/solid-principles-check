@@ -196,13 +196,38 @@ function recordThisAccess(node, sourceFile, state) {
   }
 }
 
+function isProcessEnvFallback(node) {
+  let prev = node;
+  let curr = node.parent;
+  while (curr) {
+    if (ts.isParameter(curr) && curr.initializer === prev) {
+      return true;
+    }
+    if (
+      ts.isBinaryExpression(curr) &&
+      (curr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        curr.operatorToken.kind === ts.SyntaxKind.BarBarToken) &&
+      curr.right === prev
+    ) {
+      return true;
+    }
+    if (ts.isStatement(curr) || ts.isBlock(curr) || isNestedScopeNode(curr)) {
+      break;
+    }
+    prev = curr;
+    curr = curr.parent;
+  }
+  return false;
+}
+
 function recordAmbientAndInstantiations(node, sourceFile, state, shadowed) {
   if (
     ts.isPropertyAccessExpression(node) &&
     node.name.text === 'env' &&
     ts.isIdentifier(node.expression) &&
     node.expression.text === 'process' &&
-    !shadowed.has('process')
+    !shadowed.has('process') &&
+    !isProcessEnvFallback(node)
   ) {
     const envKey = node.parent && ts.isPropertyAccessExpression(node.parent) ? node.parent.name.text : null;
     if (!envKey || !STANDARD_RUNTIME_ENV_KEYS.has(envKey)) {
@@ -235,9 +260,14 @@ function recordAmbientAndInstantiations(node, sourceFile, state, shadowed) {
     const rawImp = state.importByBinding.get(rootId) ?? null;
     const imp = !isInjected && rawImp && !rawImp.isTypeOnly ? rawImp : null;
     if (!isInjected) {
+      const callee = unwrapParens(node.expression);
+      const resolvedSymbolName = ts.isPropertyAccessExpression(callee)
+        ? callee.name.text
+        : (imp?.bindingAliases?.[rootId] ?? rootId);
       state.instantiations.push({
         targetName: exprText,
         rootIdentifier: rootId,
+        resolvedSymbolName,
         line: getLineNumber(sourceFile, node.getStart(sourceFile)),
         specifier: imp?.specifier ?? null,
         resolvedTargetPath: imp?.resolvedPath ?? null,
@@ -260,10 +290,11 @@ function recordDispatchAndSniffs(node, sourceFile, state, inCatchClause) {
       const expr = unwrapParens(c.expression);
       if (ts.isStringLiteralLike(expr)) matchedLiterals.push(expr.text);
     }
+    const executableBranches = caseClauses.filter((c) => c.statements.length > 0).length;
     state.switches.push({
       kind: 'switch',
       discriminant: node.expression.getText(sourceFile),
-      branchCount: caseClauses.length,
+      branchCount: executableBranches > 0 ? executableBranches : caseClauses.length,
       matchedLiterals,
       isExhaustiveNeverDefault: isSwitchExhaustiveNever(node, sourceFile),
       line: getLineNumber(sourceFile, node.getStart(sourceFile)),

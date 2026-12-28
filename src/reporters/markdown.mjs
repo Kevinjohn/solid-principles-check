@@ -61,6 +61,42 @@ function appendResolvedBlock(lines, resolved) {
   lines.push('');
 }
 
+function appendLlmNotices(lines, llmReview) {
+  if (Array.isArray(llmReview.truncatedFiles) && llmReview.truncatedFiles.length > 0) {
+    const sample = llmReview.truncatedFiles.slice(0, 5).map(formatCodeSpan).join(', ');
+    const more = llmReview.truncatedFiles.length > 5 ? ', …' : '';
+    lines.push(
+      `> **Note:** ${llmReview.truncatedFiles.length} file(s) exceeded the Layer 2 context budget and were not sent to the LLM (${sample}${more}).`,
+    );
+  }
+  if (Array.isArray(llmReview.failedShards) && llmReview.failedShards.length > 0) {
+    const names = llmReview.failedShards
+      .filter((s) => s && typeof s === 'object')
+      .map((s) => formatCodeSpan(s.name ?? 'unknown'))
+      .join(', ');
+    lines.push(
+      `> **Warning:** ${llmReview.failedShards.length} Layer 2 subsystem shard(s) failed (${names || 'unknown'}); AI review results are partial.`,
+    );
+  }
+}
+
+function appendDismissedSignals(lines, dismissedSignals) {
+  if (!Array.isArray(dismissedSignals) || dismissedSignals.length === 0) return;
+  const rows = [];
+  for (const d of dismissedSignals) {
+    if (!d || typeof d !== 'object') continue;
+    const loc = d.file ? ` ${formatCodeSpan(`${d.file}:${d.line ?? 1}`)}` : '';
+    rows.push(`- ${formatRuleLink(d.ruleId ?? 'SOLID-S01')}${loc} — ${sanitizeText(d.reason)}`);
+  }
+  if (rows.length === 0) return;
+  lines.push('<details>');
+  lines.push(`<summary>Dismissed / Disproved Signals (${rows.length})</summary>`);
+  lines.push('');
+  lines.push(...rows);
+  lines.push('</details>');
+  lines.push('');
+}
+
 function appendLlmReviewBlock(lines, llmReview) {
   if (!llmReview) return;
   const label = formatCodeSpan(llmReview.model ? `${llmReview.provider}/${llmReview.model}` : llmReview.provider);
@@ -74,24 +110,9 @@ function appendLlmReviewBlock(lines, llmReview) {
   lines.push(
     `_Layer 2 AI review (${label}): ${llmReview.passes} pass(es)${shardPart} — ${llmReview.verifiedCount} verified, ${llmReview.disprovedCount} disproved by hostile verifier._`,
   );
-  if (Array.isArray(llmReview.truncatedFiles) && llmReview.truncatedFiles.length > 0) {
-    lines.push(
-      `> **Note:** ${llmReview.truncatedFiles.length} file(s) exceeded the Layer 2 context budget and were not sent to the LLM (${llmReview.truncatedFiles.slice(0, 5).map(formatCodeSpan).join(', ')}${llmReview.truncatedFiles.length > 5 ? ', …' : ''}).`,
-    );
-  }
+  appendLlmNotices(lines, llmReview);
   lines.push('');
-
-  if (Array.isArray(llmReview.dismissedSignals) && llmReview.dismissedSignals.length > 0) {
-    lines.push('<details>');
-    lines.push(`<summary>Dismissed / Disproved Signals (${llmReview.dismissedSignals.length})</summary>`);
-    lines.push('');
-    for (const d of llmReview.dismissedSignals) {
-      const loc = d.file ? ` ${formatCodeSpan(`${d.file}:${d.line ?? 1}`)}` : '';
-      lines.push(`- ${formatRuleLink(d.ruleId ?? 'SOLID-S01')}${loc} — ${sanitizeText(d.reason)}`);
-    }
-    lines.push('</details>');
-    lines.push('');
-  }
+  appendDismissedSignals(lines, llmReview.dismissedSignals);
 }
 
 export function formatMarkdownReport(result) {

@@ -226,14 +226,31 @@ function isUnsafeAnyCast(expr) {
   return false;
 }
 
-export function hasContractBypass(memberNode, bodyNode, sourceFile, sourceText, allComments) {
+function hasDeclarationDirectiveSuppression(memberNode, sourceFile, sourceText, allComments) {
   const leadingRanges = ts.getLeadingCommentRanges(sourceText, memberNode.getFullStart()) ?? [];
   for (const range of leadingRanges) {
     if (range.kind !== ts.SyntaxKind.SingleLineCommentTrivia) continue;
     const text = sourceText.slice(range.pos, range.end);
     if (DIRECTIVE_SUPPRESSION_LINE_RE.test(text)) {
-      return '@ts-expect-error/@ts-ignore on method declaration';
+      return true;
     }
+  }
+
+  const startLine = getLineNumber(sourceFile, memberNode.getStart(sourceFile));
+  const nameStartPos = memberNode.name ? memberNode.name.getStart(sourceFile) : memberNode.getStart(sourceFile);
+  const nameLine = getLineNumber(sourceFile, nameStartPos);
+  for (const comment of allComments) {
+    if (comment.line < startLine || comment.line > nameLine) continue;
+    if (DIRECTIVE_SUPPRESSION_LINE_RE.test(comment.text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasContractBypass(memberNode, bodyNode, sourceFile, sourceText, allComments) {
+  if (hasDeclarationDirectiveSuppression(memberNode, sourceFile, sourceText, allComments)) {
+    return '@ts-expect-error/@ts-ignore on method declaration';
   }
 
   if (!bodyNode) return null;

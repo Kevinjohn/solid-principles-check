@@ -7,12 +7,15 @@ import test from 'node:test';
 import {
   checkSolid,
   createLlmClient,
+  extractJsonObject,
+  formatReport,
   resolveProviderConfig,
   reviewSolid,
   runTwoPassReview,
   STICKY_COMMENT_MARKER,
 } from '../src/index.mjs';
 import { parseUnifiedZeroDiff } from '../src/core/diff.mjs';
+import { listFilesAtRef } from '../src/core/git.mjs';
 import { postOrUpdatePrComment } from '../scripts/post-pr-comment.mjs';
 
 const LLM_ENV_KEYS = [
@@ -899,4 +902,858 @@ test('Regression 24: SOLID-D05 ignores pure local ./env helper, TSX components, 
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null dismissedSignals, float/Infinity lines, single-pass dedup, backticks in JSON strings)', async () => {
+  // 1) extractJsonObject handles triple backticks inside JSON string values (raw, fenced, and prose-wrapped)
+  const rawWithBackticks = JSON.stringify({
+    candidates: [{ message: 'Refactor:\n```ts\nexport const port = {};\n```\nto inject dependency.' }],
+  });
+  assert.equal(
+    extractJsonObject(rawWithBackticks).candidates[0].message.includes('```ts'),
+    true,
+    'Raw JSON containing triple backticks inside string value must parse cleanly',
+  );
+
+  const fencedWithInnerBackticks = `\`\`\`json\n${rawWithBackticks}\n\`\`\``;
+  assert.equal(
+    extractJsonObject(fencedWithInnerBackticks).candidates[0].message.includes('```ts'),
+    true,
+    'Fenced JSON containing inner triple backticks must strip only the outer fence',
+  );
+
+  const proseWithBracesAndFence = `Note {context}:\n\`\`\`json\n${rawWithBackticks}\n\`\`\`\nDone.`;
+  assert.equal(
+    extractJsonObject(proseWithBracesAndFence).candidates[0].message.includes('```ts'),
+    true,
+    'Prose with stray braces around fenced JSON containing inner triple backticks must parse cleanly',
+  );
+
+  // 2) Single-pass dedup, falsy verdict indices never verifying candidate 0, float/Infinity line clamping, and null dismissedSignals
+  await withTempWorkspace(
+    {
+      'src/service.ts': `export class OrderService {\n  run() { return 1; }\n  save() { return 2; }\n}\n`,
+    },
+    async (dir) => {
+      const baseResult = await checkSolid({ repoRoot: dir, scanAll: true, includePrepareContext: true });
+      let pass2Candidates = null;
+      let callCount = 0;
+
+      const mockClient = {
+        provider: 'openai',
+        model: 'gpt-4.1',
+        async callJson({ user }) {
+          callCount += 1;
+          if (callCount === 1) {
+            return {
+              candidates: [
+                {
+                  ruleId: 'SOLID-S01',
+                  principle: 'S',
+                  impact: 'high',
+                  file: 'src/service.ts',
+                  line: 3.7,
+                  endLine: 4.9,
+                  symbol: 'OrderService',
+                  message: 'First duplicate at line 3.7',
+                },
+                {
+                  ruleId: 'SOLID-S01',
+                  principle: 'S',
+                  impact: 'high',
+                  file: 'src/service.ts',
+                  line: 3.1,
+                  endLine: 4.2,
+                  symbol: 'OrderService',
+                  message: 'Duplicate collapsing to line 3',
+                },
+                {
+                  ruleId: 'SOLID-O01',
+                  principle: 'O',
+                  impact: 'medium',
+                  file: 'src/service.ts',
+                  line: Number.POSITIVE_INFINITY,
+                  endLine: Number.POSITIVE_INFINITY,
+                  symbol: 'OrderService.run',
+                  message: 'Infinity line candidate',
+                },
+              ],
+              dismissedSignals: [
+                null,
+                'not-an-object',
+                42,
+                { ruleId: 'SOLID-S02', file: 'src/service.ts', line: 2.8, reason: 'Single concern' },
+              ],
+            };
+          }
+          const match = /<untrusted_pr_diff>\n([\s\S]*)\n<\/untrusted_pr_diff>/.exec(user);
+          pass2Candidates = JSON.parse(match[1]).candidates;
+          return {
+            verdicts: [
+              null,
+              { index: null, verdict: 'verified', reason: 'null must not coerce to 0' },
+              { index: '', verdict: 'verified', reason: 'empty string must not coerce to 0' },
+              { index: false, verdict: 'verified', reason: 'false must not coerce to 0' },
+              { index: 1, verdict: 'verified', reason: 'Legitimate candidate 1' },
+            ],
+          };
+        },
+      };
+
+      const reviewed = await runTwoPassReview({ baseResult, llmClient: mockClient, force: true });
+      assert.equal(callCount, 2);
+
+      // Single-pass dedup collapsed 3.7 and 3.1 -> 1 candidate at line 3, plus Infinity -> line 1
+      assert.equal(pass2Candidates.length, 2, 'Single-pass dedup must collapse duplicate candidates before Pass 2');
+      assert.equal(pass2Candidates[0].line, 3);
+      assert.equal(pass2Candidates[0].endLine, 4);
+      assert.equal(pass2Candidates[1].line, 1);
+      assert.equal(pass2Candidates[1].endLine, 1);
+
+      // Candidate 0 must NOT be verified by null / "" / false verdict indices
+      assert.equal(reviewed.findings.length, 1);
+      assert.equal(reviewed.findings[0].ruleId, 'SOLID-O01');
+      assert.equal(reviewed.findings[0].line, 1);
+      assert.equal(reviewed.findings[0].endLine, 1);
+      assert.equal(reviewed.llmReview.disprovedCount, 1);
+
+      // JSON report has integer lines
+      const jsonParsed = JSON.parse(formatReport('json', reviewed));
+      assert.equal(Number.isInteger(jsonParsed.findings[0].line), true);
+      assert.equal(Number.isInteger(jsonParsed.findings[0].endLine), true);
+
+      // SARIF report clamps float 3.7 and Infinity even if fed raw non-integer findings
+      const sarifFromReviewed = JSON.parse(formatReport('sarif', reviewed));
+      const region0 = sarifFromReviewed.runs[0].results[0].locations[0].physicalLocation.region;
+      assert.equal(region0.startLine, 1);
+      assert.equal(region0.endLine, 1);
+
+      const rawBadResult = {
+        ...reviewed,
+        findings: [
+          { ...reviewed.findings[0], line: 3.7, endLine: Number.POSITIVE_INFINITY },
+          { ...reviewed.findings[0], line: Number.POSITIVE_INFINITY, endLine: 5.9 },
+        ],
+        llmReview: {
+          ...reviewed.llmReview,
+          dismissedSignals: [null, { ruleId: 'SOLID-S01', file: 'src/service.ts', line: 2, reason: 'ok' }],
+        },
+      };
+      const sarifClamped = JSON.parse(formatReport('sarif', rawBadResult));
+      assert.equal(sarifClamped.runs[0].results[0].locations[0].physicalLocation.region.startLine, 3);
+      assert.equal(sarifClamped.runs[0].results[0].locations[0].physicalLocation.region.endLine, 3);
+      assert.equal(sarifClamped.runs[0].results[1].locations[0].physicalLocation.region.startLine, 1);
+      assert.equal(sarifClamped.runs[0].results[1].locations[0].physicalLocation.region.endLine, 5);
+
+      // Markdown never crashes when dismissedSignals contains null entries
+      const md = formatReport('markdown', rawBadResult);
+      assert.match(md, /Dismissed \/ Disproved Signals \(1\)/);
+    },
+  );
+});
+
+test('Regression 26: partial shard failure via Promise.allSettled succeeds for remaining shards, records failedShards, and renders Markdown warning', async () => {
+  const files = {};
+  for (const sub of ['alpha', 'beta', 'gamma', 'delta']) {
+    for (let i = 1; i <= 4; i += 1) {
+      files[`src/${sub}/f${i}.ts`] = `export const ${sub}${i} = () => ${i};\n`;
+    }
+  }
+
+  await withTempWorkspace(files, async (dir) => {
+    const baseResult = await checkSolid({ repoRoot: dir, scanAll: true, includePrepareContext: true });
+    assert.equal(baseResult.prepareContext.recommendedReviewMode, 'sharded-by-subsystem');
+
+    const mockClient = {
+      provider: 'anthropic',
+      model: 'claude-test',
+      async callJson({ system, user }) {
+        if (system.includes('adversarial code review verifier')) {
+          return { verdicts: [{ index: 0, verdict: 'verified', reason: 'Confirmed across surviving shards.' }] };
+        }
+        if (user.includes('subsystem shard "src/beta"')) {
+          throw new Error('503 upstream timeout');
+        }
+        if (user.includes('subsystem shard "src/alpha"')) {
+          return {
+            candidates: [
+              {
+                ruleId: 'SOLID-S01',
+                principle: 'S',
+                impact: 'high',
+                file: 'src/alpha/f1.ts',
+                line: 1,
+                symbol: 'alpha1',
+                message: 'Alpha mixes unrelated concerns.',
+                whyItHurts: 'Increases coupling.',
+                minimalRefactor: 'Split responsibilities.',
+              },
+            ],
+            dismissedSignals: [],
+          };
+        }
+        return { candidates: [], dismissedSignals: [] };
+      },
+    };
+
+    const reviewed = await runTwoPassReview({ baseResult, llmClient: mockClient });
+    assert.equal(reviewed.llmReview.shards, 4);
+    assert.equal(reviewed.llmReview.failedShards.length, 1);
+    assert.equal(reviewed.llmReview.failedShards[0].name, 'src/beta');
+    assert.match(reviewed.llmReview.failedShards[0].error, /503 upstream timeout/);
+    assert.equal(reviewed.findings.length, 1);
+    assert.equal(reviewed.findings[0].file, 'src/alpha/f1.ts');
+
+    const md = formatReport('markdown', reviewed);
+    assert.match(md, /\*\*Warning:\*\* 1 Layer 2 subsystem shard\(s\) failed \(`src\/beta`\); AI review results are partial\./);
+
+    // If ALL shards fail, runTwoPassReview still rejects clearly
+    const allFailClient = {
+      provider: 'anthropic',
+      model: 'claude-test',
+      async callJson() {
+        throw new Error('rate limited');
+      },
+    };
+    await assert.rejects(
+      () => runTwoPassReview({ baseResult, llmClient: allFailClient }),
+      /All 4 Layer 2 subsystem shards failed/,
+    );
+  });
+});
+
+test('Regression 27: renaming files with file-path-symbol findings (SOLID-S05 module-fanout, SOLID-S02 mixed concerns, SOLID-D05 ambient singleton import) yields zero new findings and zero false resolved[]', async () => {
+  const baseFiles = {};
+  const fanoutImports = [];
+  const fanoutUses = [];
+  for (let i = 1; i <= 15; i += 1) {
+    const id = String(i).padStart(2, '0');
+    baseFiles[`src/deps/mod_${id}.ts`] = `export const m${id} = () => ${i};\n`;
+    fanoutImports.push(`import { m${id} } from '../deps/mod_${id}.js';`);
+    fanoutUses.push(`m${id}()`);
+  }
+  const padLines = Array.from({ length: 12 }, (_, i) => `export const pad${i} = ${i};`).join('\n');
+  baseFiles['src/billing/fanout_old.ts'] = `${fanoutImports.join('\n')}\nexport const runAll = () => [${fanoutUses.join(', ')}];\n`;
+  baseFiles['src/billing/mixed_old.ts'] = [
+    `import pg from 'pg';`,
+    `import axios from 'axios';`,
+    `import fs from 'node:fs';`,
+    `export const mixed = () => [pg, axios, fs];`,
+    padLines,
+  ].join('\n') + '\n';
+  baseFiles['src/billing/ambient_old.ts'] = [
+    `import db from '@adonisjs/lucid/services/db';`,
+    `export const query = () => db;`,
+    padLines,
+  ].join('\n') + '\n';
+
+  await withTempGitRepo(baseFiles, async (dir) => {
+    // Confirm all three file-path-symbol findings exist on base
+    const baseScan = await checkSolid({ repoRoot: dir, scanAll: true });
+    assert.ok(
+      baseScan.findings.some((f) => f.ruleId === 'SOLID-S05' && f.file === 'src/billing/fanout_old.ts' && f.symbol === 'src/billing/fanout_old.ts'),
+      'Expected base SOLID-S05 module-fanout with file-path symbol',
+    );
+    assert.ok(
+      baseScan.findings.some((f) => f.ruleId === 'SOLID-S02' && f.file === 'src/billing/mixed_old.ts' && f.symbol === 'src/billing/mixed_old.ts'),
+      'Expected base SOLID-S02 mixed concerns with file-path symbol',
+    );
+    assert.ok(
+      baseScan.findings.some((f) => f.ruleId === 'SOLID-D05' && f.file === 'src/billing/ambient_old.ts' && f.symbol === 'src/billing/ambient_old.ts'),
+      'Expected base SOLID-D05 ambient import with file-path symbol',
+    );
+
+    runGit(dir, ['mv', 'src/billing/fanout_old.ts', 'src/billing/fanout_new.ts']);
+    runGit(dir, ['mv', 'src/billing/mixed_old.ts', 'src/billing/mixed_new.ts']);
+    runGit(dir, ['mv', 'src/billing/ambient_old.ts', 'src/billing/ambient_new.ts']);
+    runGit(dir, ['commit', '-m', 'rename files carrying file-path-symbol findings']);
+
+    const diffRes = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
+    assert.equal(diffRes.renamedFiles['src/billing/fanout_new.ts'], 'src/billing/fanout_old.ts');
+    assert.equal(diffRes.renamedFiles['src/billing/mixed_new.ts'], 'src/billing/mixed_old.ts');
+    assert.equal(diffRes.renamedFiles['src/billing/ambient_new.ts'], 'src/billing/ambient_old.ts');
+    assert.deepEqual(
+      diffRes.findings,
+      [],
+      `Renaming files with S05/S02/D05 must produce zero new findings, got: ${JSON.stringify(diffRes.findings)}`,
+    );
+    assert.deepEqual(
+      diffRes.resolved,
+      [],
+      `Renaming files with S05/S02/D05 must produce zero false resolved[] celebrations, got: ${JSON.stringify(diffRes.resolved)}`,
+    );
+  });
+});
+
+test('Regression 28: deleting a file with SOLID-S04 and renaming a SOLID-D06 variable in the same file are NOT falsely celebrated in resolved[]', async () => {
+  const branches = Array.from(
+    { length: 14 },
+    (_, i) => `  if (n === ${i}) {\n    acc += ${i + 1};\n    acc += ${i + 2};\n    acc += ${i + 3};\n    acc += ${i + 4};\n    acc += ${i + 5};\n  }`,
+  ).join('\n');
+  const complexFn = `export function massiveCalc(n: number) {\n  let acc = 0;\n${branches}\n  return acc;\n}\n`;
+
+  await withTempGitRepo(
+    {
+      'src/legacy_complex.ts': complexFn,
+      'src/aliases.ts': [
+        `const warnedAliases = new Set<string>();`,
+        `export function warnAlias(name: string) {`,
+        `  warnedAliases.add(name);`,
+        `  return warnedAliases.size;`,
+        `}`,
+      ].join('\n') + '\n',
+    },
+    async (dir) => {
+      const baseScan = await checkSolid({ repoRoot: dir, scanAll: true });
+      assert.ok(baseScan.findings.some((f) => f.ruleId === 'SOLID-S04' && f.file === 'src/legacy_complex.ts'));
+      assert.ok(baseScan.findings.some((f) => f.ruleId === 'SOLID-D06' && f.symbol === 'warnedAliases'));
+
+      // 1) Delete file with SOLID-S04 & 2) Rename SOLID-D06 variable in same file
+      runGit(dir, ['rm', 'src/legacy_complex.ts']);
+      await writeFiles(dir, {
+        'src/aliases.ts': [
+          `const warnedAliasesBySource = new Set<string>();`,
+          `export function warnAlias(name: string) {`,
+          `  warnedAliasesBySource.add(name);`,
+          `  return warnedAliasesBySource.size;`,
+          `}`,
+        ].join('\n') + '\n',
+      });
+      runGit(dir, ['add', '.']);
+      runGit(dir, ['commit', '-m', 'delete complex file and rename D06 variable']);
+
+      const result = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
+      assert.deepEqual(result.deletedFiles, ['src/legacy_complex.ts']);
+      assert.deepEqual(
+        result.resolved,
+        [],
+        `Deleting S04 file or renaming D06 variable must NOT produce false resolved[], got: ${JSON.stringify(result.resolved)}`,
+      );
+    },
+  );
+});
+
+test('Regression 29: SOLID-S04 skips composition root (server/src/app.ts), ignores JSX line-wraps (cc +0) and +1 cc edits, and catches +2 cc increases', async () => {
+  const makeBigFn = (extraBranches = 0, wrappedJsx = false) => {
+    const baseBranches = Array.from(
+      { length: 13 },
+      (_, i) => `  if (step === ${i}) {\n    score += ${i + 1};\n    score += ${i + 2};\n    score += ${i + 3};\n    score += ${i + 4};\n    score += ${i + 5};\n  }`,
+    ).join('\n');
+    const added = Array.from(
+      { length: extraBranches },
+      (_, i) => `  if (step === ${100 + i}) {\n    score += 1;\n  }`,
+    ).join('\n');
+    const jsx = wrappedJsx
+      ? `  return (\n    <section\n      data-score={score}\n      className="panel"\n    >\n      <span>{score}</span>\n    </section>\n  );`
+      : `  return <section data-score={score} className="panel"><span>{score}</span></section>;`;
+    return `export function renderDashboard(step: number) {\n  let score = 0;\n${baseBranches}\n${added}\n${jsx}\n}\n`;
+  };
+
+  const makeBigApp = () => {
+    const branches = Array.from(
+      { length: 14 },
+      (_, i) => `  if (mode === ${i}) {\n    v += ${i + 1};\n    v += ${i + 2};\n    v += ${i + 3};\n    v += ${i + 4};\n    v += ${i + 5};\n  }`,
+    ).join('\n');
+    return `export function bootstrapApp(mode: number) {\n  let v = 0;\n${branches}\n  return v;\n}\n`;
+  };
+
+  await withTempGitRepo(
+    {
+      'server/src/app.ts': makeBigApp(),
+      'src/dashboard/BigView.tsx': makeBigFn(0, false),
+    },
+    async (dir) => {
+      // Composition root server/src/app.ts is skipped by SOLID-S04
+      const baseScan = await checkSolid({ repoRoot: dir, scanAll: true });
+      assert.equal(
+        baseScan.findings.some((f) => f.ruleId === 'SOLID-S04' && f.file === 'server/src/app.ts'),
+        false,
+        'SOLID-S04 must skip composition root server/src/app.ts',
+      );
+      assert.ok(
+        baseScan.findings.some((f) => f.ruleId === 'SOLID-S04' && f.file === 'src/dashboard/BigView.tsx'),
+        'Expected pre-existing SOLID-S04 in BigView.tsx',
+      );
+
+      // Pure JSX line-wrap (cc +0, lines increase) -> ignored
+      await writeFiles(dir, { 'src/dashboard/BigView.tsx': makeBigFn(0, true) });
+      runGit(dir, ['add', '.']);
+      runGit(dir, ['commit', '-m', 'pure JSX line-wrap']);
+      const wrapRes = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
+      assert.equal(
+        wrapRes.findings.some((f) => f.ruleId === 'SOLID-S04'),
+        false,
+        `Pure JSX line-wrap (cc +0) must not trigger SOLID-S04, got: ${JSON.stringify(wrapRes.findings)}`,
+      );
+
+      // +1 cc edit -> still ignored (below worseningMinDelta: 2)
+      await writeFiles(dir, { 'src/dashboard/BigView.tsx': makeBigFn(1, true) });
+      runGit(dir, ['add', '.']);
+      runGit(dir, ['commit', '-m', 'add +1 complexity']);
+      const plus1Res = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
+      assert.equal(
+        plus1Res.findings.some((f) => f.ruleId === 'SOLID-S04'),
+        false,
+        `+1 cc edit on pre-existing large function must not trigger SOLID-S04, got: ${JSON.stringify(plus1Res.findings)}`,
+      );
+
+      // +2 cc increase -> caught as worsened
+      await writeFiles(dir, { 'src/dashboard/BigView.tsx': makeBigFn(3, true) });
+      runGit(dir, ['add', '.']);
+      runGit(dir, ['commit', '-m', 'add +2 complexity']);
+      const plus2Res = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
+      const s04 = plus2Res.findings.find((f) => f.ruleId === 'SOLID-S04' && f.symbol === 'renderDashboard');
+      assert.ok(s04, 'Expected +2 cc increase to trigger SOLID-S04');
+      assert.equal(s04.delta, 'worsened');
+    },
+  );
+});
+
+test('Regression 30: SOLID-D05 ignores DI fallbacks (input.env ?? process.env, env = process.env) while still catching process.env.STRIPE_KEY ?? "fallback"', async () => {
+  await withTempWorkspace(
+    {
+      'src/billing/di_fallbacks.ts': `
+export function withNullishFallback(input: { env?: Record<string, string | undefined> }) {
+  const env = input.env ?? process.env;
+  return env.STRIPE_KEY ?? 'none';
+}
+export function withOrFallback(input: { env?: Record<string, string | undefined> }) {
+  const env = input.env || process.env;
+  return env.STRIPE_KEY ?? 'none';
+}
+export function withDefaultParam(env: Record<string, string | undefined> = process.env) {
+  return env.STRIPE_KEY ?? 'none';
+}
+`,
+      'src/billing/stripe_charge.ts': `
+export function readStripeKey() {
+  return process.env.STRIPE_KEY ?? 'fallback';
+}
+`,
+    },
+    async (dir) => {
+      const result = await checkSolid({ repoRoot: dir, scanAll: true });
+      const d05 = result.findings.filter((f) => f.ruleId === 'SOLID-D05');
+      assert.equal(d05.length, 1, `Expected only direct process.env.STRIPE_KEY to trigger SOLID-D05, got: ${JSON.stringify(d05)}`);
+      assert.equal(d05[0].file, 'src/billing/stripe_charge.ts');
+      assert.match(d05[0].message, /process\.env\.STRIPE_KEY/);
+    },
+  );
+});
+
+test('Regression 31: SOLID-S05 excludes exception/error module imports from local runtime fan-out count', async () => {
+  const files = {};
+  const imports = [];
+  const uses = [];
+  for (let i = 1; i <= 14; i += 1) {
+    const id = String(i).padStart(2, '0');
+    files[`src/mods/m${id}.ts`] = `export const m${id} = () => ${i};\n`;
+    imports.push(`import { m${id} } from '../mods/m${id}.js';`);
+    uses.push(`m${id}()`);
+  }
+  files['src/exceptions/not_found_exception.ts'] = `export class NotFoundException extends Error {}\n`;
+  files['src/errors/validation_error.ts'] = `export class ValidationError extends Error {}\n`;
+  files['src/billing/conflict_exception.ts'] = `export class ConflictException extends Error {}\n`;
+  files['src/billing/orchestrator.ts'] = [
+    ...imports,
+    `import { NotFoundException } from '../exceptions/not_found_exception.js';`,
+    `import { ValidationError } from '../errors/validation_error.js';`,
+    `import { ConflictException } from './conflict_exception.js';`,
+    `export const run = () => [NotFoundException, ValidationError, ConflictException, ${uses.join(', ')}];`,
+  ].join('\n') + '\n';
+
+  await withTempWorkspace(files, async (dir) => {
+    const underLimit = await checkSolid({ repoRoot: dir, scanAll: true });
+    assert.equal(
+      underLimit.findings.some((f) => f.ruleId === 'SOLID-S05'),
+      false,
+      '14 regular imports + 3 exception/error imports must stay below threshold 15',
+    );
+
+    // Adding a 15th regular local runtime import crosses the threshold
+    await writeFiles(dir, {
+      'src/mods/m15.ts': `export const m15 = () => 15;\n`,
+      'src/billing/orchestrator.ts': [
+        ...imports,
+        `import { m15 } from '../mods/m15.js';`,
+        `import { NotFoundException } from '../exceptions/not_found_exception.js';`,
+        `export const run = () => [NotFoundException, m15(), ${uses.join(', ')}];`,
+      ].join('\n') + '\n',
+    });
+    const overLimit = await checkSolid({ repoRoot: dir, scanAll: true });
+    assert.ok(
+      overLimit.findings.some((f) => f.ruleId === 'SOLID-S05' && f.file === 'src/billing/orchestrator.ts'),
+      '15 non-error local runtime imports must still trigger SOLID-S05',
+    );
+  });
+});
+
+test('Regression 32: prepareContext classifies patches/foo.patch and .env.example as nonCodeChangedFiles (not unsupportedCodeFiles), preserving skip-clean', async () => {
+  await withTempGitRepo(
+    {
+      'src/math.ts': `export const add = (a: number, b: number) => a + b;\n`,
+    },
+    async (dir) => {
+      await writeFiles(dir, {
+        'src/math.ts': `export const add = (a: number, b: number) => a + b;\nexport const mul = (a: number, b: number) => a * b;\n`,
+        'patches/foo.patch': `--- a/foo.js\n+++ b/foo.js\n@@ -1 +1 @@\n-old\n+new\n`,
+        '.env.example': `PORT=3000\nDATABASE_URL=postgres://localhost/app\n`,
+      });
+      runGit(dir, ['add', '.']);
+      runGit(dir, ['commit', '-m', 'add patch, env example, and clean helper']);
+
+      const result = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD', includePrepareContext: true });
+      assert.deepEqual(result.findings, []);
+      assert.deepEqual(result.prepareContext.unsupportedCodeFiles, []);
+      assert.ok(result.prepareContext.nonCodeChangedFiles.includes('patches/foo.patch'));
+      assert.ok(result.prepareContext.nonCodeChangedFiles.includes('.env.example'));
+      assert.equal(result.prepareContext.recommendedReviewMode, 'skip-clean');
+    },
+  );
+});
+
+test('Regression 33: --diff HEAD compares HEAD..WORKTREE and catches uncommitted edits (not HEAD..HEAD)', async () => {
+  await withTempGitRepo(
+    {
+      'src/store.ts': `export interface Store { read(): string; write(v: string): void; }\n`,
+    },
+    async (dir) => {
+      // Uncommitted edit in worktree introducing SOLID-L01
+      await writeFiles(dir, {
+        'src/store.ts': `export interface Store { read(): string; write(v: string): void; }
+export class ReadOnlyStore implements Store {
+  read() { return 'ok'; }
+  write(_v: string) { throw new Error('Not implemented'); }
+}
+`,
+      });
+
+      const result = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD' });
+      assert.equal(result.diff.baseRef, 'HEAD');
+      assert.equal(result.diff.headRef, 'WORKTREE');
+      const l01 = result.findings.find((f) => f.ruleId === 'SOLID-L01' && f.symbol === 'ReadOnlyStore.write');
+      assert.ok(l01, 'Expected --diff HEAD to compare HEAD..WORKTREE and catch uncommitted SOLID-L01');
+      assert.equal(l01.tier, 'law');
+    },
+  );
+});
+
+test('Regression 34: tracked git symlinks (mode 120000) are ignored in --diff commit mode (listFilesAtRef)', async () => {
+  await withTempGitRepo(
+    {
+      'src/real.ts': `export const real = () => 1;\n`,
+    },
+    async (dir) => {
+      await fs.symlink('real.ts', path.join(dir, 'src/link.ts'));
+      await fs.symlink('../outside/missing.ts', path.join(dir, 'src/dangling_link.ts'));
+      runGit(dir, ['add', 'src/link.ts', 'src/dangling_link.ts']);
+      runGit(dir, ['commit', '-m', 'add tracked symlinks']);
+
+      // Confirm git actually stored mode 120000
+      const tree = runGit(dir, ['ls-tree', '-r', 'HEAD']);
+      assert.match(tree, /^120000 blob [0-9a-f]+\tsrc\/link\.ts$/m);
+      assert.match(tree, /^120000 blob [0-9a-f]+\tsrc\/dangling_link\.ts$/m);
+
+      // listFilesAtRef must ignore mode 120000 entries
+      const filesAtHead = listFilesAtRef(dir, 'HEAD');
+      assert.equal(filesAtHead.includes('src/real.ts'), true);
+      assert.equal(filesAtHead.includes('src/link.ts'), false);
+      assert.equal(filesAtHead.includes('src/dangling_link.ts'), false);
+
+      // End-to-end --diff commit mode runs cleanly without treating symlink targets as TS source
+      await writeFiles(dir, { 'src/added.ts': `export const added = () => 2;\n` });
+      runGit(dir, ['add', 'src/added.ts']);
+      runGit(dir, ['commit', '-m', 'add clean file alongside symlinks']);
+
+      const diffRes = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
+      assert.deepEqual(diffRes.findings, []);
+    },
+  );
+});
+
+test('Regression 35: object-literal methods, class static {} blocks, and satisfies/ternary top-level expressions catch SOLID-D03 and SOLID-D05', async () => {
+  await withTempWorkspace(
+    {
+      'src/billing/top_exprs.ts': `
+import { S3Client } from '@aws-sdk/client-s3';
+
+export const svc = {
+  run() {
+    const client = new S3Client({});
+    return [client, process.env.OBJ_METHOD_KEY];
+  },
+  arrowProp: () => {
+    const client = new S3Client({});
+    return [client, process.env.OBJ_ARROW_KEY];
+  },
+};
+
+export class StaticEngine {
+  static {
+    const client = new S3Client({});
+    void [client, process.env.STATIC_BLOCK_KEY];
+  }
+}
+
+type Runner = () => unknown;
+export const satisfiedRunner = (() => {
+  const client = new S3Client({});
+  return [client, process.env.SATISFIES_KEY];
+}) satisfies Runner;
+
+const USE_FAST = true;
+export const ternaryRunner = USE_FAST
+  ? () => {
+      const client = new S3Client({});
+      return [client, process.env.TERNARY_TRUE_KEY];
+    }
+  : () => {
+      const client = new S3Client({});
+      return [client, process.env.TERNARY_FALSE_KEY];
+    };
+`,
+    },
+    async (dir) => {
+      const result = await checkSolid({ repoRoot: dir, scanAll: true });
+      const hasFinding = (ruleId, symbol, msgSubstr = null) =>
+        result.findings.some(
+          (f) => f.ruleId === ruleId && f.symbol === symbol && (!msgSubstr || f.message.includes(msgSubstr)),
+        );
+
+      for (const owner of ['svc.run', 'svc.arrowProp', 'StaticEngine.static', 'satisfiedRunner', 'ternaryRunner']) {
+        assert.ok(hasFinding('SOLID-D03', owner), `Expected SOLID-D03 on ${owner}`);
+      }
+      assert.ok(hasFinding('SOLID-D05', 'svc.run', 'OBJ_METHOD_KEY'));
+      assert.ok(hasFinding('SOLID-D05', 'svc.arrowProp', 'OBJ_ARROW_KEY'));
+      assert.ok(hasFinding('SOLID-D05', 'StaticEngine.static', 'STATIC_BLOCK_KEY'));
+      assert.ok(hasFinding('SOLID-D05', 'satisfiedRunner', 'SATISFIES_KEY'));
+      assert.ok(hasFinding('SOLID-D05', 'ternaryRunner', 'TERNARY_TRUE_KEY'));
+      assert.ok(hasFinding('SOLID-D05', 'ternaryRunner', 'TERNARY_FALSE_KEY'));
+    },
+  );
+});
+
+test('Regression 36: local namespace/aliased imports trigger SOLID-D03 and namespace-qualified contracts (Contracts.Foo) resolve to SOLID-L01 law and SOLID-I02', async () => {
+  await withTempWorkspace(
+    {
+      'src/infra/pg_db.ts': `
+import pg from 'pg';
+export class PgDatabase {
+  connect() { return pg; }
+}
+`,
+      'src/billing/db_caller.ts': `
+import * as db from '../infra/pg_db.js';
+import { PgDatabase as AliasDb } from '../infra/pg_db.js';
+
+export function useNamespaceDb() {
+  return new db.PgDatabase().connect();
+}
+export function useAliasedDb() {
+  return new AliasDb().connect();
+}
+`,
+      'src/contracts/foo.ts': `
+export interface Foo {
+  a(): void; b(): void; c(): void; d(): void;
+  e(): void; f(): void; g(): void; h(): void;
+}
+`,
+      'src/contracts/index.ts': `export * as Contracts from './foo.js';\n`,
+      'src/impl/direct_ns.ts': `
+import * as Contracts from '../contracts/foo.js';
+
+export class DirectBadFoo implements Contracts.Foo {
+  a() {} b() {} c() {} d() {} e() {} f() {} g() {}
+  h() { throw new Error('Not implemented'); }
+}
+export function useDirectNs(foo: Contracts.Foo) {
+  return foo.a();
+}
+`,
+      'src/impl/reexported_ns.ts': `
+import { Contracts } from '../contracts/index.js';
+
+export class ReexportedBadFoo implements Contracts.Foo {
+  a() {} b() {} c() {} d() {} e() {} f() {} g() {}
+  h() { throw new Error('Not implemented'); }
+}
+export function useReexportedNs(foo: Contracts.Foo) {
+  return foo.a();
+}
+`,
+    },
+    async (dir) => {
+      const result = await checkSolid({ repoRoot: dir, scanAll: true });
+
+      assert.ok(
+        result.findings.some((f) => f.ruleId === 'SOLID-D03' && f.symbol === 'useNamespaceDb'),
+        'Expected SOLID-D03 for local namespace instantiation new db.PgDatabase()',
+      );
+      assert.ok(
+        result.findings.some((f) => f.ruleId === 'SOLID-D03' && f.symbol === 'useAliasedDb'),
+        'Expected SOLID-D03 for aliased local instantiation new AliasDb()',
+      );
+
+      for (const clsName of ['DirectBadFoo', 'ReexportedBadFoo']) {
+        const l01 = result.findings.find((f) => f.ruleId === 'SOLID-L01' && f.symbol === `${clsName}.h`);
+        assert.ok(l01, `Expected SOLID-L01 on ${clsName}.h via Contracts.Foo`);
+        assert.equal(l01.tier, 'law', `Expected ${clsName}.h SOLID-L01 to resolve at tier=law`);
+      }
+
+      const i02Symbols = result.findings.filter((f) => f.ruleId === 'SOLID-I02').map((f) => f.symbol).sort();
+      assert.deepEqual(i02Symbols, ['useDirectNs(foo)', 'useReexportedNs(foo)']);
+    },
+  );
+});
+
+test('Regression 37: abstract class Abs implements BasePort passes BasePort members to concrete subclasses (SOLID-L01 law)', async () => {
+  await withTempWorkspace(
+    {
+      'src/port.ts': `
+export interface BasePort {
+  read(id: string): string;
+  write(id: string, value: string): void;
+}
+export abstract class Abs implements BasePort {
+  read(id: string): string {
+    return id;
+  }
+}
+export class ConcreteSub extends Abs {
+  write(_id: string, _value: string): void {
+    throw new Error('Not implemented');
+  }
+}
+`,
+    },
+    async (dir) => {
+      const result = await checkSolid({ repoRoot: dir, scanAll: true });
+      const l01 = result.findings.find((f) => f.ruleId === 'SOLID-L01' && f.symbol === 'ConcreteSub.write');
+      assert.ok(l01, 'Expected SOLID-L01 on ConcreteSub.write inherited via abstract class Abs implements BasePort');
+      assert.equal(l01.tier, 'law', 'Expected ConcreteSub.write SOLID-L01 to be confirmed at tier=law');
+    },
+  );
+});
+
+test('Regression 38: switch fallthrough labels do NOT trigger SOLID-O01, while if (p === "stripe" || p === "paypal") DOES trigger SOLID-O03', async () => {
+  await withTempWorkspace(
+    {
+      'src/billing/dispatch.ts': `
+export function mapTier(code: string) {
+  switch (code) {
+    case 'a':
+    case 'b':
+    case 'c':
+    case 'd':
+    case 'e':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+export function routePayment(p: string) {
+  if (p === 'stripe' || p === 'paypal') {
+    return 'external';
+  }
+  return 'internal';
+}
+`,
+    },
+    async (dir) => {
+      const result = await checkSolid({ repoRoot: dir, scanAll: true });
+      assert.equal(
+        result.findings.some((f) => f.ruleId === 'SOLID-O01'),
+        false,
+        `Fallthrough switch labels sharing 1 executable branch must not trigger SOLID-O01, got: ${JSON.stringify(result.findings)}`,
+      );
+      const o03 = result.findings.find((f) => f.ruleId === 'SOLID-O03' && f.symbol === 'routePayment:provider(p)');
+      assert.ok(o03, `Expected SOLID-O03 on if (p === 'stripe' || p === 'paypal'), got: ${JSON.stringify(result.findings)}`);
+    },
+  );
+});
+
+test('Regression 39: // @ts-expect-error placed between @dec() and method name triggers SOLID-L02 law', async () => {
+  await withTempWorkspace(
+    {
+      'src/repo.ts': `
+export interface Repo {
+  save(id: string): void;
+}
+function dec() {
+  return (_target: unknown, _key: string, _desc: PropertyDescriptor) => {};
+}
+export class DecoratedRepo implements Repo {
+  @dec()
+  // @ts-expect-error incompatible override
+  save(id: number): void {
+    void id;
+  }
+}
+`,
+    },
+    async (dir) => {
+      const result = await checkSolid({ repoRoot: dir, scanAll: true });
+      const l02 = result.findings.find((f) => f.ruleId === 'SOLID-L02' && f.symbol === 'DecoratedRepo.save');
+      assert.ok(l02, `Expected SOLID-L02 for @ts-expect-error between @dec() and method name, got: ${JSON.stringify(result.findings)}`);
+      assert.equal(l02.tier, 'law');
+    },
+  );
+});
+
+test('Regression 40: workspace .mjs/.cjs exports swap to .ts, top-level conditional exports without "." resolve, runtime import beats .d.ts types, and ./dir/ + root ./.. resolve cleanly', async () => {
+  await withTempWorkspace(
+    {
+      // 1) Workspace .mjs / .cjs exports swapping to .ts sources
+      'packages/mjs-pkg/package.json': JSON.stringify({
+        name: '@acme/mjs-pkg',
+        exports: { '.': './dist/index.mjs' },
+      }),
+      'packages/mjs-pkg/src/index.ts': `import { fromCjs } from '@acme/cjs-pkg';\nexport const fromMjs = () => fromCjs();\n`,
+      'packages/cjs-pkg/package.json': JSON.stringify({
+        name: '@acme/cjs-pkg',
+        exports: { '.': './dist/index.cjs' },
+      }),
+      'packages/cjs-pkg/src/index.ts': `import { fromMjs } from '@acme/mjs-pkg';\nexport const fromCjs = () => fromMjs();\n`,
+
+      // 2) Top-level conditional exports without "." + runtime import beats checked-in .d.ts types
+      'packages/cond-a/package.json': JSON.stringify({
+        name: '@acme/cond-a',
+        exports: { types: './types/index.d.ts', import: './dist/index.mjs' },
+      }),
+      'packages/cond-a/types/index.d.ts': `export declare const condA: () => unknown;\n`,
+      'packages/cond-a/src/index.ts': `import { condB } from '@acme/cond-b';\nexport const condA = () => condB();\n`,
+      'packages/cond-b/package.json': JSON.stringify({
+        name: '@acme/cond-b',
+        exports: { types: './types/index.d.ts', default: './dist/index.cjs' },
+      }),
+      'packages/cond-b/types/index.d.ts': `export declare const condB: () => unknown;\n`,
+      'packages/cond-b/src/index.ts': `import { condA } from '@acme/cond-a';\nexport const condB = () => condA();\n`,
+
+      // 3) Trailing slash import './sub/' + root import '.' + parent-to-root import '..'
+      'index.ts': `import { subVal } from './sub/';\nimport { peerVal } from './root_peer.js';\nexport const rootVal = () => [subVal(), peerVal()];\n`,
+      'sub/index.ts': `import { rootVal } from '..';\nexport const subVal = () => rootVal();\n`,
+      'root_peer.ts': `import { rootVal } from '.';\nexport const peerVal = () => rootVal();\n`,
+    },
+    async (dir) => {
+      const result = await checkSolid({ repoRoot: dir, scanAll: true });
+      const cycles = result.findings
+        .filter((f) => f.ruleId === 'SOLID-D01')
+        .map((f) => [...(f.metrics?.cycleMembers ?? [])].sort());
+
+      assert.ok(
+        cycles.some((m) => m.length === 2 && m[0] === 'packages/cjs-pkg/src/index.ts' && m[1] === 'packages/mjs-pkg/src/index.ts'),
+        `Expected .mjs/.cjs workspace exports to swap to .ts and detect cycle, got cycles: ${JSON.stringify(cycles)}`,
+      );
+      assert.ok(
+        cycles.some((m) => m.length === 2 && m[0] === 'packages/cond-a/src/index.ts' && m[1] === 'packages/cond-b/src/index.ts'),
+        `Expected top-level conditional exports to prefer runtime import over .d.ts types, got cycles: ${JSON.stringify(cycles)}`,
+      );
+      assert.ok(
+        cycles.some((m) => m.length === 3 && m[0] === 'index.ts' && m[1] === 'root_peer.ts' && m[2] === 'sub/index.ts'),
+        `Expected ./sub/, root ".", and ".." imports to resolve cleanly, got cycles: ${JSON.stringify(cycles)}`,
+      );
+    },
+  );
 });

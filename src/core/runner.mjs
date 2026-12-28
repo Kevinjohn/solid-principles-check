@@ -122,7 +122,9 @@ function remapDetailKey(ruleId, detailKey, reverseRenameMap) {
 
 function remapBaseFingerprint(finding, reverseRenameMap) {
   const parts = finding.id.split('::');
-  parts[1] = reverseRenameMap.get(parts[1]) ?? parts[1];
+  const mappedFile = reverseRenameMap.get(parts[1]) ?? parts[1];
+  parts[1] = mappedFile;
+  if (parts[2] === finding.file) parts[2] = mappedFile;
   parts[3] = remapDetailKey(finding.ruleId, parts[3], reverseRenameMap);
   return parts.join('::');
 }
@@ -197,7 +199,12 @@ function filterFindingsByDelta(ruleFindings, changedFileSet, baseStats, changedL
       continue;
     }
     for (const item of items) {
-      if (typeof item.worseningMetric === 'number' && base.maxMetric !== -Infinity && item.worseningMetric > base.maxMetric) {
+      const minDelta = item.worseningMinDelta ?? 1;
+      if (
+        typeof item.worseningMetric === 'number' &&
+        base.maxMetric !== -Infinity &&
+        item.worseningMetric >= base.maxMetric + minDelta
+      ) {
         kept.push({ ...item, delta: 'worsened' });
       }
     }
@@ -250,6 +257,49 @@ function isBaseCycleStillPresent(baseCycleMembers, headCycleSets, reverseRenameM
   return false;
 }
 
+function buildResolvedLookups(baseActiveFindings, headRawFindings, reverseRenameMap) {
+  const headKeyCounts = new Map();
+  const headCountByFileRule = new Map();
+  const baseCountByFileRule = new Map();
+  const headCycleSets = [];
+
+  for (const f of headRawFindings) {
+    headKeyCounts.set(f.id, (headKeyCounts.get(f.id) ?? 0) + 1);
+    if (f.ruleId === 'SOLID-D01') {
+      if (Array.isArray(f.metrics?.cycleMembers)) {
+        headCycleSets.push(new Set(f.metrics.cycleMembers));
+      }
+      continue;
+    }
+    const frKey = `${f.file}::${f.ruleId}`;
+    headCountByFileRule.set(frKey, (headCountByFileRule.get(frKey) ?? 0) + 1);
+  }
+
+  for (const f of baseActiveFindings) {
+    if (f.ruleId === 'SOLID-D01') continue;
+    const mappedFile = reverseRenameMap.get(f.file) ?? f.file;
+    const frKey = `${mappedFile}::${f.ruleId}`;
+    baseCountByFileRule.set(frKey, (baseCountByFileRule.get(frKey) ?? 0) + 1);
+  }
+
+  return { headKeyCounts, headCountByFileRule, baseCountByFileRule, headCycleSets };
+}
+
+function isResolvedEligible(baseFinding, mappedFile, changedFileSet, deletedFileSet, headCycleSets, reverseRenameMap) {
+  if (baseFinding.ruleId === 'SOLID-D01') {
+    const members = baseFinding.metrics?.cycleMembers ?? [baseFinding.file];
+    const hasSurvivingMember = members.some((m) => !deletedFileSet.has(m));
+    const isCycleTouched = members.some((m) => {
+      const mapped = reverseRenameMap.get(m) ?? m;
+      return changedFileSet.has(mapped) || deletedFileSet.has(m);
+    });
+    return hasSurvivingMember && isCycleTouched && !isBaseCycleStillPresent(members, headCycleSets, reverseRenameMap);
+  }
+
+  if (deletedFileSet.has(baseFinding.file)) return false;
+  return changedFileSet.has(mappedFile);
+}
+
 function computeResolvedFindings({
   baseActiveFindings,
   headRawFindings,
@@ -257,38 +307,36 @@ function computeResolvedFindings({
   deletedFileSet,
   reverseRenameMap,
 }) {
-  const headKeyCounts = new Map();
-  const headCycleSets = [];
-  for (const f of headRawFindings) {
-    headKeyCounts.set(f.id, (headKeyCounts.get(f.id) ?? 0) + 1);
-    if (f.ruleId === 'SOLID-D01' && Array.isArray(f.metrics?.cycleMembers)) {
-      headCycleSets.push(new Set(f.metrics.cycleMembers));
-    }
-  }
+  const { headKeyCounts, headCountByFileRule, baseCountByFileRule, headCycleSets } = buildResolvedLookups(
+    baseActiveFindings,
+    headRawFindings,
+    reverseRenameMap,
+  );
 
   const seenResolved = new Set();
+  const celebratedByFileRule = new Map();
   const resolved = [];
   for (const baseFinding of baseActiveFindings) {
     const mappedFile = reverseRenameMap.get(baseFinding.file) ?? baseFinding.file;
-    const isTouched =
-      changedFileSet.has(mappedFile) ||
-      deletedFileSet.has(baseFinding.file) ||
-      (baseFinding.ruleId === 'SOLID-D01' &&
-        (baseFinding.metrics?.cycleMembers ?? []).some((m) => {
-          const mapped = reverseRenameMap.get(m) ?? m;
-          return changedFileSet.has(mapped) || deletedFileSet.has(m);
-        }));
-    if (!isTouched) continue;
+    if (
+      !isResolvedEligible(baseFinding, mappedFile, changedFileSet, deletedFileSet, headCycleSets, reverseRenameMap)
+    ) {
+      continue;
+    }
 
-    if (baseFinding.ruleId === 'SOLID-D01') {
-      const members = baseFinding.metrics?.cycleMembers ?? [baseFinding.file];
-      if (isBaseCycleStillPresent(members, headCycleSets, reverseRenameMap)) continue;
+    const frKey = `${mappedFile}::${baseFinding.ruleId}`;
+    if (baseFinding.ruleId !== 'SOLID-D01') {
+      const netReduction = (baseCountByFileRule.get(frKey) ?? 0) - (headCountByFileRule.get(frKey) ?? 0);
+      if (netReduction <= 0 || (celebratedByFileRule.get(frKey) ?? 0) >= netReduction) continue;
     }
 
     const remappedKey = remapBaseFingerprint(baseFinding, reverseRenameMap);
-    if ((headKeyCounts.get(remappedKey) ?? 0) > 0) continue;
-    if (seenResolved.has(remappedKey)) continue;
+    if ((headKeyCounts.get(remappedKey) ?? 0) > 0 || seenResolved.has(remappedKey)) continue;
     seenResolved.add(remappedKey);
+
+    if (baseFinding.ruleId !== 'SOLID-D01') {
+      celebratedByFileRule.set(frKey, (celebratedByFileRule.get(frKey) ?? 0) + 1);
+    }
 
     resolved.push({
       ruleId: baseFinding.ruleId,

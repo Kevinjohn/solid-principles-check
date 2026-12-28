@@ -41,8 +41,10 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
   }));
 
   const results = result.findings.map((finding) => {
-    const startLine = Math.max(1, finding.line || 1);
-    const endLine = Math.max(startLine, finding.endLine || startLine);
+    const rawLine = Number(finding.line);
+    const startLine = Number.isFinite(rawLine) ? Math.max(1, Math.trunc(rawLine)) : 1;
+    const rawEnd = Number(finding.endLine);
+    const endLine = Number.isFinite(rawEnd) ? Math.max(startLine, Math.trunc(rawEnd)) : startLine;
     const textParts = [finding.message];
     if (finding.minimalRefactor) {
       textParts.push(`Suggestion: ${finding.minimalRefactor}`);

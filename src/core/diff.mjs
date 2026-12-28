@@ -343,6 +343,11 @@ export async function resolveScope({ repoRoot, diffSpec = null, scanAll = false,
     return buildFullScanScope({ gitRoot, rootForFiles, targetPrefix, allFiles });
   }
 
+  const trimmedDiffSpec = typeof diffSpec === 'string' ? diffSpec.trim() : null;
+  if (trimmedDiffSpec === 'HEAD' || trimmedDiffSpec === 'WORKTREE') {
+    return resolveWorktreeDiffScope({ gitRoot, targetPrefix, ignorePatterns });
+  }
+
   if (diffSpec) {
     return resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatterns });
   }

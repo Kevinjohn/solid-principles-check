@@ -6,20 +6,29 @@ const CANDIDATE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mj
 
 const JS_TO_TS_SWAPS = [
   ['.js', ['.ts', '.tsx', '.js', '.jsx']],
-  ['.mjs', ['.mts', '.mjs']],
-  ['.cjs', ['.cts', '.cjs']],
+  ['.mjs', ['.mts', '.ts', '.tsx', '.mjs']],
+  ['.cjs', ['.cts', '.ts', '.tsx', '.cjs']],
   ['.jsx', ['.tsx', '.jsx']],
 ];
 
 function probeCandidate(rawTarget, repoFileSet) {
   const normalized = normalizePath(rawTarget);
-  if (repoFileSet.has(normalized)) {
-    return normalized;
+  const cleaned = normalized.replace(/\/+$/, '');
+  if (cleaned === '.' || cleaned === '') {
+    for (const ext of CANDIDATE_EXTENSIONS) {
+      const rootIndex = `index${ext}`;
+      if (repoFileSet.has(rootIndex)) return rootIndex;
+    }
+    return null;
+  }
+
+  if (repoFileSet.has(cleaned)) {
+    return cleaned;
   }
 
   for (const [ext, replacements] of JS_TO_TS_SWAPS) {
-    if (normalized.endsWith(ext)) {
-      const stem = normalized.slice(0, -ext.length);
+    if (cleaned.endsWith(ext)) {
+      const stem = cleaned.slice(0, -ext.length);
       for (const candidateExt of replacements) {
         const candidate = `${stem}${candidateExt}`;
         if (repoFileSet.has(candidate)) {
@@ -30,12 +39,12 @@ function probeCandidate(rawTarget, repoFileSet) {
   }
 
   for (const ext of CANDIDATE_EXTENSIONS) {
-    const direct = `${normalized}${ext}`;
+    const direct = `${cleaned}${ext}`;
     if (repoFileSet.has(direct)) return direct;
   }
 
   for (const ext of CANDIDATE_EXTENSIONS) {
-    const indexFile = `${normalized}/index${ext}`;
+    const indexFile = `${cleaned}/index${ext}`;
     if (repoFileSet.has(indexFile)) return indexFile;
   }
 
@@ -129,7 +138,7 @@ function extractPackageImportTarget(val) {
   if (typeof val === 'string') return [val];
   if (val && typeof val === 'object') {
     const out = [];
-    for (const key of ['types', 'import', 'node', 'default', 'require']) {
+    for (const key of ['import', 'node', 'default', 'require', 'types']) {
       if (key in val) {
         out.push(...extractPackageImportTarget(val[key]));
       }
@@ -153,6 +162,28 @@ function probeWorkspaceSourceTarget(pkgDir, rawTarget, repoFileSet) {
     if (hit) return hit;
   }
   return null;
+}
+
+function buildWorkspaceExportsMap(pkg) {
+  const exportsMap = {};
+  if (typeof pkg.exports === 'string') {
+    exportsMap['.'] = [pkg.exports];
+  } else if (pkg.exports && typeof pkg.exports === 'object') {
+    const keys = Object.keys(pkg.exports);
+    if (keys.length > 0 && keys.every((k) => !k.startsWith('.'))) {
+      const targets = extractPackageImportTarget(pkg.exports);
+      if (targets.length > 0) exportsMap['.'] = targets;
+    } else {
+      for (const [sub, val] of Object.entries(pkg.exports)) {
+        if (sub.startsWith('.')) exportsMap[sub] = extractPackageImportTarget(val);
+      }
+    }
+  }
+  const fallbackEntries = [pkg.source, pkg.module, pkg.main, 'src/index.ts', 'src/index.js', 'index.ts', 'index.js'].filter(
+    Boolean,
+  );
+  if (!exportsMap['.']) exportsMap['.'] = fallbackEntries;
+  return exportsMap;
 }
 
 function parsePackageMetadata(sourceMap, repoFileSet) {
@@ -186,19 +217,7 @@ function parsePackageMetadata(sourceMap, repoFileSet) {
     }
 
     if (pkgDir && typeof pkg.name === 'string' && pkg.name.trim()) {
-      const exportsMap = {};
-      if (typeof pkg.exports === 'string') {
-        exportsMap['.'] = [pkg.exports];
-      } else if (pkg.exports && typeof pkg.exports === 'object') {
-        for (const [sub, val] of Object.entries(pkg.exports)) {
-          if (sub.startsWith('.')) exportsMap[sub] = extractPackageImportTarget(val);
-        }
-      }
-      const fallbackEntries = [pkg.source, pkg.module, pkg.main, 'src/index.ts', 'src/index.js', 'index.ts', 'index.js'].filter(
-        Boolean,
-      );
-      if (!exportsMap['.']) exportsMap['.'] = fallbackEntries;
-      workspacePackages.push({ name: pkg.name.trim(), pkgDir, exportsMap });
+      workspacePackages.push({ name: pkg.name.trim(), pkgDir, exportsMap: buildWorkspaceExportsMap(pkg) });
     }
   }
 

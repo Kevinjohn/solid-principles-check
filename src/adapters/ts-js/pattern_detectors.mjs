@@ -26,6 +26,19 @@ function extractEqualityComparison(expr, sourceFile) {
   return null;
 }
 
+function extractEqualityComparisons(expr, sourceFile, out = []) {
+  const inner = unwrapParens(expr);
+  if (!inner || !ts.isBinaryExpression(inner)) return out;
+  if (inner.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+    extractEqualityComparisons(inner.left, sourceFile, out);
+    extractEqualityComparisons(inner.right, sourceFile, out);
+    return out;
+  }
+  const cmp = extractEqualityComparison(inner, sourceFile);
+  if (cmp) out.push(cmp);
+  return out;
+}
+
 /**
  * Extracts `if (x === 'a') ... else if (x === 'b') ...` chains matching the same discriminant.
  * Only called on chain-head `IfStatement`s (not nested `elseStatement`s).
@@ -42,9 +55,13 @@ export function extractIfElseChain(ifNode, sourceFile) {
 
   while (curr && ts.isIfStatement(curr)) {
     endPos = curr.getEnd();
-    const cmp = extractEqualityComparison(curr.expression, sourceFile);
-    if (cmp) {
-      countsByDisc.set(cmp.discriminant, (countsByDisc.get(cmp.discriminant) ?? 0) + 1);
+    const cmps = extractEqualityComparisons(curr.expression, sourceFile);
+    const seenDiscInClause = new Set();
+    for (const cmp of cmps) {
+      if (!seenDiscInClause.has(cmp.discriminant)) {
+        seenDiscInClause.add(cmp.discriminant);
+        countsByDisc.set(cmp.discriminant, (countsByDisc.get(cmp.discriminant) ?? 0) + 1);
+      }
       if (!literalsByDisc.has(cmp.discriminant)) literalsByDisc.set(cmp.discriminant, []);
       literalsByDisc.get(cmp.discriminant).push(cmp.literal);
     }
@@ -53,14 +70,17 @@ export function extractIfElseChain(ifNode, sourceFile) {
 
   let bestDisc = null;
   let bestCount = 0;
+  let bestLiteralCount = 0;
   for (const [disc, count] of countsByDisc.entries()) {
-    if (count > bestCount) {
+    const litCount = literalsByDisc.get(disc)?.length ?? 0;
+    if (count > bestCount || (count === bestCount && litCount > bestLiteralCount)) {
       bestDisc = disc;
       bestCount = count;
+      bestLiteralCount = litCount;
     }
   }
 
-  if (!bestDisc || bestCount < 2) return null;
+  if (!bestDisc || (bestCount < 2 && bestLiteralCount < 2)) return null;
 
   return {
     kind: 'if-chain',

@@ -94,16 +94,25 @@ export function listGitVisibleFiles(gitRoot, ignorePatterns = [], targetPrefix =
 
 export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPrefix = '') {
   const safeRef = validateRefName(commitRef);
-  const args = ['ls-tree', '-r', '-z', '--name-only', safeRef];
+  const args = ['ls-tree', '-r', '-z', safeRef];
   if (targetPrefix) {
     args.push('--', targetPrefix.replace(/\/$/, ''));
   }
   const out = runGit(gitRoot, args, { allowFailure: false });
-  return out
-    .split('\0')
-    .map((p) => normalizePath(p))
-    .filter((file) => file && !matchesAnyGlob(file, ignorePatterns))
-    .sort();
+  const files = [];
+  for (const record of out.split('\0')) {
+    if (!record) continue;
+    const tabIdx = record.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const mode = record.slice(0, record.indexOf(' '));
+    if (!mode.startsWith('100')) continue;
+    const file = normalizePath(record.slice(tabIdx + 1));
+    if (file && !matchesAnyGlob(file, ignorePatterns)) {
+      files.push(file);
+    }
+  }
+  files.sort();
+  return files;
 }
 
 /**

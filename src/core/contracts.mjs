@@ -20,11 +20,11 @@ function lookupInFileRecursive(fileIR, targetName, headIR, visited, depth) {
     const nextFile = headIR.byPath.get(reExp.resolvedPath);
     if (!nextFile) continue;
 
-    if (reExp.isStar) {
+    if (reExp.isStar && !reExp.namespaceAlias) {
       const hit = lookupInFileRecursive(nextFile, targetName, headIR, visited, depth + 1);
       if (hit) return hit;
     } else {
-      const named = reExp.names.find((n) => n.local === targetName);
+      const named = (reExp.names ?? []).find((n) => n.local === targetName);
       if (named) {
         const hit = lookupInFileRecursive(nextFile, named.imported, headIR, visited, depth + 1);
         if (hit) return hit;
@@ -35,8 +35,71 @@ function lookupInFileRecursive(fileIR, targetName, headIR, visited, depth) {
   return null;
 }
 
+function lookupNamespaceReExport(fileIR, nsName, headIR, visited, depth) {
+  if (!fileIR || fileIR.isTest || depth > 3) return null;
+  const visitKey = `${fileIR.path}::ns::${nsName}`;
+  if (visited.has(visitKey)) return null;
+  visited.add(visitKey);
+
+  for (const reExp of fileIR.reExports ?? []) {
+    const nextFile = headIR.byPath.get(reExp.resolvedPath);
+    if (!nextFile) continue;
+
+    if (reExp.namespaceAlias === nsName) {
+      return nextFile;
+    }
+    if (reExp.isStar && !reExp.namespaceAlias) {
+      const hit = lookupNamespaceReExport(nextFile, nsName, headIR, visited, depth + 1);
+      if (hit) return hit;
+    } else {
+      const named = (reExp.names ?? []).find((n) => n.local === nsName);
+      if (named) {
+        const hit = lookupNamespaceReExport(nextFile, named.imported, headIR, visited, depth + 1);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  return null;
+}
+
+function resolveQualifiedSymbol(fileIR, localName, headIR) {
+  const parts = localName.split('.');
+  if (parts.length !== 2) return null;
+  const [nsName, memberName] = parts;
+  if (!nsName || !memberName) return null;
+
+  const visited = new Set();
+
+  for (const reExp of fileIR.reExports ?? []) {
+    if (reExp.namespaceAlias !== nsName || !reExp.resolvedPath) continue;
+    const targetFile = headIR.byPath.get(reExp.resolvedPath);
+    const hit = lookupInFileRecursive(targetFile, memberName, headIR, visited, 0);
+    if (hit) return hit;
+  }
+
+  for (const imp of fileIR.imports) {
+    if (!imp.resolvedPath || !imp.bindings.includes(nsName)) continue;
+    const targetFile = headIR.byPath.get(imp.resolvedPath);
+    if (!targetFile) continue;
+
+    const alias = imp.bindingAliases?.[nsName];
+    const nsFile = alias === undefined ? targetFile : lookupNamespaceReExport(targetFile, alias, headIR, new Set(), 0);
+    if (!nsFile) continue;
+
+    const hit = lookupInFileRecursive(nsFile, memberName, headIR, visited, 0);
+    if (hit) return hit;
+  }
+
+  return null;
+}
+
 export function resolveSymbolInScope(fileIR, localName, headIR) {
   if (!fileIR || !localName) return null;
+
+  if (localName.includes('.')) {
+    return resolveQualifiedSymbol(fileIR, localName, headIR);
+  }
 
   // 1. Defined locally in the same file
   const localIface = fileIR.interfaces.find((i) => i.name === localName);

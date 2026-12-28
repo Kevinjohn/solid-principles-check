@@ -227,6 +227,18 @@ function analyzePropertyMember(member, state, ctx) {
   for (const amb of initInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.${fieldName}` });
 }
 
+function analyzeStaticBlockMember(member, state, ctx) {
+  if (!member.body) return;
+  const { sourceFile, importedBindingSet, importByBinding, switches, ambientCouplings } = ctx;
+  const { className, classInstantiations, classImportsUsed } = state;
+
+  const bodyInfo = analyzeMethodBody(member.body, sourceFile, [], importedBindingSet, importByBinding);
+  for (const impId of bodyInfo.importedUsed) classImportsUsed.add(impId);
+  for (const inst of bodyInfo.instantiations) classInstantiations.push({ ...inst, inMethod: 'static' });
+  for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: `${className}.static` });
+  for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.static` });
+}
+
 function buildTypedFieldUsages(fieldTypes, fieldMemberReads) {
   const usages = [];
   for (const [field, typeName] of fieldTypes.entries()) {
@@ -238,7 +250,7 @@ function buildTypedFieldUsages(fieldTypes, fieldMemberReads) {
   return usages;
 }
 
-function recordAbstractClassInterface(node, className, extendsName, classIsExported, state, ctx) {
+function recordAbstractClassInterface({ node, className, extendsName, implementsNames, classIsExported, state, ctx }) {
   const { sourceFile, interfaces } = ctx;
   const contractMethods = [...new Set(state.methods.filter((m) => !m.isPrivate && !m.isStatic).map((m) => m.name))];
   const contractProps = state.fields.filter((f) => !f.startsWith('#'));
@@ -247,7 +259,7 @@ function recordAbstractClassInterface(node, className, extendsName, classIsExpor
     line: getLineNumber(sourceFile, node.getStart(sourceFile)),
     endLine: getLineNumber(sourceFile, node.getEnd()),
     exported: classIsExported,
-    extendsNames: extendsName ? [extendsName] : [],
+    extendsNames: [...(extendsName ? [extendsName] : []), ...implementsNames],
     methods: contractMethods,
     optionalMethods: [],
     properties: contractProps,
@@ -282,6 +294,8 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>', explicit
       analyzePropertyMember(member, state, ctx);
     } else if (ts.isConstructorDeclaration(member)) {
       analyzeConstructorMember(member, state, ctx);
+    } else if (ts.isClassStaticBlockDeclaration(member)) {
+      analyzeStaticBlockMember(member, state, ctx);
     } else if (
       (ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) &&
       member.name
@@ -324,6 +338,6 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>', explicit
   });
 
   if (isAbstract) {
-    recordAbstractClassInterface(node, className, extendsName, classIsExported, state, ctx);
+    recordAbstractClassInterface({ node, className, extendsName, implementsNames, classIsExported, state, ctx });
   }
 }

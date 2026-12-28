@@ -218,7 +218,7 @@ runs:
         echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
 
     - name: Post or update sticky PR comment
-      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && steps.run.outputs.markdown_file != '' }}
+      if: ${{ inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.run.outputs.markdown_file != '' }}
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}

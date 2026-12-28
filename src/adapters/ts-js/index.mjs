@@ -29,6 +29,20 @@ import { detectMutableSingletons } from './pattern_detectors.mjs';
 
 const TS_JS_EXTENSIONS = Object.freeze(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 
+function unwrapTypeExprs(expr) {
+  let current = expr;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isTypeAssertionExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
 function detectBarrelFile(sourceFile) {
   if (sourceFile.statements.length === 0) return false;
   let hasReExport = false;
@@ -52,8 +66,8 @@ function collectExplicitExportedNames(sourceFile) {
       }
       continue;
     }
-    if (ts.isExportAssignment(stmt) && stmt.expression && ts.isIdentifier(unwrapParens(stmt.expression))) {
-      exported.add(unwrapParens(stmt.expression).text);
+    if (ts.isExportAssignment(stmt) && stmt.expression && ts.isIdentifier(unwrapTypeExprs(stmt.expression))) {
+      exported.add(unwrapTypeExprs(stmt.expression).text);
       continue;
     }
     if (
@@ -131,8 +145,11 @@ function collectExportFromStatement(stmt, sourceFile, relPath, resolverCtx, reEx
   let allNamedTypeOnly = false;
   const exportedNames = [];
   const isStar = !stmt.exportClause;
+  let namespaceAlias = null;
 
-  if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+  if (stmt.exportClause && ts.isNamespaceExport(stmt.exportClause)) {
+    namespaceAlias = stmt.exportClause.name.text;
+  } else if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
     const els = stmt.exportClause.elements;
     allNamedTypeOnly = els.length > 0 && els.every((el) => el.isTypeOnly);
     for (const el of els) {
@@ -143,7 +160,13 @@ function collectExportFromStatement(stmt, sourceFile, relPath, resolverCtx, reEx
     }
   }
 
-  if (resolvedPath) reExports.push({ resolvedPath, isStar, names: exportedNames });
+  if (resolvedPath) {
+    reExports.push(
+      namespaceAlias
+        ? { resolvedPath, isStar: false, namespaceAlias, names: [] }
+        : { resolvedPath, isStar, names: exportedNames },
+    );
+  }
   recordImport(specifier, Boolean(stmt.isTypeOnly) || allNamedTypeOnly, getLineNumber(sourceFile, stmt.getStart(sourceFile)), []);
 }
 
@@ -257,7 +280,7 @@ function recordInterfaceLike(name, members, node, sourceFile, exportedNames, int
 function findInlineCallbackArgs(callExpr) {
   const callbacks = [];
   for (const arg of callExpr.arguments ?? []) {
-    const inner = unwrapParens(arg);
+    const inner = unwrapTypeExprs(arg);
     if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
       callbacks.push(inner);
     }
@@ -349,6 +372,47 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
     });
   }
 
+  function analyzeObjectLiteralMethods(objExpr, ownerName, isExported) {
+    for (const prop of objExpr.properties) {
+      if (ts.isMethodDeclaration(prop) && prop.name && prop.body) {
+        const propName = prop.name.getText(sourceFile);
+        analyzeTopLevelFunction(prop, `${ownerName}.${propName}`, prop.getStart(sourceFile), prop.getEnd(), isExported);
+      } else if (ts.isPropertyAssignment(prop) && prop.name) {
+        const propName = prop.name.getText(sourceFile);
+        const val = unwrapTypeExprs(prop.initializer);
+        if (val && (ts.isArrowFunction(val) || ts.isFunctionExpression(val))) {
+          analyzeTopLevelFunction(val, `${ownerName}.${propName}`, prop.getStart(sourceFile), prop.getEnd(), isExported);
+        }
+      }
+    }
+  }
+
+  function analyzeTopLevelExpr(rawExpr, ownerName, startPos, endPos, isExported) {
+    const expr = unwrapTypeExprs(rawExpr);
+    if (!expr) return;
+    if (ts.isClassExpression(expr)) {
+      analyzeClassNode(expr, classCtx, ownerName, isExported);
+      return;
+    }
+    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+      const fnName = ownerName === '<default>' ? (expr.name?.text ?? '<default>') : ownerName;
+      analyzeTopLevelFunction(expr, fnName, startPos, endPos, isExported);
+      return;
+    }
+    if (ts.isCallExpression(expr)) {
+      analyzeCallCallbacks(expr, ownerName, isExported);
+      return;
+    }
+    if (ts.isConditionalExpression(expr)) {
+      analyzeTopLevelExpr(expr.whenTrue, ownerName, expr.whenTrue.getStart(sourceFile), expr.whenTrue.getEnd(), isExported);
+      analyzeTopLevelExpr(expr.whenFalse, ownerName, expr.whenFalse.getStart(sourceFile), expr.whenFalse.getEnd(), isExported);
+      return;
+    }
+    if (ts.isObjectLiteralExpression(expr)) {
+      analyzeObjectLiteralMethods(expr, ownerName, isExported);
+    }
+  }
+
   function walkTopLevel(node) {
     if (ts.isInterfaceDeclaration(node)) {
       recordInterfaceLike(node.name.text, node.members, node, sourceFile, exportedNames, interfaces);
@@ -369,13 +433,7 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
       return;
     }
     if (ts.isExportAssignment(node) && node.expression) {
-      const expr = unwrapParens(node.expression);
-      if (ts.isClassExpression(expr)) analyzeClassNode(expr, classCtx, '<default>', true);
-      else if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
-        analyzeTopLevelFunction(expr, expr.name?.text ?? '<default>', node.getStart(sourceFile), node.getEnd(), true);
-      } else if (ts.isCallExpression(expr)) {
-        analyzeCallCallbacks(expr, '<default>', true);
-      }
+      analyzeTopLevelExpr(node.expression, '<default>', node.getStart(sourceFile), node.getEnd(), true);
       return;
     }
     if (ts.isVariableStatement(node)) {
@@ -384,13 +442,7 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
         if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
         const name = decl.name.text;
         const isExported = hasExportMod || exportedNames.has(name);
-        const init = unwrapParens(decl.initializer);
-        if (ts.isClassExpression(init)) analyzeClassNode(init, classCtx, name, isExported);
-        else if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-          analyzeTopLevelFunction(init, name, decl.getStart(sourceFile), decl.getEnd(), isExported);
-        } else if (ts.isCallExpression(init)) {
-          analyzeCallCallbacks(init, name, isExported);
-        }
+        analyzeTopLevelExpr(decl.initializer, name, decl.getStart(sourceFile), decl.getEnd(), isExported);
       }
       return;
     }

@@ -1,7 +1,7 @@
 import { getDiffExcerpt } from './diff.mjs';
 
 const NON_CODE_FILE_RE =
-  /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|ini|cfg|env|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv|lock|snap)$|(?:^|\/)(?:\.gitignore|\.prettierignore|\.eslintignore|\.gitleaksignore|\.gitattributes|\.npmrc|\.nvmrc|LICENSE|Makefile|Dockerfile)$/i;
+  /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|ini|cfg|env|patch|diff|map|log|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv|lock|snap)$|(?:^|\/)(?:\.env(?:\.[^/]+)?|\.gitignore|\.prettierignore|\.eslintignore|\.gitleaksignore|\.gitattributes|\.npmrc|\.nvmrc|LICENSE|Makefile|Dockerfile)$/i;
 
 function partitionUnsupportedFiles(unsupportedChangedFiles) {
   const nonCodeChangedFiles = [];

@@ -12,16 +12,41 @@ const DEFAULT_MODELS = Object.freeze({
 
 const OPENAI_COMPLETION_TOKENS_MODEL_RE = /^(?:o1|o3|o4|gpt-5)(?:[-.]|$)/i;
 
+function sliceJsonObject(text) {
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace === -1 || lastBrace === -1 || lastBrace < firstBrace) {
+    return null;
+  }
+  return text.slice(firstBrace, lastBrace + 1);
+}
+
+function stripOuterFence(text) {
+  const openMatch = /^```(?:json)?\s*\n?/i.exec(text);
+  if (openMatch) {
+    const withoutOpen = text.slice(openMatch[0].length);
+    const closeIdx = withoutOpen.lastIndexOf('```');
+    if (closeIdx !== -1) {
+      return withoutOpen.slice(0, closeIdx).trim();
+    }
+  }
+  const anyFence = /```(?:json)?\s*([\s\S]*)```/i.exec(text);
+  return anyFence ? anyFence[1].trim() : text;
+}
+
 export function extractJsonObject(rawText) {
   const trimmed = String(rawText ?? '').trim();
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  const firstBrace = candidate.indexOf('{');
-  const lastBrace = candidate.lastIndexOf('}');
-  if (firstBrace === -1 || lastBrace === -1 || lastBrace < firstBrace) {
-    throw new Error('LLM response did not contain a valid JSON object.');
+  const candidates = [trimmed, stripOuterFence(trimmed)];
+  for (const candidate of candidates) {
+    const slice = sliceJsonObject(candidate);
+    if (!slice) continue;
+    try {
+      return JSON.parse(slice);
+    } catch {
+      // Fallback to fence-stripped candidate if outer text had stray braces.
+    }
   }
-  return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+  throw new Error('LLM response did not contain a valid JSON object.');
 }
 
 function inferProviderFromApiKey(key) {

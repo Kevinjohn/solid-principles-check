@@ -1,6 +1,9 @@
 import { createFinding } from '../core/ir.mjs';
 import { isErrorOrValueClassName } from '../core/taxonomy.mjs';
 
+const ERROR_MODULE_PATH_RE =
+  /(?:^|\/)(?:exceptions?|errors?)(?:\/|\.[^.]+$)|(?:_exception|_error|Exception|Error)\.[^.]+$/i;
+
 function findCohesionClusters(methods, minMethods) {
   const instanceMethods = methods.filter((m) => !m.isStatic);
   if (instanceMethods.length < minMethods) return [];
@@ -307,7 +310,7 @@ export const srpComplexFunctionRule = Object.freeze({
     const maxComplexity = config.thresholds.functionMaxComplexity;
 
     for (const file of headIR.files) {
-      if (file.isTest || file.isGenerated) continue;
+      if (file.isTest || file.isGenerated || file.isCompositionRoot) continue;
 
       for (const fn of file.functions) {
         const codeLines = fn.codeLines ?? 0;
@@ -315,14 +318,14 @@ export const srpComplexFunctionRule = Object.freeze({
         // Require BOTH length AND branching complexity so declarative JSX/tables don't false-positive.
         if (codeLines < maxLines || complexity < maxComplexity) continue;
 
-        findings.push(
-          createFinding({
+        findings.push({
+          ...createFinding({
             ruleId: 'SOLID-S04',
             file: file.path,
             line: fn.line,
             endLine: fn.endLine,
             symbol: fn.name,
-            worseningMetric: codeLines + complexity * 5,
+            worseningMetric: complexity,
             message: `Function "${fn.name}" has ${codeLines} code lines and cyclomatic complexity ${complexity} (thresholds: ${maxLines} lines, complexity ${maxComplexity}).`,
             whyItHurts:
               'Long, heavily-branched functions typically blend validation, state orchestration, and side effects into one untestable block.',
@@ -330,7 +333,8 @@ export const srpComplexFunctionRule = Object.freeze({
               'Extract cohesive pure sub-steps (validation, planning, mapping) so the top-level function reads as a clear coordinator.',
             metrics: { codeLines, complexity },
           }),
-        );
+          worseningMinDelta: 2,
+        });
       }
     }
 
@@ -370,7 +374,9 @@ export const srpHighFanOutRule = Object.freeze({
       }
 
       const uniqueLocalRuntimeImports = new Set(
-        file.imports.filter((imp) => !imp.isTypeOnly && imp.resolvedPath).map((imp) => imp.resolvedPath),
+        file.imports
+          .filter((imp) => !imp.isTypeOnly && imp.resolvedPath && !ERROR_MODULE_PATH_RE.test(imp.resolvedPath))
+          .map((imp) => imp.resolvedPath),
       );
       if (uniqueLocalRuntimeImports.size >= maxLocalImports) {
         findings.push(

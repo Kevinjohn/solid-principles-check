@@ -168,8 +168,10 @@ function normalizeCandidate(raw, validFileSet) {
       ? raw.ruleId.toUpperCase()
       : `SOLID-${principle}01`;
   const meta = RULE_CATALOG[ruleId];
-  const line = Math.max(1, Number(raw.line) || 1);
-  const endLine = Math.max(line, Number(raw.endLine) || line);
+  const rawLine = Number(raw.line);
+  const line = Number.isFinite(rawLine) ? Math.max(1, Math.trunc(rawLine)) : 1;
+  const rawEnd = Number(raw.endLine);
+  const endLine = Number.isFinite(rawEnd) ? Math.max(line, Math.trunc(rawEnd)) : line;
   const severity = impact === 'high' ? 'error' : impact === 'medium' ? 'warning' : 'note';
 
   return {
@@ -229,6 +231,92 @@ function wrapUntrustedPayload(label, obj) {
   return `${label}\n\n<untrusted_pr_diff>\n${JSON.stringify(obj, null, 2)}\n</untrusted_pr_diff>`;
 }
 
+function sanitizeDismissedSignals(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const sanitized = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rawLine = Number(item.line);
+    const line = Number.isFinite(rawLine) ? Math.max(1, Math.trunc(rawLine)) : 1;
+    sanitized.push({
+      ruleId: typeof item.ruleId === 'string' && item.ruleId.trim() ? item.ruleId.trim() : 'SOLID-S01',
+      file: typeof item.file === 'string' ? item.file.trim() : '',
+      line,
+      reason: typeof item.reason === 'string' ? item.reason.trim() : '',
+    });
+  }
+  return sanitized;
+}
+
+function dedupeCandidates(list) {
+  const seen = new Set();
+  const deduped = [];
+  for (const item of list) {
+    if (!item) continue;
+    const key = `${item.ruleId}::${item.file}::${item.line}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+  return deduped;
+}
+
+function buildPass1PromptLabel(scanMode, shardName = null) {
+  if (scanMode === 'all') {
+    const scope = shardName ? `subsystem shard "${shardName}"` : 'the repository';
+    return `Full-scan structural SOLID review of ${scope} (no git diff excerpts are provided in full-scan mode; evaluate findings against the provided structural metadata and mechanical signals rather than rejecting due to diffExcerpt: null):`;
+  }
+  return shardName
+    ? `Review subsystem shard "${shardName}" using the pre-indexed SOLID signals and PR diff context:`
+    : 'Review the following pre-indexed SOLID signals and PR diff context:';
+}
+
+function buildPass2PromptLabel(scanMode) {
+  if (scanMode === 'all') {
+    return 'Verify or disprove each candidate SOLID finding for this full-scan structural review (no git diff excerpts are provided in full-scan mode; verify findings against the provided structural metadata and mechanical signals rather than rejecting due to diffExcerpt: null):';
+  }
+  return 'Verify or disprove each candidate SOLID finding against the diff:';
+}
+
+function mergeSettledShardResults(shardBuilt, settled, validFileSet) {
+  const collected = [];
+  const dismissedSignals = [];
+  const allChangedFiles = [];
+  const truncatedFiles = [];
+  const failedShards = [];
+
+  for (let i = 0; i < shardBuilt.length; i += 1) {
+    allChangedFiles.push(...shardBuilt[i].payload.changedFiles);
+    truncatedFiles.push(...shardBuilt[i].truncatedFiles);
+    const outcome = settled[i];
+    if (outcome.status === 'rejected') {
+      const error = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+      failedShards.push({ name: shardBuilt[i].name, error });
+      continue;
+    }
+    const res = outcome.value;
+    for (const raw of Array.isArray(res?.candidates) ? res.candidates : []) {
+      const normalized = normalizeCandidate(raw, validFileSet);
+      if (normalized) collected.push(normalized);
+    }
+    dismissedSignals.push(...sanitizeDismissedSignals(res?.dismissedSignals));
+  }
+
+  if (failedShards.length === shardBuilt.length) {
+    const details = failedShards.map((f) => `${f.name} (${f.error})`).join('; ');
+    throw new Error(`All ${shardBuilt.length} Layer 2 subsystem shards failed: ${details}`);
+  }
+
+  return {
+    shardCount: shardBuilt.length,
+    allChangedFiles,
+    truncatedFiles,
+    rawCandidates: dedupeCandidates(collected),
+    dismissedSignals,
+    failedShards,
+  };
+}
+
 async function executePass1Shards({ baseResult, llmClient, systemPrompt, mode, maxContextChars, validFileSet }) {
   const initial = buildCompactReviewPayload(baseResult, null, maxContextChars);
   const shouldShard = mode === 'sharded-by-subsystem' || initial.truncatedFiles.length > 0;
@@ -237,16 +325,18 @@ async function executePass1Shards({ baseResult, llmClient, systemPrompt, mode, m
   if (!shards) {
     const pass1 = await llmClient.callJson({
       system: systemPrompt,
-      user: wrapUntrustedPayload('Review the following pre-indexed SOLID signals and PR diff context:', initial.payload),
+      user: wrapUntrustedPayload(buildPass1PromptLabel(baseResult.mode), initial.payload),
     });
+    const normalized = Array.isArray(pass1?.candidates)
+      ? pass1.candidates.map((c) => normalizeCandidate(c, validFileSet)).filter(Boolean)
+      : [];
     return {
       shardCount: 1,
       allChangedFiles: initial.payload.changedFiles,
       truncatedFiles: initial.truncatedFiles,
-      rawCandidates: Array.isArray(pass1?.candidates)
-        ? pass1.candidates.map((c) => normalizeCandidate(c, validFileSet)).filter(Boolean)
-        : [],
-      dismissedSignals: Array.isArray(pass1?.dismissedSignals) ? [...pass1.dismissedSignals] : [],
+      rawCandidates: dedupeCandidates(normalized),
+      dismissedSignals: sanitizeDismissedSignals(pass1?.dismissedSignals),
+      failedShards: [],
     };
   }
 
@@ -255,50 +345,24 @@ async function executePass1Shards({ baseResult, llmClient, systemPrompt, mode, m
     ...buildCompactReviewPayload(baseResult, new Set(s.files), maxContextChars),
   }));
 
-  const responses = await Promise.all(
+  const settled = await Promise.allSettled(
     shardBuilt.map((s) =>
       llmClient.callJson({
         system: systemPrompt,
-        user: wrapUntrustedPayload(
-          `Review subsystem shard "${s.name}" using the pre-indexed SOLID signals and PR diff context:`,
-          s.payload,
-        ),
+        user: wrapUntrustedPayload(buildPass1PromptLabel(baseResult.mode, s.name), s.payload),
       }),
     ),
   );
 
-  const seenCand = new Set();
-  const rawCandidates = [];
-  const dismissedSignals = [];
-  const allChangedFiles = [];
-  const truncatedFiles = [];
-
-  for (let i = 0; i < shardBuilt.length; i += 1) {
-    allChangedFiles.push(...shardBuilt[i].payload.changedFiles);
-    truncatedFiles.push(...shardBuilt[i].truncatedFiles);
-    const res = responses[i];
-    for (const raw of Array.isArray(res?.candidates) ? res.candidates : []) {
-      const normalized = normalizeCandidate(raw, validFileSet);
-      if (!normalized) continue;
-      const key = `${normalized.ruleId}::${normalized.file}::${normalized.line}`;
-      if (seenCand.has(key)) continue;
-      seenCand.add(key);
-      rawCandidates.push(normalized);
-    }
-    if (Array.isArray(res?.dismissedSignals)) {
-      dismissedSignals.push(...res.dismissedSignals);
-    }
-  }
-
-  return { shardCount: shardBuilt.length, allChangedFiles, truncatedFiles, rawCandidates, dismissedSignals };
+  return mergeSettledShardResults(shardBuilt, settled, validFileSet);
 }
 
-async function runHostileVerification({ llmClient, candidates, changedFiles, dismissedSignals }) {
+async function runHostileVerification({ llmClient, candidates, changedFiles, dismissedSignals, scanMode }) {
   const relevantFileSet = new Set(candidates.map((c) => c.file));
   const focusedFiles = changedFiles.filter((f) => relevantFileSet.has(f.file));
   const pass2 = await llmClient.callJson({
     system: HOSTILE_VERIFIER_SYSTEM_PROMPT,
-    user: wrapUntrustedPayload('Verify or disprove each candidate SOLID finding against the diff:', {
+    user: wrapUntrustedPayload(buildPass2PromptLabel(scanMode), {
       candidates: candidates.map((c, index) => ({ index, ...c })),
       changedFiles: focusedFiles.length > 0 ? focusedFiles : changedFiles,
     }),
@@ -306,7 +370,9 @@ async function runHostileVerification({ llmClient, candidates, changedFiles, dis
 
   const verdictByIndex = new Map();
   for (const v of Array.isArray(pass2?.verdicts) ? pass2.verdicts : []) {
-    verdictByIndex.set(Number(v.index), v);
+    if (!v || typeof v !== 'object') continue;
+    if (typeof v.index !== 'number' || !Number.isInteger(v.index) || v.index < 0) continue;
+    verdictByIndex.set(v.index, v);
   }
 
   const verified = [];
@@ -342,6 +408,7 @@ export function buildSkippedLlmResult(baseResult, { provider = 'auto', model = n
       verifiedCount: 0,
       disprovedCount: 0,
       truncatedFiles: [],
+      failedShards: [],
       dismissedSignals: [],
     },
   };
@@ -392,6 +459,7 @@ export async function runTwoPassReview({
       candidates: pass1Out.rawCandidates,
       changedFiles: pass1Out.allChangedFiles,
       dismissedSignals: pass1Out.dismissedSignals,
+      scanMode: baseResult.mode,
     });
     verifiedCandidates = verification.verified;
     disprovedCount = verification.disprovedCount;
@@ -424,6 +492,7 @@ export async function runTwoPassReview({
       verifiedCount: activeSemantic.length,
       disprovedCount,
       truncatedFiles: pass1Out.truncatedFiles,
+      failedShards: pass1Out.failedShards,
       dismissedSignals: pass1Out.dismissedSignals,
     },
   };

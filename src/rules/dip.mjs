@@ -196,7 +196,7 @@ export const dipConcreteVolatilityRule = Object.freeze({
         const isExternalVolatile = Boolean(
           inst.concernBucket && VOLATILE_CONCERN_BUCKETS.has(inst.concernBucket),
         );
-        const targetClassName = inst.rootIdentifier ?? inst.targetName.split('.')[0];
+        const targetClassName = inst.resolvedSymbolName ?? inst.rootIdentifier ?? inst.targetName.split('.')[0];
         const isLocalVolatile = Boolean(
           inst.resolvedTargetPath &&
             (volatileClassKeys.has(`${inst.resolvedTargetPath}::${targetClassName}`) ||
