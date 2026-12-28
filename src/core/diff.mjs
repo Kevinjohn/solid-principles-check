@@ -190,11 +190,26 @@ function collectDiffMetadata(gitRoot, diffArgs, targetPrefix) {
     ['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ...diffArgs, ...pathspecArgs],
     { allowFailure: false },
   );
-  return {
-    ...parseNameStatusZ(nameStatusRaw),
-    changedLinesByFile: parseUnifiedZeroDiff(patchRaw),
-    pathspecArgs,
-  };
+  const parsed = parseNameStatusZ(nameStatusRaw);
+  const changedLinesByFile = parseUnifiedZeroDiff(patchRaw);
+  const hasUnusualPath = parsed.changedFiles.some((file) => /[\t\n\r"\\]/.test(file));
+  for (const file of parsed.changedFiles) {
+    if (!hasUnusualPath && !/[\t\n\r"\\]/.test(file)) continue;
+    const raw = runGit(gitRoot, [
+      'diff', '--no-ext-diff', '--unified=0', ...diffArgs, '--', file,
+    ], { allowFailure: false });
+    const hunks = [];
+    changedLinesByFile.delete(file);
+    for (const line of raw.split(/\r?\n/)) {
+      const match = /^@@ .*?\+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (!match) continue;
+      const start = Number(match[1]);
+      const count = match[2] === undefined ? 1 : Number(match[2]);
+      if (count > 0) hunks.push({ start, end: start + count - 1 });
+    }
+    if (hunks.length) changedLinesByFile.set(file, hunks);
+  }
+  return { ...parsed, changedLinesByFile, pathspecArgs };
 }
 
 function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatterns }) {

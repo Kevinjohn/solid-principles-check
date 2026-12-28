@@ -131,12 +131,17 @@ test('Git snapshot reads preserve unusual POSIX path identities without shifting
   for (const [index, name] of names.entries()) {
     await fs.writeFile(path.join(root, name), `export const value${index} = ${index};\n`);
   }
+  git('add', '-A'); git('commit', '-qm', 'initial unusual names');
+  const base = git('rev-parse', 'HEAD');
+  for (const name of names) await fs.appendFile(path.join(root, name), 'export const added = true;\n');
   git('add', '-A'); git('commit', '-qm', 'unusual names');
   const commit = git('rev-parse', 'HEAD');
   const files = listFilesAtRef(root, commit);
   assert.deepEqual(new Set(files), new Set(names));
   const result = readFilesAtRefBatch(root, commit, names);
-  for (const [index, name] of names.entries()) assert.equal(result.sources.get(name), `export const value${index} = ${index};\n`);
+  for (const [index, name] of names.entries()) assert.equal(result.sources.get(name), `export const value${index} = ${index};\nexport const added = true;\n`);
+  const snapshot = await loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${commit}`, registry });
+  for (const name of names) assert.deepEqual(snapshot.scope.changedLinesByFile.get(name), [{ start: 2, end: 2 }], JSON.stringify(name));
 });
 
 test('required large and binary source omissions retain path, reason, and required status', async (t) => {
