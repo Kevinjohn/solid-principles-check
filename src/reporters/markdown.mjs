@@ -126,6 +126,9 @@ function reviewNotices(llmReview) {
     blocks.push(`- Failed review shard ${formatCodeSpan(shard.name ?? 'unknown')}: ${sanitizeText(shard.reason ?? shard.error ?? 'review failed')}`);
   }
   for (const file of llmReview.truncatedFiles ?? []) blocks.push(`- Clipped from review context: ${formatCodeSpan(file)}`);
+  for (const omission of llmReview.omissions ?? []) {
+    blocks.push('- Omitted ' + formatCodeSpan(omission.file ?? '(group)') + ' — ' + sanitizeText(omission.reason));
+  }
   for (const file of llmReview.omittedFiles ?? []) blocks.push(`- Omitted from review context: ${formatCodeSpan(file)}`);
   return blocks;
 }
@@ -228,6 +231,7 @@ export function formatMarkdownReport(result) {
     for (const block of reviewNotices(llm)) append(block, 'review');
     if (llm.dismissedSignals?.length) append(`Dismissed / Disproved Signals (${llm.dismissedSignals.length})`, 'review', false);
     for (const dismissed of llm.dismissedSignals ?? []) {
+      if (!dismissed || typeof dismissed !== 'object') continue;
       append(`- ${dismissed.ruleId ? formatRuleLink(dismissed.ruleId) : formatCodeSpan('unknown rule')}${dismissed.file ? ` ${formatCodeSpan(`${dismissed.file}:${dismissed.line ?? 1}`)}` : ''} — ${sanitizeText(dismissed.reason ?? 'disproved')}`, 'review');
     }
   }

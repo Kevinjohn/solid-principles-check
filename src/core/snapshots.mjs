@@ -3,7 +3,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import { loadConfig, mergeConfig, parseConfigJson } from './config.mjs';
 import { listFilesAtRef, readFilesAtRefBatch, resolveScope } from './diff.mjs';
-import { getGitRoot } from './git.mjs';
+import { getGitRoot, getTreeBlobsAtRef } from './git.mjs';
 import { matchesAnyGlob, normalizePath } from './glob.mjs';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -114,7 +114,7 @@ function filteredScope(scope, config, candidateFiles) {
 
 // TypeScript accepts comments, trailing commas, and arrays of base configs.
 // Follow only local names present in this snapshot, one frontier per read.
-async function readExtendedConfigs(scope, commit, files, sources, omissions) {
+async function readExtendedConfigs(scope, commit, files, sources, omissions, treeBlobs) {
   let frontier = [...sources.keys()].filter(file => /^(?:ts|js)config(?:\.[^/]+)?\.json$/i.test(path.posix.basename(file)));
   const visited = new Set(frontier);
   while (frontier.length) {
@@ -140,7 +140,7 @@ async function readExtendedConfigs(scope, commit, files, sources, omissions) {
     frontier = [...next];
     const missing = frontier.filter(file => !sources.has(file));
     if (!missing.length) continue;
-    const loaded = await readSelectedPaths(scope, commit, missing);
+    const loaded = await readSelectedPaths(scope, commit, missing, treeBlobs);
     for (const [file, text] of loaded.sources) sources.set(file, text);
     for (const file of missing) {
       if (!sources.has(file)) omissions.push({file, stage: 'read', reason: 'extended-config-source-missing', required: true});
@@ -148,8 +148,8 @@ async function readExtendedConfigs(scope, commit, files, sources, omissions) {
   }
 }
 
-async function readSelectedPaths(scope, commit, files) {
-  if (commit) return readFilesAtRefBatch(scope.gitRoot, commit, files, MAX_FILE_BYTES);
+async function readSelectedPaths(scope, commit, files, treeBlobs) {
+  if (commit) return readFilesAtRefBatch(scope.gitRoot, commit, files, MAX_FILE_BYTES, treeBlobs);
   return readWorktreeSources(scope.rootForFiles, files);
 }
 
@@ -163,14 +163,15 @@ function uniqueOmissions(items) {
   });
 }
 
-async function loadOne({ scope, side, registry, configPath, failOnOverride }) {
+async function loadOne({ scope, side, registry, configPath, failOnOverride, comparisonConfig }) {
   const commit = side === 'head' ? scope.headCommit : scope.baseCommit;
-  const files = commit ? listFilesAtRef(scope.gitRoot, commit) : scope.allFiles;
+  const treeBlobs = commit ? getTreeBlobsAtRef(scope.gitRoot, commit) : undefined;
+  const files = commit ? listFilesAtRef(scope.gitRoot, commit, [], '', treeBlobs) : scope.allFiles;
   let rawSources = new Map();
   let omissions = [];
   const rootConfigFile = !configPath && files.includes('solid.config.json') ? ['solid.config.json'] : [];
   if (commit && rootConfigFile.length) {
-    const loaded = readFilesAtRefBatch(scope.gitRoot, commit, rootConfigFile, MAX_FILE_BYTES);
+    const loaded = readFilesAtRefBatch(scope.gitRoot, commit, rootConfigFile, MAX_FILE_BYTES, treeBlobs);
     rawSources = loaded.sources;
     if (!rawSources.has('solid.config.json')) throw new Error(`Failed to load required snapshot config solid.config.json at ${commit}.`);
   } else if (!commit && rootConfigFile.length) {
@@ -179,12 +180,12 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride }) {
     if (!rawSources.has('solid.config.json')) throw new Error(`Failed to load required worktree config solid.config.json. ${loaded.omissions[0]?.reason ?? ''}`);
   }
   const rootRaw = rawSources.get('solid.config.json');
-  const rootConfig = rootRaw === undefined
+  const rootConfig = comparisonConfig ?? (rootRaw === undefined
     ? mergeConfig({}, failOnOverride === undefined ? {} : { failOn: failOnOverride })
-    : mergeConfig({ ...parseConfigJson(rootRaw, 'solid.config.json'), layers: [] }, failOnOverride === undefined ? {} : { failOn: failOnOverride });
+    : mergeConfig({ ...parseConfigJson(rootRaw, 'solid.config.json'), layers: [] }, failOnOverride === undefined ? {} : { failOn: failOnOverride }));
   const metadataFiles = files.filter((file) => !(configPath && path.posix.basename(file) === 'solid.config.json') && META_FILE.test(path.posix.basename(file)) && file !== 'solid.config.json' && !matchesAnyGlob(file, rootConfig.ignore));
   if (commit && metadataFiles.length) {
-    const loaded = readFilesAtRefBatch(scope.gitRoot, commit, metadataFiles, MAX_FILE_BYTES);
+    const loaded = readFilesAtRefBatch(scope.gitRoot, commit, metadataFiles, MAX_FILE_BYTES, treeBlobs);
     for (const [file, source] of loaded.sources) rawSources.set(file, source);
     for (const file of loaded.skippedLargeFiles ?? []) omissions.push({ file, reason: 'large-file', stage: 'read', required: true });
     for (const file of loaded.skippedBinaryFiles ?? []) omissions.push({ file, reason: 'binary-file', stage: 'read', required: true });
@@ -198,13 +199,18 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride }) {
     for (const file of metadataFiles) if (path.posix.basename(file) === 'solid.config.json' && !rawSources.has(file)) throw new Error(`Failed to load required nested config ${file}.`);
     omissions.push(...loaded.omissions.map((item) => ({ ...item, required: true })));
   }
-  const loadedConfig = await configForSnapshot({ root: scope.rootForFiles, files, rawSources, configPath, failOnOverride });
+  const loadedConfig = comparisonConfig ? { config: comparisonConfig } : await configForSnapshot({ root: scope.rootForFiles, files, rawSources, configPath, failOnOverride });
   const { scope: ownScope, ignoredFiles } = filteredScope({ ...scope, allFiles: files }, loadedConfig.config, files);
   omissions.push(...ignoredFiles.map((file) => ({ file, reason: 'ignored-by-policy', stage: 'selection' })));
   const includedFiles = new Set(ownScope.allFiles);
   const sources = new Map([...rawSources].filter(([file]) => includedFiles.has(file)));
   const sourceCandidates = ownScope.allFiles.filter(file => registry.canAnalyzeFile(file) && !sources.has(file));
-  const loadedSources = await readSelectedPaths(scope, commit, sourceCandidates);
+  // Declaration files participate in the project checker even when they are
+  // excluded as standalone review targets. Respect all other ignore patterns.
+  const sourceIgnore = loadedConfig.config.ignore.filter(pattern => !['**/*.d.ts', '**/*.d.mts', '**/*.d.cts'].includes(pattern));
+  const declarations = ignoredFiles.filter(file => /\.d\.[cm]?ts$/i.test(file) && !matchesAnyGlob(file, sourceIgnore));
+  sourceCandidates.push(...declarations);
+  const loadedSources = await readSelectedPaths(scope, commit, sourceCandidates, treeBlobs);
   for (const [file, source] of loadedSources.sources) sources.set(file, source);
   for (const file of loadedSources.skippedLargeFiles ?? []) omissions.push({ file, reason: 'large-file', stage: 'read', required: true });
   for (const file of loadedSources.skippedBinaryFiles ?? []) omissions.push({ file, reason: 'binary-file', stage: 'read', required: true });
@@ -212,7 +218,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride }) {
   for (const file of sourceCandidates) {
     if (!sources.has(file) && !omissions.some((item) => item.file === file)) omissions.push({ file, reason: 'snapshot-source-missing', stage: 'read', required: true });
   }
-  await readExtendedConfigs(scope, commit, includedFiles, sources, omissions);
+  await readExtendedConfigs(scope, commit, includedFiles, sources, omissions, treeBlobs);
   omissions = uniqueOmissions(omissions);
   return {
     snapshot: {
@@ -261,6 +267,12 @@ export async function loadSnapshots({ resolvedRoot, diffSpec, scanAll, configPat
   const baseResult = scope.mode === 'diff' && scope.baseCommit
     ? await loadOne({ scope, side: 'base', registry, configPath, failOnOverride })
     : null;
+  if (baseResult && JSON.stringify(baseResult.snapshot.config.ignore) !== JSON.stringify(headResult.snapshot.config.ignore)) {
+    const reference = await loadOne({
+      scope, side: 'base', registry, configPath, failOnOverride, comparisonConfig: headResult.snapshot.config,
+    });
+    baseResult.snapshot.reference = reference.snapshot;
+  }
   if (scope.targetPrefix && !headResult.snapshot.files.some((file) => file.startsWith(scope.targetPrefix)) && !baseResult?.snapshot.files.some((file) => file.startsWith(scope.targetPrefix))) {
     throw new Error(`Target "${scope.targetPrefix.slice(0, -1)}" does not exist in either selected snapshot.`);
   }

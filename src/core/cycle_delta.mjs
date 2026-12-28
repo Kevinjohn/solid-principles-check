@@ -1,3 +1,4 @@
+import { applyDepartures } from './departures.mjs';
 import { findShortestCycleWitness } from './graph.mjs';
 
 function edgeKey(from, to) {
@@ -6,12 +7,22 @@ function edgeKey(from, to) {
 
 // Keep directed edges, not just component membership. A component can absorb another
 // cycle without breaking its old witness, or keep its vertices while losing an edge.
-export function compareCycles(before, after, renamed, changedFiles) {
+function atEdge(item, edge) {
+  const { departure, ...clean } = item;
+  return { ...clean, file: edge.from, line: edge.line, endLine: edge.line };
+}
+
+function exceptionAt(item, edge, snapshot) {
+  return applyDepartures([atEdge(item, edge)], snapshot.ir.byPath, snapshot.config.departures)
+    .suppressed[0]?.departure;
+}
+
+export function compareCycles(before, after, {renamed, changedFiles, base, head}) {
   const map = file => renamed.get(file) ?? file;
   const previousEdges = new Map();
   for (const finding of before) {
-    for (const { from, to } of finding.metrics.edges) {
-      previousEdges.set(edgeKey(map(from), map(to)), finding);
+    for (const { from, to, line } of finding.metrics.edges) {
+      previousEdges.set(edgeKey(map(from), map(to)), { finding, edge: {from, to, line} });
     }
   }
 
@@ -22,20 +33,27 @@ export function compareCycles(before, after, renamed, changedFiles) {
     const { edges } = finding.metrics;
     const fresh = [];
     const retained = new Set();
+    const changes = [];
     for (const edge of edges) {
       const key = edgeKey(edge.from, edge.to);
       currentEdges.add(key);
       const old = previousEdges.get(key);
-      if (old) retained.add(old);
-      else fresh.push(edge);
-    }
-    const priorExemption = [...retained].find(old => old.departure);
-    if (!fresh.length) {
-      if (priorExemption && !finding.departure) {
-        added.push({ ...finding, delta: 'reactivated', previousDeparture: priorExemption.departure });
-      } else if (finding.departure && [...retained].some(old => !old.departure)) {
-        added.push(finding);
+      if (!old) {
+        fresh.push(edge);
+        continue;
       }
+      retained.add(old.finding);
+      const prior = exceptionAt(old.finding, old.edge, base);
+      const current = exceptionAt(finding, edge, head);
+      if (Boolean(prior) !== Boolean(current)) {
+        const anchored = atEdge(finding, edge);
+        changes.push(prior ? { ...anchored, delta: 'reactivated', previousDeparture: prior } : anchored);
+      }
+    }
+    if (!fresh.length) {
+      // A component is reported once. An uncovered edge takes precedence.
+      const change = changes.find(item => item.delta === 'reactivated') ?? changes[0];
+      if (change) added.push(change);
       continue;
     }
 

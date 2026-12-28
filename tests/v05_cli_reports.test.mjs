@@ -180,3 +180,23 @@ test('Warning thresholds count hidden warnings and never treat advisory filters 
     assert.equal(filterCheckResult({...report,failOn},{principles:['S']}).filters.hiddenBlockers,want);
   }
 });
+
+test('Explicit empty options are errors and prepare can write a would-fail report', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-option-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  for (const arg of ['--diff=', '--fail-on=', '--diff=  ']) {
+    const run = cli(['check', '--target', root, arg]);
+    assert.equal(run.status,2,run.stderr);
+    assert.match(run.stderr,/empty option/i);
+  }
+  await fs.writeFile(path.join(root,'a.ts'),'import "./b"');
+  await fs.writeFile(path.join(root,'b.ts'),'import "./a"');
+  const out=path.join(root,'bundle.json');
+  const run=cli(['prepare','--all','--target',root,'--fail-on','error','--out',out]);
+  assert.equal(run.status,0,run.stderr);
+  assert.equal(run.stdout,'');
+  const result=JSON.parse(await fs.readFile(out,'utf8'));
+  assert.equal(result.shouldFail,true);
+  assert.equal(result.exitCode,1);
+  assert.equal(result.prepareContext.schemaVersion,'1.0');
+});

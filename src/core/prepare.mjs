@@ -104,7 +104,7 @@ function groupSubsystems(files) {
   return subsystems;
 }
 
-export function buildPrepareContext({ scope, headIR, headSources, unsupportedChangedFiles, summary, findings }) {
+export function buildPrepareContext({ scope, headIR, headSources, unsupportedChangedFiles, summary, findings, analysisStatus }) {
   const { nonCodeChangedFiles, unsupportedCodeFiles } = partitionUnsupportedFiles(unsupportedChangedFiles);
   const changed = new Set(scope.mode === 'all' ? scope.allFiles : scope.changedFiles);
   const byFile = new Map();
@@ -114,7 +114,8 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
     byFile.get(item.file).push(item);
   }
   const changedContext = Object.create(null);
-  const omittedFiles = [];
+  const omittedFiles = findings.filter(item => !item.file.startsWith(scope.targetPrefix))
+    .map(item => ({file: item.file, reason: 'outside-target'}));
   const production = [];
   for (const file of new Set([...byFile.keys(), ...changed])) {
     const ir = headIR.byPath.get(file);
@@ -133,7 +134,9 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
     changedContext[file] = buildFileContextEntry(file, ir, scope, excerpt);
   }
   const contextPaths = Object.keys(changedContext);
-  const recommendedReviewMode = !summary.totalActive ? 'skip-clean'
+  const recommendedReviewMode = analysisStatus === 'incomplete' ? 'skip-incomplete'
+    : analysisStatus === 'unsupported' ? 'skip-unsupported'
+    : !summary.totalActive ? 'skip-clean'
     : contextPaths.length > 15 ? 'sharded-by-subsystem' : 'single-pass';
   return {
     schemaVersion: '1.0',

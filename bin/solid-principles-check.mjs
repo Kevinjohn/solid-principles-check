@@ -136,7 +136,7 @@ async function writeReports(viewResult, machineResult, primaryFormat, values, { 
 const COMMAND_OPTIONS = {
   check: new Set(['target', 'diff', 'all', 'config', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'help']),
   review: new Set(['target', 'diff', 'all', 'config', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'provider', 'model', 'api-key', 'base-url', 'force-llm', 'allow-missing-key', 'help']),
-  prepare: new Set(['target', 'diff', 'all', 'config', 'fail-on', 'help']),
+  prepare: new Set(['target', 'diff', 'all', 'config', 'fail-on', 'out', 'help']),
   init: new Set(['target', 'force', 'help']),
   explain: new Set(['help']),
   rules: new Set(['help']),
@@ -203,6 +203,9 @@ function withoutSourceBundle({ prepareContext, reviewPolicy, ...report }) {
 }
 
 async function runAnalysisCommand(command, values) {
+  for (const [option, value] of Object.entries(values)) {
+    if (typeof value === 'string' && !value.trim()) throw new Error('Empty option --' + option + ' is invalid.');
+  }
   if (values.all && values.diff) {
     process.stderr.write('Cannot combine --all with --diff. Choose one scope.\n');
     process.exitCode = 2;
@@ -254,6 +257,7 @@ async function runAnalysisCommand(command, values) {
     });
     // Persistence failures are command errors, never provider failures.
     mechanical = report;
+    process.exitCode = report.exitCode;
   };
   let reviewed;
   try {
@@ -278,7 +282,6 @@ async function runAnalysisCommand(command, values) {
   await writeReports(view, reviewed, primaryFormat, values, { color, writeSideFiles: false });
   if (values['markdown-out']) await writeOutput(values['markdown-out'], formatReport('markdown', view));
   process.exitCode = mechanical.exitCode;
-
 }
 
 async function main() {

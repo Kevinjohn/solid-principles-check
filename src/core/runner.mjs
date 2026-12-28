@@ -37,10 +37,32 @@ function policyAt(snapshot, instant) {
   snapshot.config = { ...snapshot.config, departures: snapshot.config.departures.filter(dep => !expired(dep)) };
 }
 
-function coverageFor(snapshot, side) {
+function requiredSources(snapshot, prefix) {
+  const relevant = new Set(snapshot.files.filter(file => file.startsWith(prefix)));
+  for (const file of relevant) {
+    for (const imp of snapshot.ir.byPath.get(file)?.imports ?? []) {
+      if (imp.resolvedPath) relevant.add(imp.resolvedPath);
+    }
+  }
+  return relevant;
+}
+
+function coverageFor(snapshot, side, prefix) {
   if (!snapshot) return [];
-  const omissions = snapshot.omissions.map(item => ({ ...item, side }));
+  const relevant = requiredSources(snapshot, prefix);
+  const projectApplies = item => {
+    if (!prefix) return true;
+    const directory = path.posix.dirname(item.file);
+    if (directory === '.' || prefix.startsWith(directory + '/')) return true;
+    return [...relevant].some(file => file.startsWith(directory + '/'));
+  };
+  const omissions = snapshot.omissions.filter(item =>
+    relevant.has(item.file) || item.file.startsWith(prefix) ||
+    ((item.stage === 'project-config' || item.stage === 'project') && projectApplies(item)) ||
+    (/\.json$/i.test(item.file) && prefix.startsWith(path.posix.dirname(item.file) + '/'))
+  ).map(item => ({ ...item, side }));
   for (const file of snapshot.ir.files) {
+    if (!relevant.has(file.path)) continue;
     const add = (reason, stage, required, extra = {}) => {
       omissions.push({ file: file.path, side, stage, reason, required, ...extra });
     };
@@ -55,9 +77,11 @@ function coverageFor(snapshot, side) {
     for (const imp of file.imports) {
       if (imp.resolvedPath || !(imp.specifier?.startsWith('.') || imp.isLocalAlias)) continue;
       const typePolicy = snapshot.config.layers.some(layer => layer.disallowTypes?.length);
-      if (imp.isTypeOnly && !typePolicy) continue;
+      const contract = file.classes.some(cls => [cls.extendsName, ...cls.implementsNames]
+        .some(name => name && imp.bindings.includes(name.split('.')[0])));
+      if (imp.isTypeOnly && !typePolicy && !contract) continue;
       const extension = path.posix.extname(imp.specifier);
-      if (extension && !/^\.[cm]?[jt]sx?$/i.test(extension) && !imp.isLocalAlias) continue;
+      if (/^\.(?:css|s[ac]ss|less|svg|json|wasm|png|jpe?g|gif|webp|html|txt|md|woff2?)$/i.test(extension)) continue;
       add('unresolved-local-import', 'resolution', true, { line: imp.line, specifier: imp.specifier });
     }
   }
@@ -89,7 +113,11 @@ function departurePolicy(head, disabledRuleIds, inTarget) {
 
 function coverageStatus({ head, base, scope, registry, rules }) {
   const inTarget = file => file.startsWith(scope.targetPrefix);
-  const omissions = [...coverageFor(head, 'head'), ...coverageFor(base, 'base')];
+  const omissions = [
+    ...coverageFor(head, 'head', scope.targetPrefix),
+    ...coverageFor(base, 'base', scope.targetPrefix),
+    ...coverageFor(base?.reference, 'base-with-head-policy', scope.targetPrefix).filter(item => item.required),
+  ];
   const supportedRules = rules.filter(rule => head.config.rules[rule.id] !== 'off').map(rule => rule.id);
   for (const omission of omissions) {
     if (omission.required) omission.affectedRules = supportedRules;
@@ -131,6 +159,10 @@ export async function runSolidCheck({
       : headTime);
     policyAt(base, baseTime);
     await analyzeSnapshot(base, scope.rootForFiles, registry);
+    if (base.reference) {
+      base.reference.config = head.config;
+      await analyzeSnapshot(base.reference, scope.rootForFiles, registry);
+    }
   }
   await analyzeSnapshot(head, scope.rootForFiles, registry);
   const { coverage, analysisStatus, unsupported } = coverageStatus({ head, base, scope, registry, rules });
@@ -173,7 +205,7 @@ export async function runSolidCheck({
     result.reviewPolicy = departurePolicy(head, disabledRuleIds, inTarget);
     result.prepareContext = buildPrepareContext({
       scope: { ...scope, allFiles: scope.allFiles.filter(inTarget), changedFiles, deletedFiles, renameMap }, headIR: head.ir, headSources: head.sources,
-      unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings,
+      unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings, analysisStatus,
     });
   }
   Object.defineProperty(result, '_departureContext', {

@@ -10,20 +10,22 @@ export function sorted(items) {
     a.line - b.line || a.ruleId.localeCompare(b.ruleId) || a.id.localeCompare(b.id));
 }
 
-function identity(item, renames) {
+function identity(item, renames, classes) {
   const map = path => renames?.get(path) ?? path;
   const target = item.metrics?.target;
   let symbol = item.symbol === item.file ? map(item.file) : item.symbol;
+  const cls = classes?.get(item.file);
+  if (cls && (symbol === cls.from || symbol?.startsWith(cls.from + '.'))) symbol = cls.to + symbol.slice(cls.from.length);
   let detail = item.detailKey;
   if (item.ruleId === 'SOLID-D02') detail = [item.metrics.scopeRoot, item.metrics.kind, map(target)];
   if (item.ruleId === 'SOLID-D04') symbol = detail = map(target);
   return JSON.stringify([item.ruleId, map(item.file), symbol, detail]);
 }
 
-function grouped(items, renames) {
+function grouped(items, renames, classes) {
   const buckets = new Map();
   for (const item of items) {
-    const key = identity(item, renames);
+    const key = identity(item, renames, classes);
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push(item);
   }
@@ -75,6 +77,7 @@ function pair(oldItems, items, base, head, scope) {
     if (!byLine.has(line)) byLine.set(line, []);
     byLine.get(line).push(item);
   }
+  for (const list of byLine.values()) list.reverse();
   const remaining = new Set(oldItems);
   const pairs = [];
   const unmatched = [];
@@ -124,10 +127,13 @@ function policyChanges(old, updated) {
 function annotate(item, scope, touched) {
   const candidates = [item.file, item.metrics?.target, item.metrics?.contractFile, ...(item.metrics?.cycleMembers ?? [])];
   const direct = [...new Set(candidates.filter(path => touched.has(path)))];
-  const files = direct.length ? direct : [...touched];
+  const changedResolution = item.metrics?.previousBoundary &&
+    item.metrics.previousBoundary.target !== item.metrics.target;
+  const inputs = changedResolution ? [...touched].filter(file => /\.json$/i.test(file)) : [];
+  const files = direct.length ? [...new Set([...direct, ...inputs])] : [...touched];
   const from = scope.renameMap.get(item.file);
   const kind = item.delta === 'reactivated' ? 'exception' : from ? 'move' :
-    direct.includes(item.file) ? 'source' : 'dependency';
+    direct.includes(item.file) && !changedResolution ? 'source' : 'dependency';
   return { ...item, cause: { kind, files, ...(from ? { from } : {}),
     ...(!direct.length && files.length > 1 ? { attribution: 'candidate paths' } : {}) } };
 }
@@ -136,6 +142,29 @@ function isSymbolRename(old, items, base, head) {
   const prior = sourceLine(base,old).replaceAll(old.symbol, '<binding>');
   return items.some(item => item.ruleId === old.ruleId && item.symbol &&
     prior === sourceLine(head,item).replaceAll(item.symbol, '<binding>'));
+}
+
+// A unique class declaration rename preserves the identity of its methods.
+// Keep the original symbol on resolved records, and refuse ambiguous matches.
+function classRenames(base, head, scope) {
+  const names = new Map();
+  for (const file of scope.changedFiles) {
+    const source = scope.renameMap.get(file) ?? file;
+    const before = base.ir.byPath.get(source)?.classes;
+    const after = head.ir.byPath.get(file)?.classes;
+    if (!before?.length || !after?.length) continue;
+    const oldNames = new Set(before.map(cls => cls.name));
+    const newNames = new Set(after.map(cls => cls.name));
+    const removed = before.filter(cls => !newNames.has(cls.name));
+    const added = after.filter(cls => !oldNames.has(cls.name));
+    if (removed.length !== 1 || added.length !== 1) continue;
+    const original = base.sources.get(source);
+    const edited = head.sources.get(file);
+    if (original.replaceAll(removed[0].name, added[0].name) === edited) {
+      names.set(source, { from: removed[0].name, to: added[0].name });
+    }
+  }
+  return names;
 }
 
 export function compareSnapshots({ head, base, rules, scope, complete }) {
@@ -153,22 +182,29 @@ export function compareSnapshots({ head, base, rules, scope, complete }) {
   const stable = rules.filter(rule => !rule.handlesOwnDelta);
   const old = evaluate(base, stable, base.config, context);
   const samePolicy = JSON.stringify(base.config) === JSON.stringify(head.config);
-  const reference = samePolicy ? old : evaluate(base, stable, head.config, context);
+  const referenceSnapshot = base.reference ?? base;
+  const reference = samePolicy ? old : evaluate(referenceSnapshot, stable, head.config, context);
   const current = evaluate(head, stable, head.config, { ...context, previous: base });
   const policyImpacts = samePolicy ? [] : policyChanges(old, reference);
-  const oldExemptions = grouped(old.filter(item => item.departure));
+  // The head policy establishes which sites to compare, but the old policy
+  // establishes whether each existing occurrence was active or excepted.
+  const priorById = new Map(old.map(item => [item.id, item]));
   const baseline = reference.map(item => {
-    const previous = oldExemptions.get(identity(item))?.pop();
-    return previous && !item.departure ? { ...item, departure: previous.departure } : item;
+    const previous = priorById.get(item.id);
+    return previous ? { ...item, departure: previous.departure } : item;
   });
-  const cycles = compareCycles(baseline.filter(cycle), current.filter(cycle), renamed, changedFileSet);
-  const items = cycles.added;
+  const cycles = compareCycles(baseline.filter(cycle), current.filter(cycle), {renamed, changedFiles: changedFileSet, base, head});
+  // A cycle in a diff is anchored to the triggering edge, which can differ
+  // from its full-scan anchor. Apply directives only at that final location.
+  const reanchored = cycles.added.map(({departure, ...item}) => item);
+  const classified = applyDepartures(reanchored, head.ir.byPath, head.config.departures);
+  const items = [...classified.active, ...classified.suppressed];
   const removed = cycles.removed;
-  const before = grouped(baseline.filter(item => !cycle(item)), renamed);
+  const before = grouped(baseline.filter(item => !cycle(item)), renamed, classRenames(referenceSnapshot, head, scope));
   const after = grouped(current.filter(item => !cycle(item)));
   const introduced = new Set(policyImpacts.filter(item => item.change === 'introduced').map(item => item.id));
   for (const key of new Set([...before.keys(), ...after.keys()])) {
-    const matches = pair(before.get(key) ?? [], after.get(key) ?? [], base, head, scope);
+    const matches = pair(before.get(key) ?? [], after.get(key) ?? [], referenceSnapshot, head, scope);
     for (const [item, prior] of matches.pairs) {
       const delta = transition(item, prior);
       if (delta) items.push(delta);
@@ -179,7 +215,7 @@ export function compareSnapshots({ head, base, rules, scope, complete }) {
   // Growth and coordinated-dispatch rules have a history predicate of their own.
   // Their full-scan thresholds cannot establish a fix.
   const history = rules.filter(rule => rule.handlesOwnDelta && head.config.rules[rule.id] !== 'off')
-    .flatMap(rule => rule.evaluate(context));
+    .flatMap(rule => rule.evaluate({...context, baseIR: referenceSnapshot.ir}));
   assignIdentities(history, head);
   const selected = applyDepartures(history, head.ir.byPath, head.config.departures);
   items.push(...selected.active, ...selected.suppressed);

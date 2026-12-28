@@ -344,3 +344,90 @@ test('A bounded memoizer is distinct from a mutable tenant map with a capacity l
   const result=await f.check({scanAll:true,diffSpec:null});
   assert.deepEqual(result.findings.filter(x=>x.ruleId==='SOLID-D06').map(x=>x.file),['tenants.ts']);
 });
+
+test('Cycle departures apply at the changed edge and cannot transfer between files',async t=>{
+  const ignore='// solid-ignore(SOLID-D01): planned migration\n';
+  for(const onNewEdge of [false,true]) {
+    const f=history(t,{'a.ts':(onNewEdge?'':ignore)+'import "./b"','b.ts':db});
+    f.commit({'b.ts':(onNewEdge?ignore:'')+'import "./a"'});
+    const result=await f.check();
+    assert.equal(result.exitCode,onNewEdge?0:1);
+    const [item]=onNewEdge?result.suppressed:result.findings;
+    assert.equal(item.file,'b.ts');
+    assert.equal(item.line,onNewEdge?2:1);
+    assert.deepEqual(item.metrics.witness,['b.ts','a.ts','b.ts']);
+  }
+});
+
+test('A wider policy previews old ignored debt and a new departure is visible',async t=>{
+  const layers=JSON.parse(config);
+  const f=history(t,{'solid.config.json':JSON.stringify({...layers,ignore:['src/domain/**']}),
+    'src/domain/old.ts':load,'src/infra/db.ts':db});
+  f.commit({'solid.config.json':config,'src/domain/new.ts':load});
+  const result=await f.check();
+  assert.deepEqual(result.findings.map(x=>x.file),['src/domain/new.ts']);
+  assert.deepEqual(result.policyImpacts.map(x=>x.file),['src/domain/old.ts']);
+  const departed={...layers,departures:[{id:'infra-use',rule:'SOLID-D02',reason:'migration',path:'src/domain/old.ts'}]};
+  f.commit({'solid.config.json':JSON.stringify(departed)});
+  const muted=await f.check();
+  assert.deepEqual(muted.suppressed.map(x=>x.file),['src/domain/old.ts']);
+  assert.deepEqual(muted.resolved,[]);
+});
+
+test('A narrow target requires its dependencies and ignores unrelated malformed sources',async t=>{
+  const f=history(t,{'src/domain/run.ts':'import "../lib"','src/lib.ts':db,'other/invalid.ts':'export const x = ;'});
+  const opts={repoRoot:join(f.root,'src/domain'),diffSpec:null,scanAll:true};
+  assert.equal((await f.check(opts)).exitCode,0);
+  f.put('src/lib.ts','export const y = ;');
+  assert.equal((await f.check(opts)).exitCode,2);
+  f.put('src/domain/run.ts','import "./missing.client"');
+  const missing=await f.check(opts);
+  assert.equal(missing.exitCode,2);
+  assert.deepEqual(missing.coverage.omissions.map(x=>x.specifier),['./missing.client']);
+});
+
+test('An exemption on the noncanonical edge reactivates when withdrawn',async t=>{
+  const f=history(t,{'a.ts':'import "./b"','b.ts':db});
+  f.commit({'b.ts':'// solid-ignore(SOLID-D01): migrate soon\nimport "./a"'});
+  assert.equal((await f.check()).exitCode,0);
+  f.commit({'b.ts':'import "./a"'});
+  const result=await f.check();
+  assert.equal(result.exitCode,1);
+  assert.deepEqual(result.findings.map(x=>[x.file,x.delta]),[['b.ts','reactivated']]);
+});
+
+test('Equal lines preserve distinct exception eligibility on unrelated commits',async t=>{
+  const policy=JSON.parse(config);
+  for(const layer of policy.layers) layer.scopeRoot='.';
+  const source=['import "../infra/db"','// solid-ignore(SOLID-D02): second site','import "../infra/db"'].join('\n');
+  const f=history(t,{'solid.config.json':JSON.stringify(policy),'src/domain/use.ts':source,'src/infra/db.ts':db});
+  const full=await f.check({diffSpec:null,scanAll:true});
+  assert.deepEqual(full.findings.map(x=>x.line),[1]);
+  assert.deepEqual(full.suppressed.map(x=>x.line),[3]);
+  f.commit({'README.md':'unrelated'});
+  const report=await f.check();
+  assert.equal(report.exitCode,0);
+  assert.deepEqual([report.findings,report.suppressed,report.resolved],[[],[],[]]);
+});
+
+test('Renaming the class preserves method identity. A missing local contract invalidates the comparison',async t=>{
+  const src=name=>'import type { Port } from "./port"; export class '+name+' implements Port { read(): string { '+stub+' } }';
+  const f=history(t,{'port.ts':'export interface Port { read():string }','reader.ts':src('Reader')});
+  f.commit({'reader.ts':src('ReaderV2')});
+  const renamed=await f.check();
+  assert.deepEqual([renamed.exitCode,renamed.resolved,renamed.findings],[0,[],[]]);
+  f.git('rm','port.ts');
+  f.commit();
+  const missing=await f.check({includePrepareContext:true});
+  assert.equal(missing.exitCode,2);
+  assert.equal(missing.prepareContext.recommendedReviewMode,'skip-incomplete');
+  assert.equal(missing.coverage.omissions.some(x=>x.specifier==='./port'),true);
+  assert.deepEqual(missing.resolved,[]);
+});
+
+test('Project config in an unrelated package does not invalidate a targeted comparison',async t=>{
+  const f=history(t,{'src/domain/run.ts':db,'other/tsconfig.json':'{','other/index.ts':db});
+  const result=await f.check({repoRoot:join(f.root,'src/domain'),diffSpec:null, scanAll:true});
+  assert.equal(result.exitCode,0);
+  assert.equal((await f.check({diffSpec:null, scanAll:true})).exitCode,2);
+});

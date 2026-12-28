@@ -19,6 +19,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     '**/public/assets/**',
     '.solid-review/**',
     '**/*.d.ts',
+    '**/*.d.mts',
+    '**/*.d.cts',
     '**/*.min.js',
     '**/*.min.mjs',
     '**/*.bundle.js',
@@ -113,7 +115,7 @@ function validateLayers(layers, knownLayerNames = []) {
       include: layer.include.map((g) => g.trim()),
       disallow: (layer.disallow ?? []).map((d) => d.trim()),
       disallowTypes: (layer.disallowTypes ?? []).map((d) => d.trim()),
-      ...(layer.scopeRoot ? { scopeRoot: layer.scopeRoot.trim().replaceAll('\\', '/').replace(/\/$/, '') } : {}),
+      ...(layer.scopeRoot ? { scopeRoot: path.posix.normalize(layer.scopeRoot.trim().replaceAll('\\', '/')).replace(/\/$/, '').replace(/^\.$/, '') } : {}),
     };
   });
 
@@ -264,7 +266,7 @@ export function mergeConfig(userConfig = {}, cliOverrides = {}, knownLayerNames 
     }
   }
 
-  const failOn = cliOverrides.failOn !== undefined && cliOverrides.failOn !== ''
+  const failOn = cliOverrides.failOn !== undefined
     ? cliOverrides.failOn
     : (userConfig.failOn ?? DEFAULT_CONFIG.failOn);
   if (!VALID_FAIL_ON.has(failOn)) {
