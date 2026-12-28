@@ -57,6 +57,14 @@ test('Policy follows a moved import through the root, a nested target and two im
     assert.equal(report.findings[0].metrics.target, 'src/infra/db.ts');
     assert.ok(report.configPath.endsWith('solid.config.json'));
   }
+  const expected = await f.check();
+  for (const policy of [{ignore:['src/domain/**']}, {rules:{'SOLID-D02':'off'}}]) {
+    f.put('solid.config.json', JSON.stringify(policy));
+    const actual = await f.check();
+    assert.deepEqual(actual.findings, expected.findings);
+    assert.deepEqual(actual.coverage, expected.coverage);
+    assert.equal(actual.exitCode, 1);
+  }
   f.put('solid.config.json',config);
   assert.equal((await f.check({failOn:'none'})).exitCode,0);
   f.move('src/domain/use.ts','src/domain/next.ts');
@@ -116,8 +124,13 @@ test('A required member added outside the implementation promotes a throwing stu
   f.commit({'port.ts':'export interface Port { read():string; value?: string }'});
   assert.deepEqual((await f.check()).findings,[]);
   f.commit({'reader.ts':'import type {Port} from "external-port"; '+reader});
+  f.commit({'README.md':'unrelated'});
+  const stable = await f.check();
+  assert.equal(stable.exitCode, 0);
+  assert.deepEqual([stable.findings,stable.resolved],[[],[]]);
   f.commit({'reader.ts':'interface Port { read():string } '+reader});
   const promoted=await f.check();
+  assert.equal(promoted.exitCode,1);
   assert.deepEqual(promoted.findings.map(x=>[x.tier,x.previousTier,x.delta]),[['law','signal','worsened']]);
   assert.deepEqual(promoted.resolved,[]);
 });
@@ -229,10 +242,13 @@ test('A type boundary is opt-in and a type-only edge never creates a loading cyc
 });
 
 test('Moving only a dependency into a disallowed layer charges its unchanged importer', async t => {
-  const paths=JSON.stringify({compilerOptions:{paths:{'@db':['./src/ports/db.ts','./src/infra/db.ts']}}});
+  const paths=JSON.stringify({compilerOptions:{paths:{'@db':['./src/ports/db.ts','./src/shared/db.ts','./src/infra/db.ts']}}});
   const f = history(t, {'solid.config.json':config, 'src/ports/db.ts':db, 'tsconfig.json':paths,
     'src/domain/use.ts':load.replace('../infra/db','@db')});
-  f.move('src/ports/db.ts','src/infra/db.ts');
+  f.move('src/ports/db.ts','src/shared/db.ts');
+  const allowed = await f.check();
+  assert.deepEqual([allowed.exitCode, allowed.findings, allowed.resolved], [0, [], []]);
+  f.move('src/shared/db.ts','src/infra/db.ts');
   const result = await f.check();
   assert.equal(result.exitCode,1);
   assert.deepEqual(result.findings.map(x=>[x.ruleId,x.file,x.cause.files]),[['SOLID-D02','src/domain/use.ts',['src/infra/db.ts']]]);

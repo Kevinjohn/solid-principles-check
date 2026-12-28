@@ -323,3 +323,41 @@ test('native provider conflicts fail before requests and HTTP errors omit respon
   await assert.rejects(client.callJson({ system: 'prompt', user: 'data' }), error =>
     error.status === 400 && !error.message.includes('private response body'));
 });
+
+test('only an exact verdict set can dispose of an admitted candidate after serialization', async () => {
+  const valid = { index: 0, verdict: 'disproved', reason: 'One actor owns both operations.' };
+  for (const verdicts of [undefined, [], [valid, valid], [{ ...valid, index: 1 }],
+    [{ ...valid, verdict: 'unsure' }], [{ ...valid, reason: '' }], [valid]]) {
+    let calls = 0;
+    const base = JSON.parse(JSON.stringify(baseResult()));
+    const result = await runTwoPassReview({ baseResult: base, llmClient: {
+      async callJson() { return ++calls === 1 ? { candidates: [candidate()] } : { verdicts }; },
+    } });
+    const successful = verdicts?.length === 1 && verdicts[0] === valid;
+    const review = JSON.parse(JSON.stringify(result.llmReview));
+    assert.equal(calls, 2);
+    assert.equal(review.incomplete, !successful);
+    assert.equal(review.disprovedCount, Number(successful));
+    assert.equal(review.pendingCount, Number(!successful));
+    assert.equal(review.dismissedSignals.length, Number(successful));
+    if (successful) assert.match(review.dismissedSignals[0].reason, /One actor owns/);
+  }
+});
+
+test('each reviewer is limited to the exact paths in its own shard', async () => {
+  const files = ['src/one/file.ts', 'src/two/file.ts'];
+  const base = baseResult({ changedFiles: files });
+  base.prepareContext.recommendedReviewMode = 'sharded-by-subsystem';
+  let calls = 0;
+  const result = await runTwoPassReview({ baseResult: base, llmClient: {
+    async callJson({ user }) {
+      calls += 1;
+      const outside = files.find(file => !user.includes(file));
+      return { candidates: [candidate(outside)] };
+    },
+  } });
+  assert.equal(calls, 2);
+  assert.equal(result.llmReview.rejectedCount, 2);
+  assert.equal(result.llmReview.incomplete, true);
+  assert.equal(result.llmReview.verifierShards, 0);
+});
