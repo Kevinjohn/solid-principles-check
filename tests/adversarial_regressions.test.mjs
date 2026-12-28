@@ -831,8 +831,8 @@ test('adversarial: non-TS code files (.py, .go) are cleanly listed in prepareCon
       assert.ok(result.prepareContext.nonCodeChangedFiles.includes('README.md'));
       assert.equal(
         result.prepareContext.recommendedReviewMode,
-        'single-pass',
-        'PRs with unsupported code files must route to Layer 2 review instead of skip-clean',
+        'skip-clean',
+        'Unsupported-only changes skip automatic provider setup',
       );
     },
   );
@@ -952,20 +952,24 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
                   principle: 'S',
                   impact: 'high',
                   file: 'src/service.ts',
-                  line: 3.7,
-                  endLine: 4.9,
+                  line: 3,
+                  endLine: 4,
                   symbol: 'OrderService',
                   message: 'First duplicate at line 3.7',
+                  evidence: ['src/service.ts:3 service combines both actors.'],
+                  whyItHurts: 'The service couples two independently changing responsibilities.',
                 },
                 {
                   ruleId: 'SOLID-S01',
                   principle: 'S',
                   impact: 'high',
                   file: 'src/service.ts',
-                  line: 3.1,
-                  endLine: 4.2,
+                  line: 3,
+                  endLine: 4,
                   symbol: 'OrderService',
                   message: 'Duplicate collapsing to line 3',
+                  evidence: ['src/service.ts:3 service combines both actors.'],
+                  whyItHurts: 'The service couples two independently changing responsibilities.',
                 },
                 {
                   ruleId: 'SOLID-O01',
@@ -976,6 +980,7 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
                   endLine: Number.POSITIVE_INFINITY,
                   symbol: 'OrderService.run',
                   message: 'Infinity line candidate',
+                  evidence: ['src/service.ts:1 invalid location candidate.'],
                 },
               ],
               dismissedSignals: [
@@ -1003,36 +1008,29 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
       const reviewed = await runTwoPassReview({ baseResult, llmClient: mockClient, force: true });
       assert.equal(callCount, 2);
 
-      // Single-pass dedup collapsed 3.7 and 3.1 -> 1 candidate at line 3, plus Infinity -> line 1
-      assert.equal(pass2Candidates.length, 2, 'Single-pass dedup must collapse duplicate candidates before Pass 2');
+      // Fractional and infinite locations are rejected before verification.
+      assert.equal(pass2Candidates.length, 1);
       assert.equal(pass2Candidates[0].line, 3);
       assert.equal(pass2Candidates[0].endLine, 4);
-      assert.equal(pass2Candidates[1].line, 1);
-      assert.equal(pass2Candidates[1].endLine, 1);
 
       // Candidate 0 must NOT be verified by null / "" / false verdict indices
-      assert.equal(reviewed.findings.length, 1);
-      assert.equal(reviewed.findings[0].ruleId, 'SOLID-O01');
-      assert.equal(reviewed.findings[0].line, 1);
-      assert.equal(reviewed.findings[0].endLine, 1);
-      assert.equal(reviewed.llmReview.disprovedCount, 1);
+      assert.equal(reviewed.findings.length, 0);
+      assert.equal(reviewed.llmReview.incomplete, true);
+      assert.equal(reviewed.llmReview.disprovedCount, 0);
 
       // JSON report has integer lines
       const jsonParsed = JSON.parse(formatReport('json', reviewed));
-      assert.equal(Number.isInteger(jsonParsed.findings[0].line), true);
-      assert.equal(Number.isInteger(jsonParsed.findings[0].endLine), true);
+      assert.deepEqual(jsonParsed.findings, []);
 
       // SARIF report clamps float 3.7 and Infinity even if fed raw non-integer findings
       const sarifFromReviewed = JSON.parse(formatReport('sarif', reviewed));
-      const region0 = sarifFromReviewed.runs[0].results[0].locations[0].physicalLocation.region;
-      assert.equal(region0.startLine, 1);
-      assert.equal(region0.endLine, 1);
+      assert.equal(sarifFromReviewed.runs[0].results.length, 0);
 
       const rawBadResult = {
         ...reviewed,
         findings: [
-          { ...reviewed.findings[0], line: 3.7, endLine: Number.POSITIVE_INFINITY },
-          { ...reviewed.findings[0], line: Number.POSITIVE_INFINITY, endLine: 5.9 },
+          { ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', file: 'src/service.ts', message: 'line', line: 3.7, endLine: Number.POSITIVE_INFINITY },
+          { ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', file: 'src/service.ts', message: 'line', line: Number.POSITIVE_INFINITY, endLine: 5.9 },
         ],
         llmReview: {
           ...reviewed.llmReview,
@@ -1062,7 +1060,7 @@ test('Regression 26: partial shard failure via Promise.allSettled succeeds for r
 
   await withTempWorkspace(files, async (dir) => {
     const baseResult = await checkSolid({ repoRoot: dir, scanAll: true, includePrepareContext: true });
-    assert.equal(baseResult.prepareContext.recommendedReviewMode, 'sharded-by-subsystem');
+    assert.equal(baseResult.prepareContext.recommendedReviewMode, 'skip-clean');
 
     const mockClient = {
       provider: 'anthropic',
@@ -1085,6 +1083,7 @@ test('Regression 26: partial shard failure via Promise.allSettled succeeds for r
                 line: 1,
                 symbol: 'alpha1',
                 message: 'Alpha mixes unrelated concerns.',
+                evidence: ['src/alpha/f1.ts:1 contains two actors.'],
                 whyItHurts: 'Increases coupling.',
                 minimalRefactor: 'Split responsibilities.',
               },
@@ -1096,18 +1095,23 @@ test('Regression 26: partial shard failure via Promise.allSettled succeeds for r
       },
     };
 
-    const reviewed = await runTwoPassReview({ baseResult, llmClient: mockClient });
+    let automaticCalls = 0;
+    const automatic = await runTwoPassReview({ baseResult, llmClient: { ...mockClient, async callJson() { automaticCalls += 1; } } });
+    assert.equal(automatic.llmReview.reason, 'skip-clean');
+    assert.equal(automaticCalls, 0);
+
+    const reviewed = await runTwoPassReview({ baseResult, llmClient: mockClient, force: true });
     assert.equal(reviewed.llmReview.shards, 4);
     assert.equal(reviewed.llmReview.failedShards.length, 1);
     assert.equal(reviewed.llmReview.failedShards[0].name, 'src/beta');
-    assert.match(reviewed.llmReview.failedShards[0].error, /503 upstream timeout/);
+    assert.equal(reviewed.llmReview.failedShards[0].error, 'request-failed');
     assert.equal(reviewed.findings.length, 1);
     assert.equal(reviewed.findings[0].file, 'src/alpha/f1.ts');
 
     const md = formatReport('markdown', reviewed);
     assert.match(md, /\*\*Warning:\*\* 1 Layer 2 subsystem shard\(s\) failed \(`src\/beta`\); AI review results are partial\./);
 
-    // If ALL shards fail, runTwoPassReview still rejects clearly
+    // If all shards fail, the mechanical result remains available with incomplete status.
     const allFailClient = {
       provider: 'anthropic',
       model: 'claude-test',
@@ -1115,10 +1119,9 @@ test('Regression 26: partial shard failure via Promise.allSettled succeeds for r
         throw new Error('rate limited');
       },
     };
-    await assert.rejects(
-      () => runTwoPassReview({ baseResult, llmClient: allFailClient }),
-      /All 4 Layer 2 subsystem shards failed/,
-    );
+    const allFailed = await runTwoPassReview({ baseResult, llmClient: allFailClient, force: true });
+    assert.equal(allFailed.llmReview.incomplete, true);
+    assert.equal(allFailed.llmReview.failedShards.length, 4);
   });
 });
 

@@ -200,6 +200,7 @@ test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> 
               line: 12,
               symbol: 'OrderService',
               message: 'OrderService mixes billing ledger updates and email rendering.',
+              evidence: ['src/order.ts:12 billing and rendering share one actor.'],
               whyItHurts: 'Email copy changes force re-testing payment ledger logic.',
               minimalRefactor: 'Extract ReceiptRenderer.',
             },
@@ -211,6 +212,7 @@ test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> 
               line: 40,
               symbol: 'OrderService.run',
               message: 'False positive candidate that hostile verifier should drop.',
+              evidence: ['src/order.ts:40 delegation shares state.'],
               whyItHurts: 'Speculative.',
               minimalRefactor: 'Extract unnecessary interface.',
             },
@@ -222,6 +224,7 @@ test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> 
               line: 60,
               symbol: 'formatStatus',
               message: 'Minor advisory note.',
+              evidence: ['src/order.ts:60 branches on status.'],
               whyItHurts: 'Low risk.',
               minimalRefactor: 'Keep as-is until a 5th state is added.',
             },
@@ -265,7 +268,7 @@ test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> 
     failOn: 'warning',
     prepareContext: {
       recommendedReviewMode: 'single-pass',
-      changedContext: { 'src/order.ts': { language: 'ts', codeLines: 120, diffExcerpt: '+ class OrderService {}' } },
+      changedContext: { 'src/order.ts': { language: 'ts', codeLines: 120, diffExcerpt: `@@ -0,0 +1,120 @@\n${Array.from({ length: 120 }, (_, i) => `+ source line ${i + 1}`).join('\n')}` } },
     },
   };
   const reviewed = await runTwoPassReview({ baseResult: activeBase, llmClient: mockClient });
