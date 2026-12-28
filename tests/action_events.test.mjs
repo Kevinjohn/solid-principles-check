@@ -90,9 +90,10 @@ async function runActionStep(repoDir, overrides = {}) {
     const separator = line.indexOf('=');
     return [line.slice(0, separator), line.slice(separator + 1)];
   }));
+  const prepared = outputs.signals_file ? JSON.parse(await fs.readFile(outputs.signals_file, 'utf8')) : null;
   const report = outputs.json_file ? JSON.parse(await fs.readFile(outputs.json_file, 'utf8').catch(() => 'null')) : null;
   await fs.rm(runnerTemp, { recursive: true, force: true });
-  return { ...result, outputs, report };
+  return { ...result, outputs, report, prepared };
 }
 
 test('composite step compares normal push before..after and reports exit 0', async () => {
@@ -233,6 +234,39 @@ test('clean opt-in review skips provider calls and reports explicit skip status'
     assert.equal(run.code, 0, run.stderr);
     assert.equal(run.outputs.review_status, 'skip-clean');
     assert.equal(run.outputs.recommended_review_mode, 'skip-clean');
+  } finally {
+    await fs.rm(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('unsupported, mixed and supported changes agree across the Action, check, preparation and review', async () => {
+  const repo = await createRepo();
+  try {
+    const retired = ['cs', 'go', 'java', 'kt', 'php', 'py', 'rb', 'rs', 'swift'].map(extension => 'other.' + extension);
+    for (const name of retired) await fs.writeFile(path.join(repo.dir, name), 'sample\n');
+    git(repo.dir, 'add', '.');
+    git(repo.dir, 'commit', '-m', 'unsupported sources');
+    const head = git(repo.dir, 'rev-parse', 'HEAD');
+    for (const [from, to, unsupported, expected] of [
+      [repo.before, repo.after, [], 'complete'],
+      [repo.after, head, retired, 'unsupported'],
+      [repo.before, head, retired, 'complete'],
+    ]) {
+      const run = await runActionStep(repo.dir, {
+        EVENT_NAME: 'pull_request', PR_BASE_SHA: from, PR_HEAD_SHA: to,
+        INPUT_FAIL_ON: 'error', INPUT_LLM_REVIEW: 'true', INPUT_LLM_PROVIDER: 'unavailable',
+      });
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(run.outputs.analysis_status, expected, run.stderr);
+      assert.equal(run.outputs.exit_code, expected === 'unsupported' ? '2' : '0');
+      assert.equal(run.outputs.review_status, expected === 'unsupported' ? 'skip-unsupported' : 'skip-clean');
+      assert.equal(run.outputs.semantic_additions, '0');
+      assert.equal(run.outputs.total_active, '0');
+      assert.deepEqual(run.report.coverage.unsupportedCodeFiles.sort(), unsupported);
+      assert.deepEqual(run.prepared.prepareContext.unsupportedCodeFiles.sort(), unsupported);
+      assert.equal(run.prepared.prepareContext.recommendedReviewMode, run.outputs.review_status);
+      assert.ok(Object.keys(run.prepared.prepareContext.changedContext).every(file => file.endsWith('.ts')));
+    }
   } finally {
     await fs.rm(repo.dir, { recursive: true, force: true });
   }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -98,6 +99,12 @@ try {
     const explain = cli('explain', 'SOLID-D02');
     assert.equal(explain.status, 0);
     assert.match(explain.stdout, /Layer/);
+    const pin = /\/blob\/([a-f0-9]{40})\/docs\/RULES\.md#solid-d02/.exec(explain.stdout);
+    assert.ok(pin, 'The offline explanation must point at an immutable rule reference');
+    const pinnedGuide = run(gitExecutable, ['show', pin[1] + ':docs/RULES.md'], {
+      cwd: fileURLToPath(new URL('../', import.meta.url)),
+    }).stdout;
+    assert.equal(pinnedGuide, await fs.readFile(path.join(installedPackageRoot, 'docs/RULES.md'), 'utf8'));
 
     const initialized = cli('init', '--target', fixtureRoot);
     assert.equal(initialized.status, 0);

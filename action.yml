@@ -101,6 +101,12 @@ outputs:
   signals-file:
     description: 'Path to the generated Layer 2 prepareContext signals.json bundle.'
     value: ${{ steps.run.outputs.signals_file }}
+  semantic-additions:
+    description: 'Additional active findings from optional semantic review, excluding merges and suppressed candidates.'
+    value: ${{ steps.run.outputs.semantic_additions }}
+  total-active:
+    description: 'Mechanical findings plus active semantic additions.'
+    value: ${{ steps.run.outputs.total_active }}
   posting-status:
     description: 'Comment write outcome, skip reason or posting failure. Independent of mechanical exit.'
     value: ${{ steps.post.outputs.status || 'disabled' }}
@@ -247,7 +253,11 @@ runs:
           node -e '
             const fs = require("node:fs");
             const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const review = fs.existsSync(process.argv[4]) ? JSON.parse(fs.readFileSync(process.argv[4], "utf8")).llmReview : null;
+            const added = review?.addedCount ?? 0;
             const lines = [
+              `semantic_additions=${added}`,
+              `total_active=${(r.summary?.totalActive ?? 0) + added}`,
               `laws=${r.summary?.laws ?? 0}`,
               `rules=${r.summary?.rules ?? 0}`,
               `signals=${r.summary?.signals ?? 0}`,
@@ -262,7 +272,7 @@ runs:
               `signals_file=${process.argv[3]}`
             ];
             fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-          ' "$JSON_OUT" "$MD_OUT" "$SIGNALS_OUT" || echo '::warning::Could not read the generated JSON report for outputs.'
+          ' "$JSON_OUT" "$MD_OUT" "$SIGNALS_OUT" "${WORK_DIR}/review.json" || echo '::warning::Could not read the generated JSON report for outputs.'
         fi
 
         if [ -f "$MD_OUT" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
