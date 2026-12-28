@@ -258,3 +258,21 @@ test('CLI reports a failed API write through GITHUB_OUTPUT without exposing resp
   assert.doesNotMatch(result.stderr, /private upstream detail/);
   assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=server-error\n');
 });
+
+test('clean and resolved-only runs update owned comments without creating duplicates', async t => {
+  const api = await startApi();
+  t.after(() => api.close());
+  const post = (body, extra = {}) => postOrUpdatePrComment({
+    token: 'token', repo: 'owner/repo', prNumber: 7, expectedHead: 'head-1',
+    apiBase: api.apiBase, target: 'packages/a', totalActive: 0, body, ...extra,
+  });
+  assert.equal((await post('clean')).reason, 'clean-pr');
+  assert.equal(api.writes.length, 0);
+  assert.equal((await post('fixed', { totalResolved: 1 })).action, 'created');
+  assert.equal((await post('another fix', { totalResolved: 1 })).action, 'updated');
+  assert.equal((await post('clean again')).action, 'updated');
+  assert.equal((await post('opt in', { target: 'packages/b', commentOnClean: true })).action, 'created');
+  assert.deepEqual(api.writes.map(write => write.method), ['POST', 'PATCH', 'PATCH', 'POST']);
+  assert.ok(api.writes[2].body.body.endsWith('clean again'));
+  assert.ok(api.writes[3].body.body.startsWith(scopedCommentMarker('packages/b', '')));
+});
