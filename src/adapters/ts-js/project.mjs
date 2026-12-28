@@ -1,0 +1,174 @@
+import path from 'node:path';
+import ts from 'typescript';
+
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
+
+function normalizedRelative(fileName, currentDirectory) {
+  const absolute = path.resolve(currentDirectory, fileName);
+  const relative = path.relative(currentDirectory, absolute).split(path.sep).join('/');
+  return relative === '' ? '.' : relative;
+}
+
+/**
+ * Creates a TypeScript project whose host can read only the supplied snapshot.
+ * No compiler operation falls through to the checkout filesystem.
+ */
+export function createSnapshotProject({ files = [], sources = new Map(), config, configPath, currentDirectory = '/snapshot' } = {}) {
+  const root = path.resolve(currentDirectory);
+  const sourceMap = sources instanceof Map ? sources : new Map(Object.entries(sources ?? {}));
+  const normalizedSources = new Map();
+  for (const [fileName, text] of sourceMap) {
+    normalizedSources.set(normalizedRelative(fileName, root), text);
+  }
+  const fileNames = [...new Set([...files, ...normalizedSources.keys()])]
+    .map((fileName) => normalizedRelative(fileName, root))
+    .filter((fileName) => SOURCE_EXTENSIONS.has(path.extname(fileName).toLowerCase()) && normalizedSources.has(fileName));
+  const absoluteFiles = new Map([...normalizedSources].map(([rel, text]) => [path.resolve(root, rel), text]));
+  if (!configPath && !config) {
+    const candidates = [...normalizedSources.keys()].filter((fileName) => /^(?:tsconfig|jsconfig)(?:\.[^/]+)?\.json$/i.test(path.posix.basename(fileName)));
+    const containing = candidates
+      .filter((candidate) => files.some((fileName) => {
+        const directory = path.posix.dirname(candidate);
+        const normalizedFile = normalizedRelative(fileName, root);
+        return directory === '.' || normalizedFile.startsWith(`${directory}/`);
+      }))
+      .sort((a, b) => path.posix.dirname(b).length - path.posix.dirname(a).length);
+    configPath = containing[0] ?? null;
+  }
+
+  const host = {
+    getCurrentDirectory: () => root,
+    getCanonicalFileName: (fileName) => path.resolve(fileName),
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => '\n',
+    getDefaultLibFileName: () => path.resolve(root, '__typescript_lib__.d.ts'),
+    getDefaultLibLocation: () => root,
+    fileExists: (fileName) => absoluteFiles.has(path.resolve(fileName)),
+    readFile: (fileName) => absoluteFiles.get(path.resolve(fileName)),
+    directoryExists: (directory) => {
+      const prefix = `${path.resolve(directory).replace(/\\/g, '/')}/`;
+      return [...absoluteFiles.keys()].some((fileName) => fileName.replace(/\\/g, '/').startsWith(prefix));
+    },
+    getDirectories: (directory) => {
+      const prefix = `${path.resolve(directory).replace(/\\/g, '/')}/`;
+      const directories = new Set();
+      for (const fileName of absoluteFiles.keys()) {
+        const normalized = fileName.replace(/\\/g, '/');
+        if (!normalized.startsWith(prefix)) continue;
+        const remainder = normalized.slice(prefix.length);
+        const slash = remainder.indexOf('/');
+        if (slash >= 0) directories.add(path.resolve(directory, remainder.slice(0, slash)));
+      }
+      return [...directories];
+    },
+    readDirectory: (directory, extensions, excludes, includes) => {
+      const base = path.resolve(directory);
+      const acceptedExtensions = extensions?.map((extension) => extension.toLowerCase());
+      const includePatterns = includes?.length ? includes : ['**/*'];
+      const excludedPatterns = excludes ?? [];
+      const matchesGlob = (relative, pattern) => {
+        const normalized = relative.split(path.sep).join('/');
+        const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '§').replace(/\*/g, '[^/]*').replace(/§/g, '.*');
+        return new RegExp(`^${escaped}$`).test(normalized);
+      };
+      return [...absoluteFiles.keys()].filter((fileName) => {
+        const relative = path.relative(base, fileName);
+        if (relative.startsWith('..') || path.isAbsolute(relative)) return false;
+        if (acceptedExtensions && !acceptedExtensions.some((extension) => fileName.toLowerCase().endsWith(extension))) return false;
+        if (excludedPatterns.some((pattern) => matchesGlob(relative, pattern))) return false;
+        return includePatterns.some((pattern) => matchesGlob(relative, pattern));
+      });
+    },
+    getSourceFile(fileName, languageVersion) {
+      const text = absoluteFiles.get(path.resolve(fileName));
+      if (text === undefined) return undefined;
+      return ts.createSourceFile(fileName, text, languageVersion, true);
+    },
+  };
+
+  let compilerOptions = {
+    allowJs: true,
+    checkJs: true,
+    noResolve: false,
+    target: ts.ScriptTarget.Latest,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    skipLibCheck: true,
+  };
+  const diagnostics = [];
+  if (config && typeof config === 'object') {
+    const parsed = ts.convertCompilerOptionsFromJson(config.compilerOptions ?? {}, root);
+    compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
+    diagnostics.push(...parsed.errors);
+  } else if (configPath && normalizedSources.has(normalizeConfigPath(configPath, root))) {
+    const relConfig = normalizeConfigPath(configPath, root);
+    const parsedJson = ts.parseConfigFileTextToJson(relConfig, normalizedSources.get(relConfig));
+    if (parsedJson.error) diagnostics.push(parsedJson.error);
+    if (parsedJson.config) {
+      const parsed = ts.parseJsonConfigFileContent(parsedJson.config, host, path.dirname(path.resolve(root, relConfig)), undefined, path.resolve(root, relConfig));
+      compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
+      diagnostics.push(...parsed.errors);
+    }
+  }
+
+  const absoluteRoots = fileNames.map((fileName) => path.resolve(root, fileName));
+  const programHost = {
+    ...host,
+    resolveModuleNames(moduleNames, containingFile) {
+      return moduleNames.map((moduleName) => {
+        const resolved = ts.resolveModuleName(moduleName, containingFile, compilerOptions, host).resolvedModule;
+        if (!resolved) return undefined;
+        const resolvedPath = path.resolve(resolved.resolvedFileName);
+        return absoluteFiles.has(resolvedPath) ? resolved : undefined;
+      });
+    },
+  };
+  const program = ts.createProgram({ rootNames: absoluteRoots, options: compilerOptions, host: programHost });
+  const checker = program.getTypeChecker();
+  const emittedSpecifiers = new Map();
+  for (const [relPath, sourceText] of normalizedSources) {
+    if (!SOURCE_EXTENSIONS.has(path.extname(relPath).toLowerCase())) continue;
+    const output = ts.transpileModule(sourceText, {
+      fileName: path.resolve(root, relPath),
+      compilerOptions: { ...compilerOptions, noEmit: false },
+      reportDiagnostics: true,
+    });
+    const emitted = new Map();
+    const markEmitted = (specifier) => emitted.set(specifier, (emitted.get(specifier) ?? 0) + 1);
+    const emittedFile = ts.createSourceFile(`${relPath}.js`, output.outputText, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const visit = (node) => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        if (node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) markEmitted(node.moduleSpecifier.text);
+      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteralLike(node.arguments[0])) {
+        markEmitted(node.arguments[0].text);
+      } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require' && ts.isStringLiteralLike(node.arguments[0])) {
+        markEmitted(node.arguments[0].text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(emittedFile);
+    emittedSpecifiers.set(relPath, emitted);
+    diagnostics.push(...(output.diagnostics ?? []));
+  }
+  const sourceFiles = new Map();
+  for (const sourceFile of program.getSourceFiles()) {
+    const relPath = normalizedRelative(sourceFile.fileName, root);
+    if (normalizedSources.has(relPath)) sourceFiles.set(relPath, sourceFile);
+  }
+
+  function resolveModule(fromRelPath, specifier, usageNode = null) {
+    const containingFile = path.resolve(root, normalizedRelative(fromRelPath, root));
+    const sourceFile = sourceFiles.get(normalizedRelative(fromRelPath, root));
+    const mode = sourceFile && usageNode ? ts.getModeForUsageLocation(sourceFile, usageNode, compilerOptions) : undefined;
+    const result = ts.resolveModuleName(specifier, containingFile, compilerOptions, host, undefined, undefined, mode).resolvedModule;
+    if (!result) return null;
+    const relPath = normalizedRelative(result.resolvedFileName, root);
+    return normalizedSources.has(relPath) ? relPath : null;
+  }
+
+  return { checker, program, compilerOptions, sourceFiles, emittedSpecifiers, diagnostics, resolveModule, currentDirectory: root };
+}
+
+function normalizeConfigPath(configPath, root) {
+  return normalizedRelative(configPath, root);
+}

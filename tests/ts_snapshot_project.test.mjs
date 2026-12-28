@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createSnapshotProject } from '../src/adapters/ts-js/project.mjs';
+import { tsJsAdapter } from '../src/adapters/ts-js/index.mjs';
+
+test('snapshot project resolves aliases from only the supplied configuration and files', () => {
+  const sources = new Map([
+    ['tsconfig.json', '{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}'],
+    ['src/main.ts', "import { value } from '@/value'; export { value };"],
+    ['src/value.ts', 'export const value = 1;'],
+    ['src/private.ts', 'export const secret = 1;'],
+  ]);
+  const project = createSnapshotProject({ files: ['src/main.ts'], sources, configPath: 'tsconfig.json' });
+  assert.equal(project.resolveModule('src/main.ts', '@/value'), 'src/value.ts');
+  assert.equal(project.resolveModule('src/main.ts', './missing'), null);
+  assert.equal(project.resolveModule('src/main.ts', 'unavailable-package'), null);
+  assert.equal(project.sourceFiles.has('src/private.ts'), true);
+});
+
+test('snapshot project follows import and require export conditions and blocks private subpaths', async () => {
+  const files = ['esm.mts', 'common.cts'];
+  const sources = new Map([
+    ['node_modules/pkg/package.json', JSON.stringify({
+      name: 'pkg',
+      type: 'module',
+      exports: { './db': { import: './esm.mjs', require: ['./missing.cjs', './cjs.cjs'] } },
+    })],
+    ['node_modules/pkg/esm.mjs', 'export const db = 1;'],
+    ['node_modules/pkg/cjs.cjs', 'exports.db = 1;'],
+    ['node_modules/pkg/src/private.js', 'export const privateValue = 1;'],
+    ['esm.mts', "import { db } from 'pkg/db'; import 'pkg/src/private.js';"],
+    ['common.cts', "import pkg = require('pkg/db');"],
+  ]);
+  const project = createSnapshotProject({ files, sources });
+  const ir = await tsJsAdapter.analyze({ files, allRepoFiles: [...sources.keys()], sourceMap: sources, projectContext: project });
+  assert.equal(ir.files.find((file) => file.path === 'esm.mts').imports[0].resolvedPath, 'node_modules/pkg/esm.mjs');
+  assert.equal(ir.files.find((file) => file.path === 'common.cts').imports[0].resolvedPath, 'node_modules/pkg/cjs.cjs');
+  assert.equal(ir.files.find((file) => file.path === 'esm.mts').imports[1].resolvedPath, null);
+});
+
+test('emitted dependency evidence follows normal elision and verbatim module syntax', async () => {
+  const files = ['a.ts', 'b.ts'];
+  const sources = new Map([
+    ['a.ts', "import { B } from './b.js'; export const a: B = 1 as any;"],
+    ['b.ts', "import { A } from './a.js'; export type B = A;"],
+  ]);
+  const normalProject = createSnapshotProject({ files, sources, config: { compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler' } } });
+  const normal = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: sources, projectContext: normalProject });
+  assert.deepEqual(normal.files.map((file) => file.imports[0].isEmitted), [false, false]);
+  assert.deepEqual(normal.files.map((file) => file.imports[0].isTypeOnly), [true, true]);
+
+  const verbatimSources = new Map([
+    ['a.ts', "import { type B } from './b.js'; import type { A } from './b.js'; export const a = 1;"],
+    ['b.ts', "import { type A } from './a.js'; export type B = A;"],
+  ]);
+  const verbatimProject = createSnapshotProject({
+    files,
+    sources: verbatimSources,
+    config: { compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler', verbatimModuleSyntax: true } },
+  });
+  const verbatim = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: verbatimSources, projectContext: verbatimProject });
+  assert.equal(verbatim.files[0].imports[0].isEmitted, true);
+  assert.equal(verbatim.files[0].imports[0].isTypeOnly, false);
+  assert.equal(verbatim.files[0].imports[1].isEmitted, false);
+  assert.equal(verbatim.files[1].imports[0].isEmitted, true);
+});
+
+test('imports expose deferred loads, shadowed require calls, parse failures, and minified status', async () => {
+  const files = ['entry.js', 'target.js', 'broken.ts', 'bundle.js'];
+  const sources = new Map([
+    ['entry.js', `import './target.js';\nfunction later() { return import('./target.js'); }\nfunction local(require) { return require('./target.js'); }`],
+    ['target.js', 'export const target = 1;'],
+    ['broken.ts', 'export const broken = ;'],
+    ['bundle.js', `const x=${'a'.repeat(1800)};`],
+  ]);
+  const project = createSnapshotProject({ files, sources });
+  const ir = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: sources, projectContext: project });
+  const entry = ir.files.find((file) => file.path === 'entry.js');
+  assert.deepEqual(entry.imports.map((record) => record.isDeferred), [false, true]);
+  assert.equal(ir.files.find((file) => file.path === 'broken.ts').parseErrors.length > 0, true);
+  const minified = ir.files.find((file) => file.path === 'bundle.js');
+  assert.equal(minified.isMinified, true);
+  assert.deepEqual(minified.parseErrors, []);
+});

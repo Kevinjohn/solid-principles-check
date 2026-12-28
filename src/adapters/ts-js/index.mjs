@@ -22,9 +22,10 @@ import {
   isTypeGuardFunction,
   unwrapParens,
 } from './ast_utils.mjs';
-import { analyzeMethodBody, extractInterfaceMembers, extractParamSpecs } from './body_analyzer.mjs';
+import { analyzeMethodBody, extractInterfaceMembers, extractParamSpecs, registerBodyChecker } from './body_analyzer.mjs';
 import { analyzeClassNode } from './class_analyzer.mjs';
 import { buildResolverContext, resolveImportSpecifier } from './import_resolver.mjs';
+import { createSnapshotProject } from './project.mjs';
 import { detectMutableSingletons } from './pattern_detectors.mjs';
 
 const TS_JS_EXTENSIONS = Object.freeze(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -57,48 +58,54 @@ function detectBarrelFile(sourceFile) {
   return hasReExport;
 }
 
-function collectExplicitExportedNames(sourceFile) {
+function commonJsExport(node, checker) {
+  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return null;
+  let lhs = node.left;
+  const path = [];
+  while (ts.isPropertyAccessExpression(lhs)) {
+    path.unshift(lhs.name.text);
+    lhs = lhs.expression;
+  }
+  if (!ts.isIdentifier(lhs)) return null;
+  const symbol = checker?.getSymbolAtLocation(lhs);
+  if (
+    symbol?.valueDeclaration &&
+    symbol.valueDeclaration !== node &&
+    symbol.valueDeclaration !== node.left &&
+    symbol.valueDeclaration.getSourceFile() === lhs.getSourceFile()
+  ) return null;
+  if (lhs.text === 'module' && path[0] === 'exports') path.shift();
+  else if (lhs.text !== 'exports' || path.length === 0) return null;
+  if (path.length > 1) return null;
+  return { name: path[0] ?? '<default>', value: node.right };
+}
+
+function addExportedValue(expr, exported) {
+  if (ts.isIdentifier(expr)) {
+    exported.add(expr.text);
+  } else if (ts.isObjectLiteralExpression(expr)) {
+    for (const prop of expr.properties) {
+      if (ts.isShorthandPropertyAssignment(prop)) exported.add(prop.name.text);
+      else if (ts.isPropertyAssignment(prop)) addExportedValue(unwrapTypeExprs(prop.initializer), exported);
+    }
+  } else if (ts.isConditionalExpression(expr)) {
+    addExportedValue(unwrapTypeExprs(expr.whenTrue), exported);
+    addExportedValue(unwrapTypeExprs(expr.whenFalse), exported);
+  }
+}
+
+function collectExplicitExportedNames(sourceFile, checker) {
   const exported = new Set();
   for (const stmt of sourceFile.statements) {
     if (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
       for (const el of stmt.exportClause.elements) {
-        exported.add(el.propertyName ? el.propertyName.text : el.name.text);
+        if (!stmt.isTypeOnly && !el.isTypeOnly) exported.add((el.propertyName ?? el.name).text);
       }
-      continue;
-    }
-    if (ts.isExportAssignment(stmt) && stmt.expression && ts.isIdentifier(unwrapTypeExprs(stmt.expression))) {
-      exported.add(unwrapTypeExprs(stmt.expression).text);
-      continue;
-    }
-    if (
-      ts.isExpressionStatement(stmt) &&
-      ts.isBinaryExpression(stmt.expression) &&
-      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
-    ) {
-      const lhs = stmt.expression.left;
-      const rhs = unwrapParens(stmt.expression.right);
-      const isModuleExports =
-        ts.isPropertyAccessExpression(lhs) &&
-        ts.isIdentifier(lhs.expression) &&
-        lhs.expression.text === 'module' &&
-        lhs.name.text === 'exports';
-      const isExportsProp =
-        ts.isPropertyAccessExpression(lhs) &&
-        ts.isIdentifier(lhs.expression) &&
-        lhs.expression.text === 'exports';
-      if (isModuleExports) {
-        if (ts.isIdentifier(rhs)) exported.add(rhs.text);
-        else if (ts.isObjectLiteralExpression(rhs)) {
-          for (const prop of rhs.properties) {
-            if (ts.isShorthandPropertyAssignment(prop)) exported.add(prop.name.text);
-            else if (ts.isPropertyAssignment(prop) && ts.isIdentifier(unwrapParens(prop.initializer))) {
-              exported.add(unwrapParens(prop.initializer).text);
-            }
-          }
-        }
-      } else if (isExportsProp && ts.isIdentifier(rhs)) {
-        exported.add(rhs.text);
-      }
+    } else if (ts.isExportAssignment(stmt)) {
+      addExportedValue(unwrapTypeExprs(stmt.expression), exported);
+    } else if (ts.isExpressionStatement(stmt)) {
+      const assignment = commonJsExport(unwrapParens(stmt.expression), checker);
+      if (assignment) addExportedValue(unwrapTypeExprs(assignment.value), exported);
     }
   }
   return exported;
@@ -111,6 +118,7 @@ function collectStaticImportStatement(stmt, sourceFile, recordImport) {
   const bindings = [];
   const bindingAliases = {};
   let allSpecifiersTypeOnly = false;
+  let hasTypeOnlyBindings = false;
 
   if (clause?.name) {
     bindings.push(clause.name.text);
@@ -123,6 +131,7 @@ function collectStaticImportStatement(stmt, sourceFile, recordImport) {
       const elements = clause.namedBindings.elements;
       allSpecifiersTypeOnly = !clause.name && elements.length > 0 && elements.every((el) => el.isTypeOnly);
       for (const el of elements) {
+        hasTypeOnlyBindings ||= el.isTypeOnly;
         const local = el.name.text;
         bindings.push(local);
         bindingAliases[local] = el.propertyName ? el.propertyName.text : local;
@@ -136,12 +145,13 @@ function collectStaticImportStatement(stmt, sourceFile, recordImport) {
     getLineNumber(sourceFile, stmt.getStart(sourceFile)),
     bindings,
     bindingAliases,
+    { isDeferred: false, hasTypeOnlyBindings, usageNode: stmt.moduleSpecifier },
   );
 }
 
 function collectExportFromStatement(stmt, sourceFile, relPath, resolverCtx, reExports, recordImport) {
   const specifier = stmt.moduleSpecifier.text;
-  const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx);
+  const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx, stmt.moduleSpecifier);
   let allNamedTypeOnly = false;
   const exportedNames = [];
   const isStar = !stmt.exportClause;
@@ -167,15 +177,21 @@ function collectExportFromStatement(stmt, sourceFile, relPath, resolverCtx, reEx
         : { resolvedPath, isStar, names: exportedNames },
     );
   }
-  recordImport(specifier, Boolean(stmt.isTypeOnly) || allNamedTypeOnly, getLineNumber(sourceFile, stmt.getStart(sourceFile)), []);
+  recordImport(specifier, Boolean(stmt.isTypeOnly) || allNamedTypeOnly, getLineNumber(sourceFile, stmt.getStart(sourceFile)), [], {}, { isDeferred: false, hasTypeOnlyBindings: allNamedTypeOnly, isReExport: true, usageNode: stmt.moduleSpecifier });
 }
 
-function collectDynamicAndCjsCalls(sourceFile, recordImport) {
+function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
   function walk(node) {
     if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteralLike(node.arguments[0])) {
       const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
       const isDynImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
       if (isRequire || isDynImport) {
+        const requireSymbol = isRequire ? projectContext?.checker?.getSymbolAtLocation(node.expression) : null;
+        const isShadowedRequire = Boolean(requireSymbol?.declarations?.some((declaration) => declaration.getSourceFile() === sourceFile));
+        if (isShadowedRequire) {
+          ts.forEachChild(node, walk);
+          return;
+        }
         const bindings = [];
         if (ts.isVariableDeclaration(node.parent)) {
           if (ts.isIdentifier(node.parent.name)) {
@@ -186,7 +202,16 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport) {
             }
           }
         }
-        recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings);
+        let isDeferred = isDynImport;
+        if (isRequire) {
+          for (let parent = node.parent; parent && parent !== sourceFile; parent = parent.parent) {
+            if (ts.isFunctionLike(parent) || ts.isMethodDeclaration(parent) || ts.isGetAccessor(parent) || ts.isSetAccessor(parent)) {
+              isDeferred = true;
+              break;
+            }
+          }
+        }
+        recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, usageNode: node.arguments[0] });
       }
     }
     ts.forEachChild(node, walk);
@@ -194,15 +219,48 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport) {
   walk(sourceFile);
 }
 
-function collectImportsAndReExports(sourceFile, relPath, resolverCtx) {
+function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectContext) {
   const imports = [];
   const reExports = [];
   const importByBinding = new Map();
   const importedBindingSet = new Set();
   const ambientImportCouplings = [];
+  const remainingEmitted = new Map(projectContext?.emittedSpecifiers?.get(relPath) ?? []);
 
-  function recordImport(specifier, isTypeOnly, line, bindings, bindingAliases = {}) {
-    const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx);
+  function isTypePosition(identifier) {
+    for (let parent = identifier.parent; parent && parent !== sourceFile; parent = parent.parent) {
+      if (ts.isTypeNode(parent)) return true;
+      if (ts.isExpression(parent) || ts.isStatement(parent)) return false;
+    }
+    return false;
+  }
+
+  function hasRuntimeBindingUse(bindingName) {
+    const checker = projectContext?.checker;
+    if (!checker) return false;
+    let declaration;
+    function findDeclaration(node) {
+      if (ts.isImportClause(node) && node.name?.text === bindingName) declaration = node.name;
+      if (ts.isNamespaceImport(node) && node.name.text === bindingName) declaration = node.name;
+      if (ts.isImportSpecifier(node) && node.name.text === bindingName) declaration = node.name;
+      if (ts.isImportEqualsDeclaration(node) && node.name.text === bindingName) declaration = node.name;
+      if (!declaration) ts.forEachChild(node, findDeclaration);
+    }
+    findDeclaration(sourceFile);
+    if (!declaration) return false;
+    const symbol = checker.getSymbolAtLocation(declaration);
+    if (!symbol) return false;
+    let used = false;
+    function findUse(node) {
+      if (!used && ts.isIdentifier(node) && node !== declaration && node.text === bindingName && checker.getSymbolAtLocation(node) === symbol && !isTypePosition(node)) used = true;
+      if (!used) ts.forEachChild(node, findUse);
+    }
+    findUse(sourceFile);
+    return used;
+  }
+
+  function recordImport(specifier, isTypeOnly, line, bindings, bindingAliases = {}, flags = {}) {
+    const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode);
     const isExternal =
       !resolvedPath &&
       specifier !== '.' &&
@@ -212,7 +270,31 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx) {
       !specifier.startsWith('/') &&
       !specifier.startsWith('#');
     const concernBucket = isExternal ? classifyConcernBucket(specifier) : null;
-    const record = { specifier, resolvedPath, isTypeOnly, isExternal, concernBucket, line, bindings, bindingAliases };
+    const remaining = remainingEmitted.get(specifier) ?? 0;
+    const emitted = projectContext?.emittedSpecifiers ? remaining > 0 : !isTypeOnly;
+    if (emitted && projectContext?.emittedSpecifiers) remainingEmitted.set(specifier, remaining - 1);
+    const isDeferred = Boolean(flags.isDeferred);
+    const hasRuntimeUse = flags.isReExport
+      ? false
+      : isDeferred
+        ? true
+        : bindings.length === 0
+          ? Boolean(emitted)
+          : bindings.some(hasRuntimeBindingUse);
+    const record = {
+      specifier,
+      resolvedPath,
+      isTypeOnly: projectContext?.emittedSpecifiers ? !emitted : Boolean(isTypeOnly),
+      hasTypeOnlyBindings: Boolean(flags.hasTypeOnlyBindings),
+      isEmitted: Boolean(emitted),
+      isDeferred,
+      hasRuntimeUse,
+      isExternal,
+      concernBucket,
+      line,
+      bindings,
+      bindingAliases,
+    };
     imports.push(record);
     for (const binding of bindings) {
       importedBindingSet.add(binding);
@@ -243,7 +325,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx) {
     }
   }
 
-  collectDynamicAndCjsCalls(sourceFile, recordImport);
+  collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext);
   return { imports, reExports, importByBinding, importedBindingSet, ambientImportCouplings };
 }
 
@@ -288,7 +370,7 @@ function findInlineCallbackArgs(callExpr) {
   return callbacks;
 }
 
-function analyzeSingleFile(relPath, sourceText, resolverCtx) {
+export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectContext = null) {
   const ext = path.extname(relPath).toLowerCase();
   const language = ext.startsWith('.ts') || ext === '.mts' || ext === '.cts' ? 'typescript' : 'javascript';
 
@@ -301,25 +383,34 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
       codeLines: 0,
       isTest: isTestFilePath(relPath),
       isGenerated: true,
+      isMinified: true,
     });
   }
 
-  const sourceFile = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, true, getScriptKind(relPath));
+  const sourceFile = projectContext?.sourceFiles?.get(relPath) ??
+    ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, true, getScriptKind(relPath));
+  const parseErrors = (sourceFile.parseDiagnostics ?? []).map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+  const checker = projectContext?.checker;
+  if (checker) registerBodyChecker(sourceFile, checker);
   const lines = sourceText.split(/\r?\n/);
   const allComments = extractCommentsFromSource(sourceFile, sourceText);
-  const exportedNames = collectExplicitExportedNames(sourceFile);
+  const exportedNames = collectExplicitExportedNames(sourceFile, checker);
   const { imports, reExports, importByBinding, importedBindingSet, ambientImportCouplings } =
-    collectImportsAndReExports(sourceFile, relPath, resolverCtx);
+    collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectContext);
 
   const classes = [];
   const interfaces = [];
   const functions = [];
   const switches = [];
   const ambientCouplings = [...ambientImportCouplings];
+  const executionOwners = new WeakMap();
 
   const classCtx = {
     sourceFile,
     sourceText,
+    checker,
+    snapshotSourceFiles: projectContext?.sourceFiles,
+    executionOwners,
     allComments,
     exportedNames,
     importedBindingSet,
@@ -332,7 +423,8 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
   };
 
   function analyzeTopLevelFunction(fnNode, fnName, startPos, endPos, isExported) {
-    if (!fnNode.body) return;
+    if (!fnNode.body || executionOwners.has(fnNode)) return;
+    executionOwners.set(fnNode, fnName);
     const paramSpecs = extractParamSpecs(fnNode.parameters, sourceFile);
     const bodyInfo = analyzeMethodBody(fnNode.body, sourceFile, paramSpecs, importedBindingSet, importByBinding);
     for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: fnName });
@@ -349,11 +441,13 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
       isMethod: false,
       isConstructor: false,
       isTypeGuard: isTypeGuardFunction(fnNode),
+      branchFlags: bodyInfo.branchFlags,
       booleanParamCount: paramSpecs.filter((p) => p.isBoolean).length,
       positionalParamCount: paramSpecs.filter((p) => !p.isDestructured).length,
       params: paramSpecs.map((spec, idx) => ({
         ...spec,
         memberReads: bodyInfo.paramSummaries[idx]?.memberReads ?? [],
+        memberAccesses: bodyInfo.paramSummaries[idx]?.memberAccesses ?? [],
         isForwarded: bodyInfo.paramSummaries[idx]?.isForwarded ?? false,
       })),
       instanceofChecks: bodyInfo.instanceofChecks,
@@ -448,6 +542,11 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
     }
     if (ts.isExpressionStatement(node)) {
       const expr = unwrapParens(node.expression);
+      const assignment = commonJsExport(expr, checker);
+      if (assignment) {
+        analyzeTopLevelExpr(assignment.value, assignment.name, node.getStart(sourceFile), node.getEnd(), true);
+        return;
+      }
       if (ts.isCallExpression(expr)) {
         const callee = expr.expression.getText(sourceFile).slice(0, 40);
         analyzeCallCallbacks(expr, `${callee}()`, false);
@@ -459,6 +558,35 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
 
   for (const stmt of sourceFile.statements) walkTopLevel(stmt);
 
+  function analyzeNested(node, parentOwner) {
+    let owner = executionOwners.get(node) ?? parentOwner;
+    if (!executionOwners.has(node) && ts.isFunctionLike(node) && node.body) {
+      const label = node.name?.getText(sourceFile) ??
+        (ts.isVariableDeclaration(node.parent) || ts.isPropertyAssignment(node.parent)
+          ? node.parent.name.getText(sourceFile) : `callback:${getLineNumber(sourceFile, node.getStart(sourceFile))}`);
+      owner = `${parentOwner}.${label}`;
+      analyzeTopLevelFunction(node, owner, node.getStart(sourceFile), node.getEnd(), false);
+    }
+    ts.forEachChild(node, (child) => analyzeNested(child, owner));
+  }
+  analyzeNested(sourceFile, '<module>');
+
+  const moduleBody = analyzeMethodBody(sourceFile, sourceFile, [], importedBindingSet, importByBinding);
+  for (const sw of moduleBody.switches) switches.push({ ...sw, inFunction: '<module>' });
+  for (const amb of moduleBody.ambientCouplings) ambientCouplings.push({ ...amb, owner: '<module>' });
+  if (moduleBody.instantiations.length) {
+    functions.push({
+      name: '<module>',
+      line: 1,
+      endLine: lines.length,
+      isInitializer: true,
+      isExported: false,
+      params: [],
+      instantiations: moduleBody.instantiations,
+    });
+  }
+
+
   return createFileIR({
     path: relPath,
     language,
@@ -467,6 +595,7 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
     codeLines: countCodeLines(sourceText),
     isTest: isTestFilePath(relPath),
     isGenerated: isGeneratedSource(sourceText),
+    parseErrors,
     isBarrel: detectBarrelFile(sourceFile),
     isCompositionRoot: isCompositionRootPath(relPath),
     imports,
@@ -476,7 +605,7 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
     functions,
     switches,
     ambientCouplings,
-    mutableSingletons: detectMutableSingletons(sourceFile),
+    mutableSingletons: detectMutableSingletons(sourceFile, checker),
     inlineIgnores: parseInlineIgnoresFromComments(allComments),
   });
 }
@@ -485,13 +614,14 @@ export const tsJsAdapter = Object.freeze({
   id: 'ts-js',
   extensions: TS_JS_EXTENSIONS,
   isFallback: false,
-  async analyze({ files, allRepoFiles, sourceMap }) {
-    const resolverCtx = buildResolverContext(allRepoFiles, sourceMap);
+  async analyze({ files, allRepoFiles, sourceMap, projectContext = null, config = null, configPath = null }) {
+    const snapshotProject = projectContext ?? createSnapshotProject({ files: allRepoFiles, sources: sourceMap, config, configPath });
+    const resolverCtx = { ...buildResolverContext(allRepoFiles, sourceMap), snapshotProject };
     const fileIRs = [];
     for (const relPath of files) {
       const sourceText = sourceMap.get(relPath);
       if (typeof sourceText !== 'string') continue;
-      fileIRs.push(analyzeSingleFile(relPath, sourceText, resolverCtx));
+      fileIRs.push(analyzeSingleFile(relPath, sourceText, resolverCtx, snapshotProject));
     }
     return createStructuralIR(fileIRs);
   },

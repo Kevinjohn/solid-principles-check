@@ -257,6 +257,7 @@ export function buildResolverContext(allRepoFiles, sourceMap) {
     tsPaths: parseTsConfigPaths(sourceMap),
     pkgImports,
     workspacePackages,
+    snapshotProject: null,
   };
 }
 
@@ -265,8 +266,15 @@ export function buildResolverContext(allRepoFiles, sourceMap) {
  * `tsconfig.json` `paths` (following `extends`), and local monorepo workspace packages
  * against the active in-memory snapshot.
  */
-export function resolveImportSpecifier(fromRelPath, specifier, ctx) {
+export function resolveImportSpecifier(fromRelPath, specifier, ctx, usageNode = null) {
   if (!specifier) return null;
+  if (ctx.snapshotProject) {
+    const snapshotTarget = ctx.snapshotProject.resolveModule(fromRelPath, specifier, usageNode);
+    if (snapshotTarget) return snapshotTarget;
+    // TypeScript does not resolve package `imports` for every JS/TS module mode.
+    // Falling back only to a declared `#` mapping preserves snapshot-local evidence.
+    if (!specifier.startsWith('#')) return null;
+  }
   const normalizedFrom = normalizePath(fromRelPath);
 
   if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
