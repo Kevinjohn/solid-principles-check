@@ -115,17 +115,25 @@ runs:
         fi
         if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
           LOCK_DIR="${ACTION_PATH}/.solid-install.lock"
+          OWNED_LOCK=0
           WAITED=0
-          while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+          while true; do
+            if mkdir "$LOCK_DIR" 2>/dev/null; then
+              OWNED_LOCK=1
+              trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+              break
+            fi
             if [ -f "${ACTION_PATH}/node_modules/typescript/package.json" ] || [ "$WAITED" -ge 60 ]; then
               break
             fi
             sleep 1
             WAITED=$((WAITED + 1))
           done
-          trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
           if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
             npm --prefix "$ACTION_PATH" ci --omit=dev --ignore-scripts --no-audit --no-fund
+          fi
+          if [ "$OWNED_LOCK" -eq 1 ]; then
+            rmdir "$LOCK_DIR" 2>/dev/null || true
           fi
         fi
 

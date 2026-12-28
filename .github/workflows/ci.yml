@@ -55,3 +55,10 @@ jobs:
           test -s "${{ steps.solid.outputs.sarif-file }}"
           test -s "${{ steps.solid.outputs.json-file }}"
           test -s "${{ steps.solid.outputs.signals-file }}"
+      - name: Verify llm-review skips cleanly on clean PR with no API key
+        if: steps.solid.outputs.recommended-review-mode == 'skip-clean'
+        uses: ./
+        with:
+          comment: 'false'
+          fail-on: 'error'
+          llm-review: 'true'
