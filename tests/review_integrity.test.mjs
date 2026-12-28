@@ -160,6 +160,19 @@ test('unversioned policy and fabricated evidence cannot certify a candidate', as
   }
 });
 
+test('a candidate range cannot bridge source lines omitted from its request', async () => {
+  const base = baseResult();
+  base.prepareContext.changedContext['src/a.ts'].sourceLines = base.prepareContext.changedContext['src/a.ts'].sourceLines.filter((entry) => entry.line !== 3);
+  let calls = 0;
+  const reviewed = await runTwoPassReview({ baseResult: base, force: true, llmClient: { async callJson() {
+    calls += 1;
+    return { candidates: [{ ...candidate(), endLine: 4 }], dismissedSignals: [] };
+  } } });
+  assert.equal(calls, 1);
+  assert.equal(reviewed.llmReview.incomplete, true);
+  assert.equal(reviewed.llmReview.verifiedCount, 0);
+});
+
 test('verified semantic evidence merges into a matching mechanical issue without losing its explanation', async () => {
   const mechanical = { ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', file: 'src/a.ts', line: 2, symbol: 'Thing.run', message: 'Mechanical finding.', whyItHurts: 'Existing explanation.', minimalRefactor: '' };
   const base = baseResult({ findings: [mechanical] });

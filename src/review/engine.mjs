@@ -188,7 +188,11 @@ function normalizeCandidate(raw, validFileSet, baseResult) {
   if (!Array.isArray(raw.evidence) || raw.evidence.length === 0 || raw.evidence.some((entry) => typeof entry !== 'string' || !entry.trim())) return null;
   if (typeof raw.whyItHurts !== 'string' || !raw.whyItHurts.trim()) return null;
   const sourceEntry = baseResult.prepareContext?.changedContext?.[file];
-  if (!sourceEntry || !Array.isArray(sourceEntry.sourceLines) || !sourceEntry.sourceLines.some((entry) => entry.line === line)) return null;
+  if (!sourceEntry || !Array.isArray(sourceEntry.sourceLines)) return null;
+  const suppliedLines = new Set(sourceEntry.sourceLines.map((entry) => entry.line));
+  for (let sourceLineNumber = line; sourceLineNumber <= endLine; sourceLineNumber += 1) {
+    if (!suppliedLines.has(sourceLineNumber)) return null;
+  }
   if (baseResult.reviewPolicy?.schemaVersion !== '1.0' && baseResult.prepareContext?.reviewPolicy?.schemaVersion !== '1.0') return null;
   if (sourceEntry.diffExcerpt && !lineAppearsInExcerpt(sourceEntry.diffExcerpt, line)) return null;
   const sourceLine = sourceEntry.sourceLines.find((entry) => entry.line === line)?.text ?? '';
