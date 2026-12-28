@@ -14,12 +14,14 @@ function normalizedRelative(fileName, currentDirectory) {
 // TypeScript normalizes backslashes as separators even on POSIX. Escape both
 // escape markers and literal backslashes before giving snapshot paths to TS.
 function createSnapshotPathCodec(relativePaths) {
-  if (process.platform === 'win32') return { toHost: (value) => value, fromHost: (value) => value };
+  if (process.platform === 'win32') return { marker: null, toHost: (value) => value, toSpecifier: (value) => value, fromHost: (value) => value };
   let markerCodePoint = 0xe000;
   while (relativePaths.some((fileName) => fileName.includes(String.fromCodePoint(markerCodePoint)))) markerCodePoint += 1;
   const marker = String.fromCodePoint(markerCodePoint);
   return {
+    marker,
     toHost: (value) => value.replaceAll('\\', marker),
+    toSpecifier: (value) => value.replaceAll(marker, marker + marker).replaceAll('\\', marker),
     fromHost: (value) => value.replaceAll(marker, '\\'),
   };
 }
@@ -164,8 +166,8 @@ export function createSnapshotProject({
   const absoluteRoots = fileNames.map((fileName) => path.resolve(root, pathCodec.toHost(fileName)));
   const resolver = resolverContext ?? buildResolverContext([...normalizedSources.keys()], normalizedSources);
   function resolveSnapshotModule(specifier, containingFile, usageMode, redirectedReference) {
-    const hostSpecifier = process.platform !== 'win32' && specifier.includes('\\') && /^\.\.?($|\/)|^\//.test(specifier)
-      ? pathCodec.toHost(specifier)
+    const hostSpecifier = pathCodec.marker && (specifier.includes('\\') || specifier.includes(pathCodec.marker)) && /^\.\.?($|\/)|^\//.test(specifier)
+      ? pathCodec.toSpecifier(specifier)
       : specifier;
     const resolved = ts.resolveModuleName(hostSpecifier, containingFile, compilerOptions, host, undefined,
       redirectedReference, usageMode);

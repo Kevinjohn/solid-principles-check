@@ -81,6 +81,18 @@ test('snapshot project keeps TypeScript resolution precedence and real config id
   });
   assert.equal(resolution.resolveModule('index.ts', './lib'), 'lib/entry.ts');
 
+  if (process.platform !== 'win32') {
+    const marker = String.fromCodePoint(0xe000);
+    const escaped = createSnapshotProject({
+      files: ['index.ts'],
+      sources: new Map([
+        ['index.ts', 'export {}'],
+        ['x\\y.ts', 'export {}'],
+      ]),
+    });
+    assert.equal(escaped.resolveModule('index.ts', `./x${marker}y.js`), null);
+  }
+
   const alias = createSnapshotProject({
     files: ['index.ts'],
     configPath: 'tsconfig.json',
