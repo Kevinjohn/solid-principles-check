@@ -5,28 +5,25 @@ import {
   LIFECYCLE_HOOK_NAMES,
 } from '../core/taxonomy.mjs';
 
-function collectInterfaceCallers(ownerFilePath, iface, headIR) {
-  const ifaceMethodSet = new Set(iface.methods);
-  const callerUsages = [];
-  let typedFields = 0;
-  let consumingMethods = 0;
+function indexInterfaceCallers(headIR) {
+  const index = new Map();
 
-  function resolvesToInterface(file, typeName) {
-    if (!typeName) return false;
-    const resolved = resolveSymbolInScope(file, typeName, headIR);
-    return resolved?.kind === 'interface' && resolved.file.path === ownerFilePath && resolved.decl.name === iface.name;
+  function recordSite(file, typeName, site) {
+    if (!typeName) return;
+    const target = resolveSymbolInScope(file, typeName, headIR);
+    if (target?.kind !== 'interface') return;
+    const key = interfaceKey(target.file.path, target.decl.name);
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(site);
   }
 
   for (const file of headIR.files) {
     if (file.isTest || file.isGenerated) continue;
     for (const fn of file.functions) {
       for (const param of fn.params) {
-        if (!resolvesToInterface(file, param.typeName)) continue;
-        const methods = param.memberReads.filter((method) => ifaceMethodSet.has(method));
-        if (methods.length === 0 && !param.isForwarded) continue;
-        callerUsages.push({
+        recordSite(file, param.typeName, {
           caller: `${file.path}:${fn.line} ${fn.name}(${param.name})`,
-          methods,
+          memberReads: param.memberReads,
           accesses: param.memberAccesses ?? [],
           unknownUse: Boolean(param.isForwarded),
         });
@@ -34,24 +31,48 @@ function collectInterfaceCallers(ownerFilePath, iface, headIR) {
     }
     for (const cls of file.classes) {
       for (const usage of cls.typedFieldUsages ?? []) {
-        if (!resolvesToInterface(file, usage.typeName)) continue;
-        const methods = usage.memberReads.filter((method) => ifaceMethodSet.has(method));
-        if (methods.length === 0) continue;
-        typedFields += 1;
-        const fieldConsumers = (usage.consumers ?? []).filter(({ accesses }) =>
-          accesses.some(({ member }) => ifaceMethodSet.has(member)));
-        consumingMethods += fieldConsumers.length;
-        const accesses = fieldConsumers.flatMap(({ accesses }) => accesses);
-        callerUsages.push({
-          caller: `${file.path}:${accesses[0]?.line ?? cls.line} ${cls.name}.${usage.field}`,
-          methods,
-          accesses,
-          unknownUse: false,
+        recordSite(file, usage.typeName, {
+          field: `${cls.name}.${usage.field}`,
+          file: file.path,
+          line: cls.line,
+          memberReads: usage.memberReads,
+          consumers: usage.consumers ?? [],
         });
       }
     }
   }
 
+  return index;
+}
+
+function interfaceKey(file, name) {
+  return `${file}\0${name}`;
+}
+
+function interfaceObservations(index, file, iface) {
+  const declaredMethods = new Set(iface.methods);
+  const callerUsages = [];
+  let typedFields = 0;
+  let consumingMethods = 0;
+  for (const site of index.get(interfaceKey(file, iface.name)) ?? []) {
+    const methods = site.memberReads.filter((method) => declaredMethods.has(method));
+    if (methods.length === 0 && !site.unknownUse) continue;
+    if (site.field === undefined) {
+      callerUsages.push({ caller: site.caller, methods, accesses: site.accesses, unknownUse: site.unknownUse });
+    } else {
+      typedFields += 1;
+      const consumers = site.consumers.filter(({ accesses }) =>
+        accesses.some(({ member }) => declaredMethods.has(member)));
+      consumingMethods += consumers.length;
+      const accesses = consumers.flatMap((consumer) => consumer.accesses);
+      callerUsages.push({
+        caller: `${site.file}:${accesses[0]?.line ?? site.line} ${site.field}`,
+        methods,
+        accesses,
+        unknownUse: false,
+      });
+    }
+  }
   return { callerUsages, typedFields, consumingMethods };
 }
 
@@ -61,7 +82,7 @@ function collectInterfaceCallers(ownerFilePath, iface, headIR) {
  * and groups co-used methods into disjoint caller roles to suggest concrete interface splits.
  */
 export function computeCallerRoleClusters(ownerFilePath, iface, headIR) {
-  const observations = collectInterfaceCallers(ownerFilePath, iface, headIR);
+  const observations = interfaceObservations(indexInterfaceCallers(headIR), ownerFilePath, iface);
   return clusterCallerUsages(observations.callerUsages);
 }
 
@@ -236,6 +257,7 @@ export const ispBloatedInterfaceRule = Object.freeze({
   evaluate({ headIR, config }) {
     const findings = [];
     const maxMethods = config.thresholds.bloatedInterfaceMethods;
+    let callerIndex;
 
     for (const file of headIR.files) {
       if (file.isTest || file.isGenerated) continue;
@@ -244,7 +266,8 @@ export const ispBloatedInterfaceRule = Object.freeze({
         if (!iface.exported || iface.isDataOnly || iface.isOptionsLike) continue;
         if (iface.methods.length < maxMethods) continue;
 
-        const { callerUsages, typedFields, consumingMethods } = collectInterfaceCallers(file.path, iface, headIR);
+        callerIndex ??= indexInterfaceCallers(headIR);
+        const { callerUsages, typedFields, consumingMethods } = interfaceObservations(callerIndex, file.path, iface);
         const roleData = clusterCallerUsages(callerUsages);
         const observed = new Set(callerUsages.flatMap(({ methods }) => methods));
         const unobservedMembers = iface.methods.filter((method) => !observed.has(method));
@@ -302,6 +325,7 @@ export const ispOptionalMethodsRule = Object.freeze({
   evaluate({ headIR, config }) {
     const findings = [];
     const minOptional = config.thresholds.optionalMethodsMin;
+    let callerIndex;
 
     for (const file of headIR.files) {
       if (file.isTest || file.isGenerated) continue;
@@ -314,7 +338,9 @@ export const ispOptionalMethodsRule = Object.freeze({
         if (optionalCount < minOptional || totalMethods === 0) continue;
         if (optionalCount / totalMethods < 0.3) continue;
 
-        const roleData = computeCallerRoleClusters(file.path, iface, headIR);
+        callerIndex ??= indexInterfaceCallers(headIR);
+        const { callerUsages } = interfaceObservations(callerIndex, file.path, iface);
+        const roleData = clusterCallerUsages(callerUsages);
         const minimalRefactor = roleData
           ? formatRoleSplitSuggestion(roleData)
           : 'Split opt-in capabilities into separate role interfaces that implementors compose only when supported.';
