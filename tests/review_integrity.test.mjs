@@ -42,6 +42,8 @@ test('reviewSolid forwards policy clock options and awaits the mechanical-result
       async onMechanicalResult(mechanical) { callbackResult = mechanical; },
     });
     assert.ok(callbackResult);
+    assert.equal(callbackResult.reportType, 'preparation');
+    assert.equal(result.reportType, 'review');
     assert.equal(callbackResult.shouldFail, result.shouldFail);
     assert.equal(result.evaluatedAt, '2026-12-28T00:00:00.000Z');
     assert.equal(result.llmReview.reason, 'skip-clean');
@@ -101,6 +103,7 @@ test('valid explicit verdict verifies only a grounded, catalog-consistent candid
   assert.equal(calls, 2);
   assert.equal(reviewed.llmReview.verifiedCount, 1);
   assert.equal(reviewed.findings[0].verdict, 'verified');
+  assert.equal(reviewed.reportType, 'review');
 });
 
 test('external abort interrupts a pending provider request and preserves an incomplete mechanical result', async () => {

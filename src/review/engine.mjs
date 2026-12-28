@@ -465,6 +465,7 @@ async function runHostileVerification({ llmClient, candidates, changedFiles, dis
 export function buildSkippedLlmResult(baseResult, { provider = 'auto', model = null, reason = 'skip-clean', incomplete = false, omissions = [] } = {}) {
   return {
     ...baseResult,
+    reportType: 'review',
     llmReview: {
       provider,
       model,
@@ -594,6 +595,7 @@ export async function runTwoPassReview({
   const merged = mergeVerifiedFindings(baseResult, verifiedCandidates);
   return {
     ...baseResult,
+    reportType: 'review',
     shouldFail: baseResult.shouldFail,
     summary: merged.summary,
     findings: merged.findings,
