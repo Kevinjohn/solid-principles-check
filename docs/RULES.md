@@ -265,20 +265,29 @@ class MemoryLimiter implements RateLimiter {
 ### SOLID-L04
 **Caller-Side Capability Sniffing on Contract** · Tier: `rule` · Severity: `warning`
 
-Caller checks `"member" in dep` or `typeof dep.member === "function"` on a typed contract to work around inconsistent subtypes.
+Caller checks a typed capability. A warning requires local implementations that differ on a required operation.
 
-- **Why it hurts:** Checking `"method" in dep` or `typeof dep.method === "function"` on a typed contract means subtypes do not uniformly satisfy the contract.
-- **Minimal refactor:** Introduce a dedicated capability interface (e.g., `BatchableRepo`) or require the method on the contract with safe default semantics.
-- **Anti-dogma exceptions:** Validating untrusted external JSON/DOM/Web API objects at system boundaries.
+- **Why it hurts:** A caller branches on a required capability that one local implementation declares and another lacks. A guard alone is advisory.
+- **Minimal refactor:** Make the capability optional when absence is expected, or implement it consistently before removing the guard.
+- **Anti-dogma exceptions:** Declared optional capabilities and validation of untrusted data.
 
 ```ts
 // Before (problematic)
+interface Store { save(): void; flushBatch(): void; }
+class Buffered implements Store { save() {} flushBatch() { this.save(); } }
+// @ts-expect-error The legacy adapter lacks a required operation.
+class Legacy implements Store { save() {} }
 function flush(store: Store) {
-  if ('flushBatch' in store && typeof store.flushBatch === 'function') store.flushBatch();
+  if (typeof store.flushBatch === 'function') store.flushBatch();
+  else store.save();
 }
 
 // After (clean)
-function flush(store: FlushableStore) { store.flush(); }
+interface Store { save(): void; flushBatch?(): void; }
+function flush(store: Store) {
+  if (typeof store.flushBatch === 'function') store.flushBatch();
+  else store.save();
+}
 ```
 
 ### SOLID-L05

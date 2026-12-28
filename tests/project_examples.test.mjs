@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { checkSolid } from '../src/index.mjs';
+import { checkSolid, explainRule } from '../src/index.mjs';
 
 const pad = (prefix, count) => Array.from({ length: count }, (_, i) => `const ${prefix}${i} = ${i};`).join('\n');
 const cases = {
@@ -70,8 +70,8 @@ const cases = {
   },
   'SOLID-L04': {
     file: 'src/flush.ts',
-    bad: `export interface Store { save(): void; }\nexport function flush(store: Store) { if ('flushBatch' in store && typeof store.flushBatch === 'function') store.flushBatch(); }`,
-    clean: `export interface FlushableStore { flush(): void; }\nexport function flush(store: FlushableStore) { store.flush(); }`,
+    bad: explainRule('SOLID-L04').badExample,
+    clean: explainRule('SOLID-L04').goodExample,
   },
   'SOLID-L05': {
     file: 'src/exporter.ts',
@@ -152,7 +152,7 @@ const expectedFindings = {
   'SOLID-L01': [{ line: 2, symbol: 'ReadOnlyStore.write', tier: 'law' }],
   'SOLID-L02': [{ line: 4, symbol: 'StrictCache.get', tier: 'law' }],
   'SOLID-L03': [{ line: 2, symbol: 'MemoryLimiter.check', tier: 'signal' }],
-  'SOLID-L04': [{ line: 2, symbol: 'flush', tier: 'rule' }],
+  'SOLID-L04': [{ line: 6, symbol: 'flush', tier: 'rule' }],
   'SOLID-L05': [{ line: 2, symbol: 'PreviewExporter.writeAuditLog', tier: 'signal' }],
   'SOLID-I01': [
     { line: 13, symbol: 'WebhookOnlyChannel.sendEmail', tier: 'rule' },

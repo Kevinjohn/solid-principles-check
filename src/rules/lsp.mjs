@@ -185,11 +185,32 @@ export const lspBehavioralNarrowingRule = Object.freeze({
   },
 });
 
+function indexImplementedCapabilities(headIR) {
+  const index = new Map();
+  for (const file of headIR.files) {
+    if (file.isTest || file.isGenerated) continue;
+    for (const cls of file.classes) {
+      if (cls.isAbstract) continue;
+      for (const target of cls.contractEvidence?.targets ?? []) {
+        if (!target.resolved || target.kind !== 'interface') continue;
+        for (const member of target.members) {
+          if (member.optional || !member.parameters.length || !member.contractKey) continue;
+          const state = member.declaredOnInstance ? 'declared' : 'missing';
+          if (!index.has(member.contractKey)) index.set(member.contractKey, { file: member.file, line: member.line });
+          index.get(member.contractKey)[state] ??= { file: file.path, line: cls.line, symbol: cls.name, member: state };
+        }
+      }
+    }
+  }
+  return index;
+}
+
 export const lspCapabilitySniffingRule = Object.freeze({
   id: 'SOLID-L04',
   handlesOwnDelta: false,
   evaluate({ headIR }) {
     const findings = [];
+    let implementations;
 
     for (const file of headIR.files) {
       if (file.isTest || file.isGenerated) continue;
@@ -204,8 +225,6 @@ export const lspCapabilitySniffingRule = Object.freeze({
           }
 
           const resolved = resolveSymbolInScope(file, sniff.paramType, headIR);
-          // Checking `typeof dep.opt === 'function'` on a narrow 1-2 method optional capability
-          // interface (e.g. `MarkableAuthenticator { mark?() }`) is idiomatic TypeScript, not an LSP sniff.
           if (
             resolved?.kind === 'interface' &&
             resolved.decl.optionalMethods?.includes(sniff.memberName)
@@ -231,16 +250,24 @@ export const lspCapabilitySniffingRule = Object.freeze({
             ? `'${sniff.memberName}' in ${sniff.paramName}`
             : `typeof ${sniff.paramName}.${sniff.memberName} ${sniff.operator ?? '==='} 'function'`;
 
+          if (sniff.contractKey) implementations ??= indexImplementedCapabilities(headIR);
+          const evidence = implementations?.get(sniff.contractKey);
+          const contrast = evidence?.missing && evidence?.declared ? [evidence.missing, evidence.declared] : null;
           findings.push(
             createFinding({
               ruleId: 'SOLID-L04',
+              tierOverride: contrast ? 'rule' : 'signal',
+              evidence: contrast?.map(item =>
+                `${item.file}:${item.line} · ${item.symbol} · ${sniff.memberName} ${item.member}`) ?? [],
+              metrics: contrast ? { contractFile: evidence.file, contractLine: evidence.line, implementations: contrast } : null,
               file: file.path,
               line: sniff.line,
               symbol: fn.name,
               detailKey: `sniff:${key}`,
               message: `"${fn.name}" probes capability on typed parameter "${sniff.paramName}: ${sniff.paramType}" via (${exprDesc}).`,
-              whyItHurts:
-                'Runtime feature-sniffing on a typed contract means subtypes are not uniformly substitutable (LSP) or the contract bundles optional capabilities (ISP).',
+              whyItHurts: contrast
+                ? 'One local implementor lacks the required operation used by this branch. Other callers may assume it is available.'
+                : 'The guard may be intentional. A capability check alone does not establish a broken implementation.',
               minimalRefactor:
                 'Model the optional capability as a separate segregated interface or guarantee it on the base contract.',
             }),

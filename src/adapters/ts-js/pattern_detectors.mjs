@@ -108,7 +108,7 @@ export function extractIfElseChain(ifNode, sourceFile, describeDiscriminant, des
  * Detects caller-side capability sniffing (`'method' in dep` or `typeof dep.method === 'function'`)
  * on typed interface/class parameters.
  */
-export function extractCapabilitySniff(node, sourceFile, typedParamMap) {
+export function extractCapabilitySniff(node, sourceFile, typedParamMap, checker) {
   if (!ts.isBinaryExpression(node)) return null;
 
   if (node.operatorToken.kind === ts.SyntaxKind.InKeyword) {
@@ -117,6 +117,7 @@ export function extractCapabilitySniff(node, sourceFile, typedParamMap) {
     if (ts.isStringLiteralLike(lhs) && ts.isIdentifier(rhs)) {
       const param = typedParamMap.get(rhs.text);
       if (!param || !param.isTypedContract) return null;
+      if (checker && !checker.getSymbolAtLocation(rhs)?.declarations?.includes(param.declaration)) return null;
       if (BUILTIN_ERROR_KEYS.has(lhs.text)) return null;
       return {
         kind: 'in-operator',
@@ -153,6 +154,7 @@ export function extractCapabilitySniff(node, sourceFile, typedParamMap) {
     if (ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression)) {
       const param = typedParamMap.get(target.expression.text);
       if (!param || !param.isTypedContract) return null;
+      if (checker && !checker.getSymbolAtLocation(target.expression)?.declarations?.includes(param.declaration)) return null;
       const memberName = target.name.text;
       if (BUILTIN_ERROR_KEYS.has(memberName)) return null;
       return {

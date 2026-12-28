@@ -111,6 +111,15 @@ function departurePolicy(head, disabledRuleIds, inTarget) {
   };
 }
 
+function selectionFor(snapshot) {
+  return {
+    analyzed: snapshot.ir.files.map(file => file.path),
+    excludedBy: snapshot.config.ignore,
+    compositionRoots: snapshot.ir.files.filter(file => file.isCompositionRoot && !file.isTest && !file.isGenerated)
+      .map(file => file.path).sort(),
+  };
+}
+
 function coverageStatus({ head, base, scope, registry, rules }) {
   const inTarget = file => file.startsWith(scope.targetPrefix);
   const omissions = [
@@ -131,8 +140,8 @@ function coverageStatus({ head, base, scope, registry, rules }) {
   const coverage = {
     omissions, unsupportedCodeFiles, nonCodeChangedFiles,
     supportedRules,
-    head: { analyzed: head.ir.files.map(file => file.path), excludedBy: head.config.ignore },
-    base: base ? { analyzed: base.ir.files.map(file => file.path), excludedBy: base.config.ignore } : null,
+    head: selectionFor(head),
+    base: base ? selectionFor(base) : null,
     deleted: scope.deletedFiles.filter(inTarget),
   };
   return { analysisStatus, coverage, unsupported };

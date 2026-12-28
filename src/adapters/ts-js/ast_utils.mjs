@@ -42,6 +42,7 @@ export function countCodeLines(sourceText) {
  */
 export function extractCommentsFromSource(sourceFile, sourceText) {
   const seen = new Map();
+  const jsxTextRanges = [];
 
   function recordRanges(ranges) {
     if (!ranges) return;
@@ -57,13 +58,16 @@ export function extractCommentsFromSource(sourceFile, sourceText) {
   }
 
   function visit(node) {
+    if (ts.isJsxText(node)) jsxTextRanges.push({ start: node.pos, end: node.end });
     recordRanges(ts.getLeadingCommentRanges(sourceText, node.pos));
     recordRanges(ts.getTrailingCommentRanges(sourceText, node.end));
     ts.forEachChild(node, visit);
   }
 
   visit(sourceFile);
-  return [...seen.values()].sort((a, b) => a.pos - b.pos);
+  return [...seen.values()]
+    .filter(comment => !jsxTextRanges.some(range => comment.pos >= range.start && comment.pos < range.end))
+    .sort((a, b) => a.pos - b.pos);
 }
 
 /**
@@ -348,4 +352,9 @@ export function isSwitchExhaustiveNever(switchNode, checker) {
   }
 
   return checksDiscriminant(defaultClause);
+}
+
+// A source position keeps homonymous contract members separate across project programs.
+export function memberDeclarationKey(declaration) {
+  return JSON.stringify([declaration.getSourceFile().fileName, declaration.getStart()]);
 }

@@ -170,3 +170,38 @@ export class HookAdapter extends AbstractHook { onChange() {} }
   assert.equal(l05[0].metrics.baseLine, 5);
   assert.deepEqual(l05[0].metrics.baseEvidence, ['calls this.auditSink.write']);
 });
+
+test('L04 requires a caller branch and contrasting local implementations of the same required member', async () => {
+  const sources = {
+    'port.ts': 'export interface Port { save(): void; flush(): void; }',
+    'client.ts': `import type { Port as Sink } from './port.js';
+export function finish(sink: Sink) {
+  if (typeof sink.flush !== 'function') return sink.save();
+  sink.flush();
+}`,
+    'writer.ts': `import type { Port } from './port.js';
+export class Writer implements Port { save() {} flush() { this.save(); } }`,
+    'other.ts': `interface Port { flush(): void; }
+export class Unrelated implements Port {}`,
+  };
+  const observations = async (extra) => (await checkFixture({ ...sources, ...extra }))
+    .findings.filter(item => item.ruleId === 'SOLID-L04');
+  const unproven = await observations({});
+  assert.deepEqual(unproven.map(item => item.tier), ['signal']);
+  const mixed = await observations({
+    'older.ts': `import type { Port } from './port.js';
+// @ts-expect-error incomplete legacy implementation
+export class Older implements Port { save() {} }`,
+  });
+  assert.deepEqual(mixed.map(item => [item.file, item.line, item.tier]), [['client.ts', 3, 'rule']]);
+  assert.match(mixed[0].message, /!==/);
+  assert.deepEqual(mixed[0].metrics.implementations, [
+    { file: 'older.ts', line: 3, symbol: 'Older', member: 'missing' },
+    { file: 'writer.ts', line: 2, symbol: 'Writer', member: 'declared' },
+  ]);
+  assert.equal(mixed[0].metrics.contractFile, 'port.ts');
+  assert.match(mixed[0].evidence.join(' '), /Older/);
+  assert.match(mixed[0].evidence.join(' '), /Writer/);
+  const optional = await observations({ 'port.ts': 'export interface Port { save(): void; flush?(): void; }' });
+  assert.deepEqual(optional, []);
+});

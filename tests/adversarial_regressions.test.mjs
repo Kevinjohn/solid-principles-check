@@ -1742,6 +1742,7 @@ test('Regression 40: workspace .mjs/.cjs exports swap to .ts, top-level conditio
       'packages/cond-a/src/index.ts': `import { condB } from '@acme/cond-b';\nexport const condA = () => condB();\n`,
       'packages/cond-b/package.json': JSON.stringify({
         name: '@acme/cond-b',
+        type: 'module',
         exports: { types: './types/index.d.ts', default: './dist/index.cjs' },
       }),
       'packages/cond-b/types/index.d.ts': `export declare const condB: () => unknown;\n`,

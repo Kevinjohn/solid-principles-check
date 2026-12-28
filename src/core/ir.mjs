@@ -106,7 +106,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'rule',
     severity: 'warning',
     title: 'Caller-Side Capability Sniffing on Contract',
-    shortDescription: 'Caller checks `"member" in dep` or `typeof dep.member === "function"` on a typed contract to work around inconsistent subtypes.',
+    shortDescription: 'Caller checks a typed capability. A warning requires local implementations that differ on a required operation.',
   },
   'SOLID-L05': {
     id: 'SOLID-L05',
@@ -303,11 +303,11 @@ export function isTestFilePath(relPath) {
 }
 
 /**
- * Root-level entrypoints, CLI commands, automation scripts, E2E harnesses, and store/runtime builders
+ * Root-level entrypoints, CLI commands, automation scripts, E2E harnesses, and runtime builders
  * are treated as composition roots — nested feature barrels like src/services/billing/index.ts are NOT exempt.
  */
 export function isCompositionRootPath(relPath) {
-  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring|configure)\.[^.]+$|^(?:(?:apps|packages)\/[^/]+\/|server\/)(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring|configure)\.[^.]+$|(?:^|\/)(?:bin|scripts|commands|e2e|tooling|docs)\/|(?:^|\/)(?:bootstrap|container|composition-root|runtime_builder)\.[^.]+$|(?:^|\/)services\/main\.[^.]+$/i.test(
+  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring|configure)\.[^.]+$|^(?:(?:apps|packages)\/[^/]+\/|server\/)(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring|configure)\.[^.]+$|(?:^|\/)(?:bin|scripts|commands|e2e|tooling|docs)\/|(?:^|\/)(?:bootstrap|composition-root|runtime_builder)\.[^.]+$|(?:^|\/)services\/main\.[^.]+$/i.test(
     relPath,
   );
 }

@@ -161,21 +161,33 @@ export function resolveContractMembers(fileIR, targetNames, headIR, contractEvid
   const visited = new Set();
   let resolvedCount = 0;
 
-  if (contractEvidence?.targets) {
+  // Snapshot checker evidence is authoritative when available. Falling back to
+  // textual lookup after an unresolved or incomplete checker result can bind a
+  // shadowed type parameter, an unexported declaration, or a declaration found
+  // through a side-effect-only import as though it were a real contract.
+  if (Array.isArray(contractEvidence?.targets)) {
     for (const target of contractEvidence.targets) {
-      if (target.resolved) resolvedCount += 1;
+      if (!target.resolved) continue;
+      resolvedCount += 1;
       for (const member of target.members ?? []) {
         knownMembers.add(member.name);
         if (!membersByName.has(member.name)) membersByName.set(member.name, []);
         membersByName.get(member.name).push(member);
       }
     }
+    return {
+      knownMembers,
+      membersByName,
+      resolvedCount,
+      totalTargets: contractEvidence.targets.length,
+      complete: contractEvidence.complete,
+    };
   }
 
   for (const name of targetNames) {
     const hit = resolveSymbolInScope(fileIR, name, headIR);
     if (!hit) continue;
-    if (!contractEvidence?.targets?.some((target) => target.name === name && target.resolved)) resolvedCount += 1;
+    resolvedCount += 1;
     collectInheritedMembers(hit, headIR, knownMembers, visited, 0);
     for (const member of hit.decl.methods ?? []) {
       const memberName = typeof member === 'string' ? member : member.name;
@@ -197,7 +209,7 @@ export function resolveContractMembers(fileIR, targetNames, headIR, contractEvid
     knownMembers,
     membersByName,
     resolvedCount,
-    totalTargets: contractEvidence?.targets?.length ?? targetNames.length,
-    complete: contractEvidence ? contractEvidence.complete : resolvedCount === targetNames.length,
+    totalTargets: targetNames.length,
+    complete: resolvedCount === targetNames.length,
   };
 }

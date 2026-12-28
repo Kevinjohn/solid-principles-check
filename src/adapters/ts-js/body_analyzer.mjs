@@ -2,6 +2,7 @@ import ts from 'typescript';
 import { STANDARD_RUNTIME_ENV_KEYS } from '../../core/taxonomy.mjs';
 import {
   getLineNumber,
+  memberDeclarationKey,
   isConstructorNameInControlFlow,
   isNestedScopeNode,
   isSwitchExhaustiveNever,
@@ -168,33 +169,6 @@ export function extractParamSpecs(parameters, sourceFile) {
     }
   }
   return specs;
-}
-
-export function extractInterfaceMembers(members, sourceFile) {
-  const methodSet = new Set();
-  const optionalMethodSet = new Set();
-  const propertySet = new Set();
-
-  for (const member of members ?? []) {
-    const name = member.name ? member.name.getText(sourceFile) : '<anonymous>';
-    const isOptional = Boolean(member.questionToken);
-    if (ts.isMethodSignature(member)) {
-      methodSet.add(name);
-      if (isOptional) optionalMethodSet.add(name);
-    } else if (ts.isPropertySignature(member)) {
-      if (member.type && ts.isFunctionTypeNode(member.type)) {
-        methodSet.add(name);
-        if (isOptional) optionalMethodSet.add(name);
-      } else {
-        propertySet.add(name);
-      }
-    }
-  }
-  return {
-    methods: [...methodSet],
-    optionalMethods: [...optionalMethodSet],
-    properties: [...propertySet],
-  };
 }
 
 function isComplexityNode(node) {
@@ -456,8 +430,16 @@ function recordDispatchAndSniffs(node, sourceFile, state, inCatchClause) {
 
   if (inCatchClause) return;
 
-  const sniff = extractCapabilitySniff(node, sourceFile, state.typedParamMap);
-  if (sniff) state.capabilitySniffs.push(sniff);
+  const sniff = extractCapabilitySniff(node, sourceFile, state.typedParamMap, state.checker);
+  if (sniff) {
+    const parameter = state.typedParamMap.get(sniff.paramName).declaration;
+    const type = parameter && state.checker?.getTypeAtLocation(parameter);
+    const member = type?.getProperty(sniff.memberName);
+    const declaration = member?.valueDeclaration ?? member?.declarations?.[0];
+    if (member && (member.flags & ts.SymbolFlags.Optional)) return;
+    if (declaration && branchOperations(node).length) sniff.contractKey = memberDeclarationKey(declaration);
+    state.capabilitySniffs.push(sniff);
+  }
 
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) {
     state.instanceofChecks.push({

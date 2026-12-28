@@ -22,9 +22,10 @@ import {
   isTypeGuardFunction,
   unwrapParens,
 } from './ast_utils.mjs';
-import { analyzeMethodBody, extractInterfaceMembers, extractParamSpecs, registerBodyChecker } from './body_analyzer.mjs';
+import { analyzeMethodBody, extractParamSpecs, registerBodyChecker } from './body_analyzer.mjs';
+import { publicSurface } from './public_surface.mjs';
 import { analyzeClassNode } from './class_analyzer.mjs';
-import { buildResolverContext, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
+import { buildResolverContext, packageImportTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
 import { detectMutableSingletons } from './pattern_detectors.mjs';
 
@@ -270,6 +271,8 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
 
   function publishImport({ specifier, isTypeOnly, line, bindings, bindingAliases, flags, hasLiveBinding }, emitted) {
     const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode);
+    const packageTarget = !resolvedPath && specifier.startsWith('#')
+      ? packageImportTarget(relPath, specifier, resolverCtx)?.external : undefined;
     const isExternal =
       !resolvedPath &&
       specifier !== '.' &&
@@ -277,8 +280,8 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
       !specifier.startsWith('./') &&
       !specifier.startsWith('../') &&
       !specifier.startsWith('/') &&
-      !specifier.startsWith('#');
-    const concernBucket = isExternal ? classifyConcernBucket(specifier) : null;
+      (!specifier.startsWith('#') || Boolean(packageTarget));
+    const concernBucket = isExternal ? classifyConcernBucket(packageTarget ?? specifier) : null;
     const isDeferred = Boolean(flags.isDeferred);
     const hasRuntimeUse = Boolean(emitted && !flags.isReExport &&
       (flags.isRuntimeCall || bindings.length === 0 || hasLiveBinding));
@@ -371,8 +374,8 @@ function extractInterfaceExtendsNames(node, sourceFile) {
   return extendsNames;
 }
 
-function recordInterfaceLike(name, members, node, sourceFile, exportedNames, interfaces) {
-  const { methods, optionalMethods, properties } = extractInterfaceMembers(members, sourceFile);
+function recordInterfaceLike(node, sourceFile, exportedNames, interfaces, checker) {
+  const name = node.name.text;
   const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
   const exported = hasExportMod || exportedNames.has(name);
   interfaces.push({
@@ -381,11 +384,7 @@ function recordInterfaceLike(name, members, node, sourceFile, exportedNames, int
     endLine: getLineNumber(sourceFile, node.getEnd()),
     exported,
     extendsNames: ts.isInterfaceDeclaration(node) ? extractInterfaceExtendsNames(node, sourceFile) : [],
-    methods,
-    optionalMethods,
-    properties,
-    memberCount: methods.length + properties.length,
-    isDataOnly: methods.length === 0,
+    ...publicSurface(node, checker),
     isOptionsLike: isOptionsLikeTypeName(name),
   });
 }
@@ -405,7 +404,9 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
   const ext = path.extname(relPath).toLowerCase();
   const language = ext.startsWith('.ts') || ext === '.mts' || ext === '.cts' ? 'typescript' : 'javascript';
 
-  if (isMinifiedSource(sourceText)) {
+  // This directive opts into more checks. It never overrides an ignored path or test exclusion.
+  const asSource = /^\uFEFF?(?:#![^\r\n]*\r?\n)?[ \t]*\/\/[ \t]*solid-analyze-as-source[ \t]*(?:\r?\n|$)/.test(sourceText);
+  if (!asSource && isMinifiedSource(sourceText)) {
     return createFileIR({
       path: relPath,
       language,
@@ -541,11 +542,11 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
 
   function walkTopLevel(node) {
     if (ts.isInterfaceDeclaration(node)) {
-      recordInterfaceLike(node.name.text, node.members, node, sourceFile, exportedNames, interfaces);
+      recordInterfaceLike(node, sourceFile, exportedNames, interfaces, checker);
       return;
     }
     if (ts.isTypeAliasDeclaration(node) && ts.isTypeLiteralNode(node.type)) {
-      recordInterfaceLike(node.name.text, node.type.members, node, sourceFile, exportedNames, interfaces);
+      recordInterfaceLike(node, sourceFile, exportedNames, interfaces, checker);
       return;
     }
     if (ts.isClassDeclaration(node)) {
@@ -626,10 +627,10 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
     totalLines: lines.length,
     codeLines: countCodeLines(sourceText),
     isTest: isTestFilePath(relPath),
-    isGenerated: isGeneratedSource(sourceText),
+    isGenerated: !asSource && isGeneratedSource(sourceText),
     parseErrors,
     isBarrel: detectBarrelFile(sourceFile),
-    isCompositionRoot: isCompositionRootPath(relPath),
+    isCompositionRoot: !asSource && isCompositionRootPath(relPath),
     imports,
     reExports,
     classes,

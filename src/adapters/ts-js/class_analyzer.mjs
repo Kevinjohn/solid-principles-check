@@ -3,6 +3,7 @@ import { VOLATILE_CONCERN_BUCKETS } from '../../core/taxonomy.mjs';
 import {
   countCodeLines,
   getLineNumber,
+  memberDeclarationKey,
   hasContractBypass,
   isEmptyNoopBody,
   isMemberPrivate,
@@ -12,6 +13,7 @@ import {
   unwrapTypeName,
 } from './ast_utils.mjs';
 import { analyzeMethodBody, extractParamSpecs } from './body_analyzer.mjs';
+import { publicSurface } from './public_surface.mjs';
 import { createSnapshotProject } from './project.mjs';
 
 const PARAM_PROP_MODIFIERS = new Set([
@@ -271,21 +273,15 @@ function buildTypedFieldUsages(fieldTypes, fieldMemberReads, fieldConsumers) {
   return usages;
 }
 
-function recordAbstractClassInterface({ node, className, extendsName, implementsNames, classIsExported, state, ctx }) {
+function recordAbstractClassInterface({ node, className, extendsName, implementsNames, classIsExported, ctx }) {
   const { sourceFile, interfaces } = ctx;
-  const contractMethods = [...new Set(state.methods.filter((m) => !m.isPrivate && !m.isStatic).map((m) => m.name))];
-  const contractProps = state.fields.filter((f) => !f.startsWith('#'));
   interfaces.push({
     name: className,
     line: getLineNumber(sourceFile, node.getStart(sourceFile)),
     endLine: getLineNumber(sourceFile, node.getEnd()),
     exported: classIsExported,
     extendsNames: [...(extendsName ? [extendsName] : []), ...implementsNames],
-    methods: contractMethods,
-    optionalMethods: [],
-    properties: contractProps,
-    memberCount: contractMethods.length + contractProps.length,
-    isDataOnly: contractMethods.length === 0,
+    ...publicSurface(node, ctx.checker),
     isOptionsLike: false,
   });
 }
@@ -425,6 +421,40 @@ function extractContractEvidence(node, ctx) {
     return true;
   };
   const heritage = node.heritageClauses?.flatMap((clause) => clause.types) ?? [];
+  const collectMembers = (rootType, rootDeclaration) => {
+    const members = new Map();
+    const visited = new Set();
+    const visit = (type, declaration) => {
+      if (!type || !declaration) return;
+      const sourcePath = snapshotPathFor(declaration.getSourceFile?.());
+      if (!sourcePath) return;
+      const key = `${sourcePath}:${declaration.name?.getText?.() ?? declaration.pos}`;
+      if (visited.has(key)) return;
+      visited.add(key);
+      for (const member of checker.getPropertiesOfType(type)) {
+        if (!members.has(member.getName())) members.set(member.getName(), member);
+      }
+      if (!ts.isClassDeclaration(declaration)) return;
+      for (const clause of declaration.heritageClauses ?? []) {
+        for (const heritageType of clause.types) {
+          let inheritedType;
+          try {
+            inheritedType = checker.getTypeAtLocation(heritageType);
+          } catch {
+            continue;
+          }
+          const inheritedSymbol = inheritedType?.aliasSymbol ?? inheritedType?.getSymbol?.();
+          const inheritedDeclaration = inheritedSymbol?.declarations?.find((candidate) =>
+            ts.isClassDeclaration(candidate) || ts.isInterfaceDeclaration(candidate) || ts.isTypeAliasDeclaration(candidate),
+          );
+          if (inheritedDeclaration) visit(inheritedType, inheritedDeclaration);
+        }
+      }
+    };
+    visit(rootType, rootDeclaration);
+    return [...members.values()];
+  };
+  const instance = heritage.length ? checker.getTypeAtLocation(node) : null;
   const targets = [];
   for (const typeNode of heritage) {
     let type;
@@ -435,15 +465,18 @@ function extractContractEvidence(node, ctx) {
       continue;
     }
     const flags = type?.flags ?? 0;
-    const unresolved = (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) !== 0;
     const symbol = type?.aliasSymbol ?? type?.getSymbol?.();
+    const isTypeParameter = (flags & ts.TypeFlags.TypeParameter) !== 0 ||
+      Boolean(symbol?.flags & ts.SymbolFlags.TypeParameter);
+    const unresolved = isTypeParameter ||
+      (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) !== 0;
     const targetDecl = symbol?.declarations?.[0];
     const targetFile = targetDecl?.getSourceFile?.();
     const targetPath = snapshotPathFor(targetFile);
     const targetAvailable = Boolean(targetPath && hasCompleteHeritage(targetDecl));
     const members = [];
     if (!unresolved && targetAvailable && type) {
-      for (const member of checker.getPropertiesOfType(type)) {
+      for (const member of collectMembers(type, targetDecl)) {
         const declaration = member.valueDeclaration ?? member.declarations?.[0];
         if (!declaration || declaration.name?.getText?.() === 'constructor') continue;
         if (declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.PrivateKeyword) || (declaration.name && ts.isPrivateIdentifier(declaration.name))) continue;
@@ -497,6 +530,8 @@ function extractContractEvidence(node, ctx) {
         const baseBehavior = getConcreteBaseBehavior(declaration, relativePath, source);
         members.push({
           name: member.getName(),
+          contractKey: memberDeclarationKey(declaration),
+          declaredOnInstance: Boolean(instance.getProperty(member.getName())),
           optional: Boolean(member.flags & ts.SymbolFlags.Optional),
           file: relativePath,
           line: getLineNumber(source, declaration.getStart(source)),
@@ -513,7 +548,9 @@ function extractContractEvidence(node, ctx) {
     }
     targets.push({
       name: typeNode.getText(ctx.sourceFile),
-      kind: targetDecl && (ts.isInterfaceDeclaration(targetDecl) ? 'interface' : ts.isClassDeclaration(targetDecl) ? 'class' : 'type'),
+      kind: isTypeParameter
+        ? 'type-parameter'
+        : targetDecl && (ts.isInterfaceDeclaration(targetDecl) ? 'interface' : ts.isClassDeclaration(targetDecl) ? 'class' : 'type'),
       file: targetPath,
       line: targetDecl && getLineNumber(targetDecl.getSourceFile(), targetDecl.getStart()),
       resolved: !unresolved && Boolean(symbol) && targetAvailable,
@@ -594,6 +631,6 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>', explicit
   });
 
   if (isAbstract) {
-    recordAbstractClassInterface({ node, className, extendsName, implementsNames, classIsExported, state, ctx });
+    recordAbstractClassInterface({ node, className, extendsName, implementsNames, classIsExported, ctx });
   }
 }

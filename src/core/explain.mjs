@@ -128,13 +128,22 @@ interface WritableStore extends ReadableStore { write(row: Row): void; }`,
     exceptions: 'Standard callback signatures or explicit `_unused` parameters.',
   },
   'SOLID-L04': {
-    why: 'Checking `"method" in dep` or `typeof dep.method === "function"` on a typed contract means subtypes do not uniformly satisfy the contract.',
-    fix: 'Introduce a dedicated capability interface (e.g., `BatchableRepo`) or require the method on the contract with safe default semantics.',
-    badExample: `function flush(store: Store) {
-  if ('flushBatch' in store && typeof store.flushBatch === 'function') store.flushBatch();
+    why: 'A caller branches on a required capability that one local implementation declares and another lacks. A guard alone is advisory.',
+    fix: 'Make the capability optional when absence is expected, or implement it consistently before removing the guard.',
+    badExample: `interface Store { save(): void; flushBatch(): void; }
+class Buffered implements Store { save() {} flushBatch() { this.save(); } }
+// @ts-expect-error The legacy adapter lacks a required operation.
+class Legacy implements Store { save() {} }
+function flush(store: Store) {
+  if (typeof store.flushBatch === 'function') store.flushBatch();
+  else store.save();
 }`,
-    goodExample: `function flush(store: FlushableStore) { store.flush(); }`,
-    exceptions: 'Validating untrusted external JSON/DOM/Web API objects at system boundaries.',
+    goodExample: `interface Store { save(): void; flushBatch?(): void; }
+function flush(store: Store) {
+  if (typeof store.flushBatch === 'function') store.flushBatch();
+  else store.save();
+}`,
+    exceptions: 'Declared optional capabilities and validation of untrusted data.',
   },
   'SOLID-L05': {
     why: 'Overriding a base class method with an empty no-op body silently drops inherited behavior and surprises callers expecting the base postcondition.',
