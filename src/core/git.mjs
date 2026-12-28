@@ -130,10 +130,8 @@ export function getTreeBlobsAtRef(gitRoot, commitRef, targetPrefix = '') {
   return blobs;
 }
 
-/**
- * Reads many files at a git commit in ONE `git cat-file --batch` invocation,
- * skipping binary files (NUL byte) and blobs exceeding maxFileBytes.
- */
+// Check sizes in bounded groups before reading blob contents. The body budget
+// counts bytes actually returned by Git, including each header and delimiter.
 export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes = DEFAULT_MAX_FILE_BYTES, treeBlobs = undefined) {
   const sources = new Map();
   let skippedLarge = 0;
@@ -151,30 +149,18 @@ export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes =
   const present = new Set(entries.map(([file]) => file));
   const missingFiles = relPaths.filter((file) => !present.has(file));
   const batchBytes = 16 * 1024 * 1024;
-  let batch = [];
-  let estimated = 0;
-  const consume = (items) => {
-    if (!items.length) return;
-    const check = runGit(gitRoot, ['cat-file', '--batch-check'], { input: `${items.map(([, oid]) => oid).join('\n')}\n` });
-    const sizes = check.trim().split('\n').map((line) => Number(line.split(' ').at(-1)));
-    const eligible = [];
-    items.forEach((item, index) => {
-      const size = sizes[index];
-      if (!Number.isFinite(size) || size < 0) throw new Error(`Invalid git cat-file size response for ${item[0]}.`);
-      if (size > maxFileBytes) { skippedLarge += 1; skippedLargeFiles.push(item[0]); }
-      else eligible.push(item);
-    });
+  const consume = (eligible) => {
     if (!eligible.length) return;
     const raw = runGit(gitRoot, ['cat-file', '--batch'], { input: `${eligible.map(([, oid]) => oid).join('\n')}\n`, encoding: null });
     let offset = 0;
-    for (const [file, oid] of eligible) {
+    for (const [file, oid, expectedSize] of eligible) {
       const nl = raw.indexOf(0x0a, offset);
       if (nl < 0) throw new Error(`Malformed git cat-file --batch header for ${file}.`);
       const header = raw.subarray(offset, nl).toString('utf8');
       offset = nl + 1;
       const [returnedOid, type, sizeText] = header.split(' ');
       const size = Number(sizeText);
-      if (returnedOid !== oid || type !== 'blob' || !Number.isFinite(size) || size > maxFileBytes || offset + size > raw.length) {
+      if (returnedOid !== oid || type !== 'blob' || size !== expectedSize || raw[offset + size] !== 0x0a) {
         throw new Error(`Invalid git cat-file object response for ${file}.`);
       }
       const content = raw.subarray(offset, offset + size);
@@ -183,13 +169,36 @@ export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes =
       else sources.set(file, content.toString('utf8'));
     }
   };
-  for (const entry of entries) {
-    const estimate = maxFileBytes + 1;
-    if (batch.length && estimated + estimate > batchBytes) { consume(batch); batch = []; estimated = 0; }
-    batch.push(entry);
-    estimated += estimate;
+  const maxObjects = 8192;
+  for (let start = 0; start < entries.length; start += maxObjects) {
+    const group = entries.slice(start, start + maxObjects);
+    const input = group.map(([, oid]) => oid).join('\n') + '\n';
+    const headers = runGit(gitRoot, ['cat-file', '--batch-check'], { input }).trimEnd().split('\n');
+    let batch = [];
+    let bytes = 0;
+    for (const [i, [file, oid]] of group.entries()) {
+      const header = headers[i] ?? '';
+      const [returnedOid, type, count] = header.split(' ');
+      const size = Number(count);
+      if (returnedOid !== oid || type !== 'blob' || !Number.isSafeInteger(size) || size < 0) {
+        throw new Error(`Invalid git cat-file size response for ${file}.`);
+      }
+      if (size > maxFileBytes) {
+        skippedLargeFiles.push(file);
+        skippedLarge++;
+        continue;
+      }
+      const cost = header.length + size + 2;
+      if (bytes + cost > batchBytes) {
+        consume(batch);
+        batch = [];
+        bytes = 0;
+      }
+      batch.push([file, oid, size]);
+      bytes += cost;
+    }
+    consume(batch);
   }
-  consume(batch);
 
   return { sources, skippedLarge, skippedBinary, skippedLargeFiles, skippedBinaryFiles, missingFiles };
 }

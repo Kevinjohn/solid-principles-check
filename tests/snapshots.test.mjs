@@ -24,6 +24,31 @@ async function fixture(t) {
   return { root, git };
 }
 
+test('Git batches small sources by measured size and skips oversized blobs before reading', async t => {
+  const { root, git } = await fixture(t);
+  const names = Array.from({ length: 100 }, (_, i) => `file-${i}.ts`);
+  for (const [i, file] of names.entries()) await fs.writeFile(path.join(root, file), `export const value = ${i};`);
+  await fs.writeFile(path.join(root, 'huge.ts'), ' '.repeat(2 * 1024 * 1024 + 1));
+  git('add', '.');
+  git('commit', '-qm', 'batch');
+  const trace = path.join(root, 'git-trace.jsonl');
+  const previous = process.env.GIT_TRACE2_EVENT;
+  process.env.GIT_TRACE2_EVENT = trace;
+  let result;
+  try {
+    result = readFilesAtRefBatch(root, 'HEAD', [...names, 'huge.ts']);
+  } finally {
+    if (previous === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previous;
+  }
+  assert.deepEqual(result.skippedLargeFiles, ['huge.ts']);
+  assert.equal(result.sources.size, 100);
+  for (const [i, file] of names.entries()) assert.equal(result.sources.get(file), `export const value = ${i};`);
+  const events = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const reads = events.filter(event => event.event === 'start' && event.argv.includes('cat-file'));
+  assert.deepEqual(reads.map(event => event.argv.at(-1)), ['--batch-check', '--batch']);
+});
+
 test('loadSnapshots reads policy and source from selected refs, independent of dirty local config', async (t) => {
   const { root, git } = await fixture(t);
   await fs.mkdir(path.join(root, 'src'), { recursive: true });
