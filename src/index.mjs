@@ -89,6 +89,14 @@ export async function reviewSolid(options = {}) {
     }
   }
 
+  if (typeof options.onReviewDestination === 'function') {
+    await options.onReviewDestination({
+      provider: llmClient.provider,
+      origin: llmClient.origin ?? null,
+      scope: baseResult.mode,
+      eligibleFiles: Object.keys(baseResult.prepareContext.changedContext).length,
+    });
+  }
   const rubricsText = options.rubricsText ?? (await loadDefaultRubrics());
   return runTwoPassReview({
     baseResult,

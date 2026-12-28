@@ -98,6 +98,9 @@ test('review persists full mechanical reports before a held local provider failu
       'machine JSON retains the law omitted from the requested signal-only view');
 
     child = spawn(NODE, [CLI, 'review', '--target', dir, '--all', '--format', 'json', '--provider', 'openai-compatible', '--api-key', 'synthetic-key', '--base-url', `http://127.0.0.1:${server.address().port}/v1`, '--json-out', jsonPath, '--sarif-out', sarifPath]);
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => { stderr += chunk; });
     let stdout = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -114,6 +117,9 @@ test('review persists full mechanical reports before a held local provider failu
     releaseRequest();
     assert.equal(await closed, 1, 'provider failure preserves mechanical threshold failure');
     assert.equal(JSON.parse(await fs.readFile(jsonPath, 'utf8')).shouldFail, true);
+    assert.ok(stderr.includes('Review destination openai-compatible at http://127.0.0.1:' + server.address().port));
+    assert.match(stderr, /selected source lines/);
+    assert.doesNotMatch(stdout + stderr, /synthetic-key|synthetic local provider failure/);
     assert.equal(JSON.parse(stdout).llmReview.incomplete, true, 'stdout contains the final review status once');
   } finally {
     releaseRequest?.();

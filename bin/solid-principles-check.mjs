@@ -267,6 +267,10 @@ async function runAnalysisCommand(command, values) {
       forceLlm: values['force-llm'],
       allowMissingKey: values['allow-missing-key'] || process.env.SOLID_LLM_ALLOW_MISSING_KEY === 'true',
       onMechanicalResult: persist,
+      onReviewDestination({ provider, origin, scope, eligibleFiles }) {
+        process.stderr.write('Review destination ' + provider + ' at ' + origin + '. Scope ' + scope + ', ' +
+          eligibleFiles + ' eligible file(s). Requests can include paths, metadata, findings and selected source lines.\n');
+      },
     }));
   } catch (error) {
     if (!mechanical) throw error;

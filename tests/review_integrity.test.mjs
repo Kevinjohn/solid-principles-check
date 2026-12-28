@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { partitionUnsupportedFiles } from '../src/core/prepare.mjs';
-import { checkSolid, formatReport, reviewSolid, runTwoPassReview } from '../src/index.mjs';
+import { checkSolid, createLlmClient, formatReport, resolveProviderConfig, reviewSolid, runTwoPassReview } from '../src/index.mjs';
 
 function baseResult({ mode = 'diff', changedFiles = ['src/a.ts'], policy = undefined, findings = [] } = {}) {
   const changedContext = Object.fromEntries(changedFiles.map((file) => [file, {
@@ -308,4 +308,18 @@ test('exact source omission ranges survive preparation and appear in both review
   assert.deepEqual(omission.ranges, [{ start: 121, end: 150 }]);
   assert.equal(omission.stage, 'source');
   for (const format of ['terminal', 'markdown']) assert.match(formatReport(format, result), /source-lines-omitted/);
+});
+
+test('native provider conflicts fail before requests and HTTP errors omit response bodies', async () => {
+  const baseUrl = 'http://localhost:9000/v1';
+  const env = { SOLID_LLM_BASE_URL: baseUrl, SOLID_LLM_PROVIDER: 'gemini' };
+  assert.throws(() => resolveProviderConfig({ env }), /conflicting/);
+  assert.throws(() => resolveProviderConfig({ provider: 'openai', baseUrl, env: {} }), /conflicting/);
+  assert.throws(() => resolveProviderConfig({ provider: 'gemini', apiKey: 'sk-ant-dummy', env: {} }), /conflict/);
+  assert.throws(() => resolveProviderConfig({ baseUrl: baseUrl + '?token=sample', env: {} }), /base URL/);
+  const config = resolveProviderConfig({ provider: 'openai-compatible', baseUrl, env });
+  const client = createLlmClient(config, async () => new Response('private response body', { status: 400 }));
+  assert.equal(client.origin, 'http://localhost:9000');
+  await assert.rejects(client.callJson({ system: 'prompt', user: 'data' }), error =>
+    error.status === 400 && !error.message.includes('private response body'));
 });

@@ -66,6 +66,18 @@ export function resolveProviderConfig({
 } = {}) {
   const effectiveBaseUrl = baseUrl || env.SOLID_LLM_BASE_URL || null;
   const explicitKey = apiKey || env.SOLID_LLM_API_KEY || null;
+  const selection = provider && provider !== 'auto' ? provider : env.SOLID_LLM_PROVIDER;
+  if (effectiveBaseUrl && selection && !['auto', 'openai-compatible'].includes(selection)) {
+    throw new Error('A custom base URL requires the openai-compatible provider. Remove the conflicting native provider setting.');
+  }
+  if (effectiveBaseUrl) {
+    let destination;
+    try { destination = new URL(effectiveBaseUrl); } catch { destination = null; }
+    if (!destination || !['https:', 'http:'].includes(destination.protocol) ||
+        destination.username || destination.password || destination.search || destination.hash) {
+      throw new Error('Expected an HTTP(S) review base URL without credentials, query or fragment.');
+    }
+  }
   let chosen = provider;
 
   if (!chosen || chosen === 'auto') {
@@ -88,6 +100,13 @@ export function resolveProviderConfig({
     );
   }
 
+  const inferred = inferProviderFromApiKey(explicitKey);
+  if (chosen !== 'openai-compatible' && inferred && inferred !== chosen) {
+    throw new Error('The review key and native provider settings conflict.');
+  }
+  if (chosen === 'openai-compatible' && inferred && selection !== 'openai-compatible') {
+    throw new Error('Choose openai-compatible explicitly before using this key with a custom base URL.');
+  }
   let resolvedKey = explicitKey;
   if (!resolvedKey) {
     if (chosen === 'anthropic') resolvedKey = env.ANTHROPIC_API_KEY ?? null;
@@ -112,6 +131,12 @@ export function resolveProviderConfig({
   };
 }
 
+function providerFailure(name, status) {
+  const error = new Error(name + ' API ' + status);
+  error.status = status;
+  return error;
+}
+
 async function callAnthropic({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl, signal }) {
   const url = `${baseUrl || 'https://api.anthropic.com'}/v1/messages`;
   const res = await fetchImpl(url, {
@@ -130,7 +155,7 @@ async function callAnthropic({ model, apiKey, baseUrl, system, user, maxTokens, 
       messages: [{ role: 'user', content: user }],
     }),
   });
-  if (!res.ok) throw new Error(`Anthropic API ${res.status}: ${await res.text()}`);
+  if (!res.ok) throw providerFailure('Anthropic', res.status);
   const data = await res.json();
   return (data.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
 }
@@ -203,7 +228,7 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
     const rejectsJsonFormat = wantJsonFormat && /response_format|json_object|json mode/i.test(errText);
     const shouldRetry = wantsCompletionTokens || rejectsTemperature || rejectsJsonFormat;
     if (!shouldRetry) {
-      throw new Error(`OpenAI-compatible API 400: ${errText}`);
+      throw providerFailure('OpenAI-compatible', 400);
     }
     res = await sendOpenAiRequest({
       url,
@@ -220,7 +245,7 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
     });
   }
 
-  if (!res.ok) throw new Error(`OpenAI-compatible API ${res.status}: ${await res.text()}`);
+  if (!res.ok) throw providerFailure('OpenAI-compatible', res.status);
   const data = await res.json();
   return data.choices?.[0]?.message?.content ?? '';
 }
@@ -245,7 +270,7 @@ async function callGemini({ model, apiKey, baseUrl, system, user, maxTokens, fet
       },
     }),
   });
-  if (!res.ok) throw new Error(`Gemini API ${res.status}: ${await res.text()}`);
+  if (!res.ok) throw providerFailure('Gemini', res.status);
   const data = await res.json();
   return data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('\n') ?? '';
 }
@@ -265,7 +290,7 @@ async function invokeWithTransientRetry(config, request, fetchImpl) {
     try {
       return await invokeRawText(config, request, fetchImpl);
     } catch (error) {
-      const transient = error instanceof Error && /\b(?:429|5\d\d)\b/.test(error.message);
+      const transient = error.status === 429 || (error.status >= 500 && error.status < 600);
       if (!transient || attempt > 0 || request.signal?.aborted) throw error;
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => { request.signal?.removeEventListener('abort', abort); resolve(); }, 100);
@@ -277,7 +302,13 @@ async function invokeWithTransientRetry(config, request, fetchImpl) {
 }
 
 export function createLlmClient(config, fetchImpl = fetch) {
+  const origin = config.baseUrl ? new URL(config.baseUrl).origin : {
+    anthropic: 'https://api.anthropic.com',
+    gemini: 'https://generativelanguage.googleapis.com',
+    openai: 'https://api.openai.com',
+  }[config.provider];
   return {
+    origin,
     provider: config.provider,
     model: config.model,
     async callJson({ system, user, maxTokens = 4096, signal, maxContextChars = Infinity }) {
