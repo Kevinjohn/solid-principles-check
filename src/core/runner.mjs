@@ -127,13 +127,13 @@ function reusableInputsMatch(base, head, scope) {
   if (JSON.stringify(base.config) !== JSON.stringify(head.config)) return false;
   if (base.omissions.some(item => item.required) || head.omissions.some(item => item.required)) return false;
   if (scope.changedFiles.some(file => REUSABLE_INPUT.test(file) || file.endsWith('.json'))) return false;
-  const baseSources = [...base.sources.keys()].sort();
-  const headSources = [...head.sources.keys()].sort();
-  if (JSON.stringify(baseSources) !== JSON.stringify(headSources)) return false;
-  if (baseSources.some(file => base.sources.get(file) !== head.sources.get(file))) return false;
-  const baseFiles = base.files.filter(file => REUSABLE_INPUT.test(file)).sort();
-  const headFiles = head.files.filter(file => REUSABLE_INPUT.test(file)).sort();
-  return JSON.stringify(baseFiles) === JSON.stringify(headFiles);
+  // The resolver can probe any selected path, including non-code package targets.
+  if (base.files.length !== head.files.length || base.files.some((file, i) => file !== head.files[i])) return false;
+  if (base.sources.size !== head.sources.size) return false;
+  for (const [file, source] of base.sources) {
+    if (head.sources.get(file) !== source) return false;
+  }
+  return true;
 }
 
 function coverageStatus({ head, base, scope, registry, rules }) {

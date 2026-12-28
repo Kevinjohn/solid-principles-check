@@ -9,7 +9,7 @@ import { mergeConfig } from '../src/core/config.mjs';
 import { createFinding } from '../src/core/ir.mjs';
 import { buildPrepareContext } from '../src/core/prepare.mjs';
 import { runSolidCheck } from '../src/core/runner.mjs';
-import { checkSolid } from '../src/index.mjs';
+import { checkSolid, DEFAULT_RULES } from '../src/index.mjs';
 
 function snapshot({ config, source = 'export const value = 1;\n' }) {
   const file = { path: 'src/value.ts', classes: [], imports: [], isTest: false, isGenerated: false };
@@ -96,6 +96,7 @@ test('default checker reuses identical source snapshots on docs-only diffs witho
   await fs.mkdir(path.join(root, 'src'));
   await fs.writeFile(path.join(root, 'src', 'a.ts'), "import './b.js'; export const a = 1;\n");
   await fs.writeFile(path.join(root, 'src', 'b.ts'), "import './a.js'; export const b = 1;\n");
+  await fs.writeFile(path.join(root, 'README.md'), 'before\n');
   git('add', '.');
   git('commit', '-qm', 'baseline cycle');
   const base = git('rev-parse', 'HEAD');
@@ -135,4 +136,28 @@ test('default checker analyzes source edits and reports a newly introduced cycle
   assert.equal(result.analysisStatus, 'complete');
   assert.equal(result.summary.laws, 1);
   assert.deepEqual(result.findings.map(item => item.ruleId), ['SOLID-D01']);
+});
+
+test('a new non-code package target can change resolution without a source edit', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-new-target-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'Test');
+  await fs.mkdir(path.join(root, 'src/domain'), { recursive: true });
+  await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ imports: { '#asset': './README.md' } }));
+  await fs.writeFile(path.join(root, 'src/domain/service.ts'), "import '#asset';\n");
+  await fs.writeFile(path.join(root, 'README.md.ts'), "import './src/domain/service.js';\n");
+  git('add', '.');
+  git('commit', '-qm', 'implicit source extension');
+  await fs.writeFile(path.join(root, 'README.md'), 'a newly selected asset\n');
+  git('add', '.');
+  git('commit', '-qm', 'explicit asset');
+  const options = { repoRoot: root, diffSpec: 'HEAD~1..HEAD' };
+  const full = await checkSolid({ ...options, rules: DEFAULT_RULES });
+  const result = await checkSolid(options);
+  assert.deepEqual(full.resolved.map(item => item.ruleId), ['SOLID-D01']);
+  assert.deepEqual(result.resolved, full.resolved);
+  assert.equal(result.analysisReuse, undefined);
 });
