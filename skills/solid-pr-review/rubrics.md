@@ -4,7 +4,7 @@ Use these rubrics during Step 2 of `solid-pr-review`. Each principle defines **w
 
 ---
 
-## S — Single Responsibility Principle
+## S: Single Responsibility Principle
 
 > *"A module or class should have one primary reason to change (one actor or cohesive concern)."*
 
@@ -19,21 +19,21 @@ Use these rubrics during Step 2 of `solid-pr-review`. Each principle defines **w
 
 ---
 
-## O — Open/Closed Principle
+## O: Open/Closed Principle
 
 > *"Real variation axes should be extensible without repeatedly editing existing dispatch logic."*
 
 - **Flag when:**
-  - A PR edits `switch`/`if-else` blocks across multiple files to add one new provider/channel/format (shotgun surgery — `SOLID-O01`).
+  - A PR edits `switch`/`if-else` blocks across multiple files to add one new provider/channel/format (shotgun surgery, `SOLID-O01`).
   - A consumer branches on `instanceof` or `constructor.name` across concrete subtypes (`SOLID-O02`) instead of calling a shared contract method.
 - **Do NOT flag when:**
-  - A `switch` handles a **closed, finite discriminated union** in one localized place (e.g., AST node kinds, HTTP status classes, reducer actions) — exhaustive `switch` is *better* than polymorphism there.
+  - A `switch` handles a **closed, finite discriminated union** in one localized place (e.g., AST node kinds, HTTP status classes, reducer actions): an exhaustive `switch` is *better* than polymorphism there.
   - There is only 1–2 variants today with no evidence of a third coming (YAGNI).
   - `instanceof` is used inside an error boundary (`catch`) or a TypeScript type guard (`x is Foo`).
 
 ---
 
-## L — Liskov Substitution Principle
+## L: Liskov Substitution Principle
 
 > *"Any subtype or implementation must be safely substitutable wherever its base type or interface is expected."*
 
@@ -47,14 +47,14 @@ Use these rubrics during Step 2 of `solid-pr-review`. Each principle defines **w
 
 ---
 
-## I — Interface Segregation Principle
+## I: Interface Segregation Principle
 
 > *"Callers should not be forced to depend on methods or fields they do not use."*
 
 - **Flag when:**
   - A concrete class implements an interface with empty no-op methods just to satisfy the compiler (`SOLID-I01`).
   - A pure domain helper takes a massive framework context or service object (`HttpContext`, `AppContainer`, 10+ member interface) while only reading 1–2 fields (`SOLID-I02`), forcing callers and tests to mock the world.
-  - A behavioral interface accumulates unrelated roles (e.g., read + write + admin + metrics in one contract — `SOLID-I03`).
+  - A behavioral interface accumulates unrelated roles (e.g., read + write + admin + metrics in one contract, `SOLID-I03`).
 - **Do NOT flag when:**
   - The type is a pure data DTO, config/options bag (`*Options`, `*Config`, `*Props`), or framework-mandated handler signature.
   - The class is an intentional Null Object / Noop adapter (`NoopLogger`, `NullCache`).
@@ -62,7 +62,7 @@ Use these rubrics during Step 2 of `solid-pr-review`. Each principle defines **w
 
 ---
 
-## D — Dependency Inversion Principle
+## D: Dependency Inversion Principle
 
 > *"High-level policy should not depend directly on volatile low-level infrastructure."*
 
@@ -74,4 +74,4 @@ Use these rubrics during Step 2 of `solid-pr-review`. Each principle defines **w
 - **Do NOT flag when:**
   - Instantiating pure value objects (`Date`, `Map`, `URL`, `Error`, domain value objects/DTOs).
   - Wiring concrete implementations inside a composition root, factory, builder, or CLI entrypoint.
-  - Depending on a stable, pure utility library (e.g. `path`, `zod`, date math) — DIP targets *volatile* details, not every concrete symbol.
+  - Depending on a stable, pure utility library (e.g. `path`, `zod`, date math): DIP targets *volatile* details, not every concrete symbol.

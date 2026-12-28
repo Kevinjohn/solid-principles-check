@@ -1,5 +1,5 @@
 name: 'SOLID Principles Check'
-description: 'Framework-agnostic mechanical SOLID principles PR check with truthful git delta scoping, sticky PR summary, SARIF annotations, and optional 2-pass Layer 2 AI review.'
+description: 'Framework-agnostic mechanical SOLID principles PR check with git-snapshot delta scoping, sticky PR summary, SARIF annotations, and optional 2-pass Layer 2 AI review.'
 author: 'Kevinjohn'
 
 branding:

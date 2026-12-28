@@ -5,9 +5,7 @@ description: Read-only, framework-agnostic SOLID principles PR review skill. Pre
 
 # SOLID PR Review
 
-Review a pull request, branch diff, or repository target for **real SOLID architectural issues** —
-tangled responsibilities, shotgun-surgery extension points, broken substitution contracts, fat
-interfaces, and volatile dependency leaks — **without SOLID dogma or speculative abstraction**.
+Review a pull request, branch diff, or repository target for **real SOLID architectural issues** (tangled responsibilities, shotgun-surgery extension points, broken substitution contracts, wide interfaces, and volatile dependency leaks) without speculative abstraction.
 
 This skill is strictly **read-only** on target source code.
 
@@ -25,7 +23,7 @@ Take inputs from the request; do not ask for ones that have defaults.
 ## Non-negotiable Rules
 
 1. **Read-only on target source code.** Never edit target source files, never write temporary artifacts inside the target repo (use `${TMPDIR:-/tmp}`), and never post PR comments unless explicitly asked.
-2. **Mechanical pre-index first.** Always run `solid-principles-check prepare` before judging the diff so your review is grounded in concrete AST/graph metrics and mechanical findings. If `prepare` exits with code `2` (incomplete analysis / shallow clone / git error), stop and report the error — never fabricate a clean review.
+2. **Mechanical pre-index first.** Always run `solid-principles-check prepare` before judging the diff so your review is grounded in concrete AST/graph metrics and mechanical findings. If `prepare` exits with code `2` (incomplete analysis / shallow clone / git error), stop and report the error; never fabricate a clean review.
 3. **Pragmatism & anti-dogma filter (reject textbook noise):**
    - **Concrete harm test:** Every finding MUST name a concrete bug, maintenance failure, or testability blocker caused by this change. "Violates textbook SOLID" alone is not a finding.
    - **YAGNI test:** NEVER recommend extracting an interface for a single concrete implementation unless it crosses an I/O, network, database, clock, or plugin/testing seam.
@@ -54,7 +52,7 @@ solid-principles-check prepare --target <target> --diff <diff> [--config <config
 
 Inspect `${TMPDIR:-/tmp}/solid-review-signals.json` and branch on `prepareContext.recommendedReviewMode`:
 
-- **`skip-clean`:** Zero mechanical findings and `<= 5` production code files changed (and `0` `unsupportedCodeFiles`). Quickly confirm `changedContext` / `nonCodeChangedFiles` contains no architectural shift and report clean — do **not** invent findings.
+- **`skip-clean`:** Zero mechanical findings and `<= 5` production code files changed (and `0` `unsupportedCodeFiles`). Quickly confirm `changedContext` / `nonCodeChangedFiles` contains no architectural shift and report clean; do **not** invent findings.
 - **`single-pass`:** Review all mechanical findings/signals and changed production code files in one pass.
 - **`sharded-by-subsystem`:** More than 15 production code files changed. Group your review by `prepareContext.subsystems` (either sequentially per subsystem or with parallel read-only subagents, one per subsystem) and merge verified findings at the top level.
 

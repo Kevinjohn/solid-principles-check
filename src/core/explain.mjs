@@ -310,13 +310,13 @@ const PRINCIPLE_SECTIONS = Object.freeze([
 export function renderRulesMarkdown() {
   const lines = [
     '<!-- Generated from src/core/explain.mjs via `npm run docs:rules`. Do not edit by hand. -->',
-    '# SOLID Principles Check — Rule Reference',
+    '# SOLID Principles Check: Rule Reference',
     '',
     'Every rule in `solid-principles-check` belongs to one of three severity tiers:',
     '',
-    '- **Law (`error`)** — Objective structural break (e.g., runtime cycle, forbidden layer import, throwing `NotImplemented` override). Safe to gate CI with `--fail-on error`.',
-    '- **Rule (`warning`)** — High-precision structural smell (e.g., `instanceof` subtype dispatch, caller capability sniffing, empty no-op interface methods). Opt-in gating via `--fail-on warning`.',
-    '- **Signal (`note`)** — Advisory architectural prompt designed to focus human or Layer 2 AI review. **Signals never fail CI.**',
+    '- **Law (`error`):** Objective structural break (e.g., runtime cycle, forbidden layer import, throwing `NotImplemented` override). Safe to gate CI with `--fail-on error`.',
+    '- **Rule (`warning`):** High-precision structural smell (e.g., `instanceof` subtype dispatch, caller capability sniffing, empty no-op interface methods). Opt-in gating via `--fail-on warning`.',
+    '- **Signal (`note`):** Advisory architectural prompt designed to focus human or Layer 2 AI review. **Signals never fail CI.**',
     '',
     'Run `solid-principles-check explain <RULE-ID>` in your terminal at any time to view any rule offline.',
     '',
