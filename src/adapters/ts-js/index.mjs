@@ -145,7 +145,7 @@ function collectStaticImportStatement(stmt, sourceFile, recordImport) {
     getLineNumber(sourceFile, stmt.getStart(sourceFile)),
     bindings,
     bindingAliases,
-    { isDeferred: false, hasTypeOnlyBindings, usageNode: stmt.moduleSpecifier },
+    { isDeferred: false, hasTypeOnlyBindings, isWholeTypeOnly: isDeclTypeOnly, usageNode: stmt.moduleSpecifier },
   );
 }
 
@@ -177,7 +177,7 @@ function collectExportFromStatement(stmt, sourceFile, relPath, resolverCtx, reEx
         : { resolvedPath, isStar, names: exportedNames },
     );
   }
-  recordImport(specifier, Boolean(stmt.isTypeOnly) || allNamedTypeOnly, getLineNumber(sourceFile, stmt.getStart(sourceFile)), [], {}, { isDeferred: false, hasTypeOnlyBindings: allNamedTypeOnly, isReExport: true, usageNode: stmt.moduleSpecifier });
+  recordImport(specifier, Boolean(stmt.isTypeOnly) || allNamedTypeOnly, getLineNumber(sourceFile, stmt.getStart(sourceFile)), [], {}, { isDeferred: false, hasTypeOnlyBindings: allNamedTypeOnly, isWholeTypeOnly: stmt.isTypeOnly, isReExport: true, usageNode: stmt.moduleSpecifier });
 }
 
 function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
@@ -211,7 +211,7 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
             }
           }
         }
-        recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, usageNode: node.arguments[0] });
+        recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, isRuntimeCall: true, usageNode: node.arguments[0] });
       }
     }
     ts.forEachChild(node, walk);
@@ -225,7 +225,8 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
   const importByBinding = new Map();
   const importedBindingSet = new Set();
   const ambientImportCouplings = [];
-  const remainingEmitted = new Map(projectContext?.emittedSpecifiers?.get(relPath) ?? []);
+  const pending = [];
+  const emittedBySpecifier = projectContext?.emittedSpecifiers?.get(relPath);
 
   function isTypePosition(identifier) {
     for (let parent = identifier.parent; parent && parent !== sourceFile; parent = parent.parent) {
@@ -252,7 +253,11 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
     if (!symbol) return false;
     let used = false;
     function findUse(node) {
-      if (!used && ts.isIdentifier(node) && node !== declaration && node.text === bindingName && checker.getSymbolAtLocation(node) === symbol && !isTypePosition(node)) used = true;
+      if (ts.isIdentifier(node) && node !== declaration && node.text === bindingName && !isTypePosition(node)) {
+        const usedSymbol = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+          ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+        used ||= usedSymbol === symbol;
+      }
       if (!used) ts.forEachChild(node, findUse);
     }
     findUse(sourceFile);
@@ -260,6 +265,10 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
   }
 
   function recordImport(specifier, isTypeOnly, line, bindings, bindingAliases = {}, flags = {}) {
+    pending.push({ specifier, isTypeOnly, line, bindings, bindingAliases, flags });
+  }
+
+  function publishImport({ specifier, isTypeOnly, line, bindings, bindingAliases, flags, hasLiveBinding }, emitted) {
     const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode);
     const isExternal =
       !resolvedPath &&
@@ -270,21 +279,13 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
       !specifier.startsWith('/') &&
       !specifier.startsWith('#');
     const concernBucket = isExternal ? classifyConcernBucket(specifier) : null;
-    const remaining = remainingEmitted.get(specifier) ?? 0;
-    const emitted = projectContext?.emittedSpecifiers ? remaining > 0 : !isTypeOnly;
-    if (emitted && projectContext?.emittedSpecifiers) remainingEmitted.set(specifier, remaining - 1);
     const isDeferred = Boolean(flags.isDeferred);
-    const hasRuntimeUse = flags.isReExport
-      ? false
-      : isDeferred
-        ? true
-        : bindings.length === 0
-          ? Boolean(emitted)
-          : bindings.some(hasRuntimeBindingUse);
+    const hasRuntimeUse = Boolean(emitted && !flags.isReExport &&
+      (flags.isRuntimeCall || bindings.length === 0 || hasLiveBinding));
     const record = {
       specifier,
       resolvedPath,
-      isTypeOnly: projectContext?.emittedSpecifiers ? !emitted : Boolean(isTypeOnly),
+      isTypeOnly: emittedBySpecifier ? !emitted : Boolean(isTypeOnly),
       hasTypeOnlyBindings: Boolean(flags.hasTypeOnlyBindings),
       isEmitted: Boolean(emitted),
       isDeferred,
@@ -300,7 +301,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
       importedBindingSet.add(binding);
       importByBinding.set(binding, record);
     }
-    if (!isTypeOnly && isAmbientSingletonSpecifier(specifier)) {
+    if (record.isEmitted && isAmbientSingletonSpecifier(specifier)) {
       ambientImportCouplings.push({ kind: 'ambient-singleton-import', detail: specifier, line });
     }
   }
@@ -321,11 +322,40 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
         Boolean(stmt.isTypeOnly),
         getLineNumber(sourceFile, stmt.getStart(sourceFile)),
         [stmt.name.text],
+        { [stmt.name.text]: 'default' },
+        { isWholeTypeOnly: stmt.isTypeOnly, usageNode: stmt.moduleReference.expression },
       );
     }
   }
 
   collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext);
+
+  const candidates = new Map();
+  for (const entry of pending) {
+    if (entry.flags.isWholeTypeOnly) continue;
+    entry.hasLiveBinding = entry.bindings.some(hasRuntimeBindingUse);
+    if (!candidates.has(entry.specifier)) candidates.set(entry.specifier, []);
+    candidates.get(entry.specifier).push(entry);
+  }
+  // Explicit type declarations cannot claim emission. Among repeated value
+  // imports prefer executable binding uses and direct loads over erased uses.
+  function evidenceRank(entry) {
+    return Number(entry.flags.isRuntimeCall || entry.hasLiveBinding ||
+      (!entry.isTypeOnly && (entry.flags.isReExport || entry.bindings.length === 0)));
+  }
+
+  const retained = new Set();
+  for (const [specifier, candidatesForSpecifier] of candidates) {
+    const emittedCount = emittedBySpecifier?.get(specifier) ?? 0;
+    if (candidatesForSpecifier.length > emittedCount && emittedCount > 0) {
+      candidatesForSpecifier.sort((a, b) => evidenceRank(b) - evidenceRank(a));
+    }
+    for (const entry of candidatesForSpecifier.slice(0, emittedCount)) retained.add(entry);
+  }
+  for (const entry of pending) {
+    const emitted = emittedBySpecifier ? retained.has(entry) : !entry.isTypeOnly;
+    publishImport(entry, emitted);
+  }
   return { imports, reExports, importByBinding, importedBindingSet, ambientImportCouplings };
 }
 
@@ -410,6 +440,7 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
     sourceText,
     checker,
     snapshotSourceFiles: projectContext?.sourceFiles,
+    projectContext,
     executionOwners,
     allComments,
     exportedNames,

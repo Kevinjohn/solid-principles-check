@@ -274,3 +274,49 @@ test('S03 uses exact percentage admission and separates snapshot-size and growth
   assert.equal(growthFindings(exact)[0].metrics.growthPercent, 20);
   assert.ok(!prior.resolved.some(({ ruleId }) => ruleId === 'SOLID-S03'));
 });
+
+test('I04 compares both optional-method proportion and count across snapshots', async () => {
+  function contract(total, optional) {
+    const methods = Array.from({ length: total }, (_, index) =>
+      `  action${index}${index < optional ? '?' : ''}(): void;`).join('\n');
+    return `export interface BillingConfig {\n${methods}\n}\n`;
+  }
+  const findings = (result) => result.findings.filter(({ ruleId }) => ruleId === 'SOLID-I04');
+  const before = {
+    'src/ratio.ts': contract(10, 3),
+    'src/count.ts': contract(10, 4),
+    'src/under.ts': contract(11, 3),
+  };
+  assert.deepEqual(findings(await scan(before)).map(({ file, metrics }) => [file, metrics.optionalMethodRatio]),
+    [['src/count.ts', 0.4], ['src/ratio.ts', 0.3]]);
+  const result = await scan(before, {
+    'src/ratio.ts': contract(9, 3),
+    'src/count.ts': contract(14, 5),
+  });
+  assert.deepEqual(findings(result).map(({ file, delta, previousMetrics, metrics }) =>
+    [file, delta, previousMetrics.optionalMethods, metrics.optionalMethods, metrics.optionalMethodRatio]),
+  [['src/count.ts', 'worsened', 4, 5, 5 / 14], ['src/ratio.ts', 'worsened', 3, 3, 1 / 3]]);
+});
+
+test('inline departures only use real comments across template literal boundaries', async () => {
+  const { findings, suppressed } = await scan({
+    'src/template.ts': [
+      'const marker = `',
+      '// solid-ignore(SOLID-L01): text rendered to the user',
+      '${String(1)}',
+      '// solid-ignore(SOLID-L01): more literal text',
+      '`;',
+      'export interface Port { run(): void; }',
+      'export class TemplateText implements Port {',
+      '  run() { throw new Error("Unsupported"); }',
+      '}',
+      'export class RealComment implements Port {',
+      '  // solid-ignore(SOLID-L01): actual compatibility exception',
+      '  run() { throw new Error("Unsupported"); }',
+      '}',
+      'export { marker };',
+    ].join('\n'),
+  });
+  assert.deepEqual(findings.filter(({ ruleId }) => ruleId === 'SOLID-L01').map(({ symbol }) => symbol), ['TemplateText.run']);
+  assert.deepEqual(suppressed.filter(({ ruleId }) => ruleId === 'SOLID-L01').map(({ symbol }) => symbol), ['RealComment.run']);
+});
