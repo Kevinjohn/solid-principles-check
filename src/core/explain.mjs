@@ -13,7 +13,7 @@ export const RULE_GUIDES = Object.freeze({
 }`,
     goodExample: `class OrderRepository { constructor(db) { this.db = db; } save(o) { return this.db.insert(o); } }
 class OrderNotifier { constructor(mailer) { this.mailer = mailer; } sendReceipt(addr) { return this.mailer.send(addr); } }`,
-    exceptions: 'Small facade/coordinator classes whose explicit job is delegating across collaborators, or pure data-holder DTOs.',
+    exceptions: 'Small facade/coordinator classes whose explicit job is delegating across collaborators, or pure data-holder DTOs. This abbreviated sketch is illustrative and does not meet the detector’s evidence threshold by itself.',
   },
   'SOLID-S02': {
     why: 'A single file importing across DB, HTTP, FS, and UI concerns mixes transport, persistence, and domain rules, making unit tests require heavy mocks.',
@@ -24,14 +24,14 @@ import pg from 'pg';
 // route handler doing SQL + disk writes + domain pricing`,
     goodExample: `// pricing.ts (pure domain), orderRepo.ts (pg), orderRoutes.ts (express)
 // wired together in src/index.ts`,
-    exceptions: 'Composition roots, CLI entrypoints, bootstrap files, and end-to-end test harnesses.',
+    exceptions: 'Composition roots, CLI entrypoints, bootstrap files, and end-to-end test harnesses. The sketch shows concern categories, while a detector fixture must provide live imports and references.',
   },
   'SOLID-S03': {
     why: 'A rapidly growing file crossing 500 code lines is often accumulating multiple responsibilities before anyone notices.',
     fix: 'Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.',
     badExample: `// 600-line service.ts that grew +120 lines in one PR with validation, persistence, and email templates`,
     goodExample: `// Extract emailTemplates.ts and orderValidator.ts while keeping service.ts focused on orchestration`,
-    exceptions: 'Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors.',
+    exceptions: 'Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors. This is a threshold sketch, not a standalone detector fixture. Detection requires a qualifying change in a Git history.',
   },
   'SOLID-S04': {
     why: 'Functions that are both long (>=80 code lines) and deeply branched (cyclomatic complexity >=12) interleave validation, orchestration, and edge-case handling.',
@@ -44,7 +44,7 @@ import pg from 'pg';
   const transition = resolvePlanTransition(normalized);
   return persistAndNotify(transition);
 }`,
-    exceptions: 'Compact table-driven parsers or state machines where splitting destroys readability.',
+    exceptions: 'Compact table-driven parsers or state machines where splitting destroys readability. The abbreviated sketch does not satisfy the size and complexity thresholds, so it cannot demonstrate a detector result.',
   },
   'SOLID-S05': {
     why: 'A class constructor with >=7 injected collaborators or a non-composition file with >=15 local runtime imports is usually acting as a God orchestrator.',
@@ -55,7 +55,7 @@ import pg from 'pg';
     goodExample: `class CheckoutService {
   constructor(pricingEngine, paymentGateway, orderFulfillment) {}
 }`,
-    exceptions: 'Explicit composition roots, DI containers, CLI routers, and barrel index files.',
+    exceptions: 'Explicit composition roots, DI containers, CLI routers, and barrel index files. The abbreviated constructor demonstrates the idea but is not a detector-threshold fixture.',
   },
   'SOLID-S06': {
     why: 'A functional module exporting unrelated clusters of functions with zero shared local calls or imports acts as a grab-bag "utils" dumping ground.',
@@ -64,7 +64,7 @@ import pg from 'pg';
 export function formatInvoiceDate(d) { ... }
 export function verifyWebhookHmac(sig) { ... }`,
     goodExample: `// invoiceDates.ts + webhookSecurity.ts`,
-    exceptions: 'Intentional public SDK entrypoints or thin re-export barrels.',
+    exceptions: 'Intentional public SDK entrypoints or thin re-export barrels. These abbreviated functions are illustrative only and do not meet the detector threshold.',
   },
   'SOLID-O01': {
     why: 'Adding a new variant by editing multiple switch/if-else chains across files (shotgun surgery) causes missed cases and regression bugs.',
@@ -146,15 +146,18 @@ interface WritableStore extends ReadableStore { write(row: Row): void; }`,
     exceptions: 'Explicit Null Object implementations (e.g., NoopLogger, NullMetrics, FakeNotifier).',
   },
   'SOLID-I01': {
-    why: 'Implementing an interface with empty no-op bodies proves the interface forces implementers to carry methods they do not need.',
+    why: 'A required interface method with an empty body can indicate that an implementation has no meaningful capability for part of its contract. Review the intended contract and use a matched implementation control before concluding the interface is too wide.',
     fix: 'Split the fat interface into smaller role interfaces so each class implements only the roles it supports.',
     badExample: `class WebhookOnlyChannel implements NotificationChannel {
   sendEmail() {}
   sendSms() {}
   sendWebhook(p) { return post(p); }
 }`,
-    goodExample: `interface WebhookSender { sendWebhook(p: Payload): Promise<void>; }`,
-    exceptions: 'Explicit Null Object / Noop / Fake test doubles.',
+    goodExample: `interface WebhookSender { sendWebhook(p: Payload): Promise<void>; }
+class WebhookOnlyChannel implements WebhookSender {
+  sendWebhook(p) { return post(p); }
+}`,
+    exceptions: 'Explicit Null Object / Noop / Fake test doubles. Empty bodies show no-op behavior, but syntax alone cannot establish that the interface is too wide. A detector example should pair the intended finding with a matched non-empty implementation control.',
   },
   'SOLID-I02': {
     why: 'Accepting a wide service/interface/context object while using only 1-2 members couples the function to unrelated changes and bloats test setup.',
@@ -167,10 +170,13 @@ interface WritableStore extends ReadableStore { write(row: Row): void; }`,
     why: 'Exported interfaces with >= 10 methods force every implementer and mock to absorb unrelated capabilities.',
     fix: 'Split along the caller-usage roles reported by solid-principles-check (e.g., separate ReadPort, WritePort, and AdminPort).',
     badExample: `export interface AccountPort {
-  findById(); list(); create(); update(); delete(); suspend(); restore(); impersonate(); auditLog(); exportCsv();
+  findById(); list(); create(); update(); delete();
+  suspend(); restore(); impersonate(); auditLog(); exportCsv();
 }`,
     goodExample: `export interface AccountReader { findById(); list(); }
-export interface AccountAdmin { suspend(); impersonate(); exportCsv(); }`,
+export interface AccountWriter { create(); update(); delete(); }
+export interface AccountAdmin { suspend(); restore(); impersonate(); auditLog(); exportCsv(); }
+export type AccountPort = AccountReader & AccountWriter & AccountAdmin;`,
     exceptions: 'Standard protocol adapters that faithfully mirror an external specification.',
   },
   'SOLID-I04': {
@@ -182,8 +188,12 @@ export interface AccountAdmin { suspend(); impersonate(); exportCsv(); }`,
   onBilling?(): void;
   onExport?(): void;
 }`,
-    goodExample: `export interface AuthHook { onAuth(): void; }
-export interface BillingHook { onBilling(): void; }`,
+    goodExample: `export interface PluginLifecycle { init(): void; }
+export interface PluginDisposal { dispose(): void; }
+export interface AuthHook { onAuth(): void; }
+export interface BillingHook { onBilling(): void; }
+export interface ExportHook { onExport(): void; }
+export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & BillingHook & ExportHook>;`,
     exceptions: 'Declarative configuration option bags (data DTOs without behavioral methods).',
   },
   'SOLID-I05': {
@@ -236,7 +246,7 @@ export interface BillingHook { onBilling(): void; }`,
     goodExample: `export function calculateExpiry(now: Date, sessionTtlMs: number) {
   return new Date(now.getTime() + sessionTtlMs);
 }`,
-    exceptions: 'Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.',
+    exceptions: 'Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored. A detector fixture must place the direct dependency in a domain module and pair it with an injected near miss.',
   },
   'SOLID-D06': {
     why: 'Mutating top-level module variables (`let` bindings) or top-level mutable collections (`Map`/`Set`) inside module functions creates hidden global state that leaks between tests and concurrent requests.',

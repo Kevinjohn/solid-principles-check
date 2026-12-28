@@ -20,7 +20,7 @@ Class or module has disjoint method/state clusters that may indicate multiple re
 
 - **Why it hurts:** When a class contains methods that touch completely disjoint sets of fields, changes for one actor risk breaking or bloating an unrelated actor.
 - **Minimal refactor:** Split each disconnected state-and-behavior cluster into its own focused class or module.
-- **Anti-dogma exceptions:** Small facade/coordinator classes whose explicit job is delegating across collaborators, or pure data-holder DTOs.
+- **Anti-dogma exceptions:** Small facade/coordinator classes whose explicit job is delegating across collaborators, or pure data-holder DTOs. This abbreviated sketch is illustrative and does not meet the detector’s evidence threshold by itself.
 
 ```ts
 // Before (problematic)
@@ -42,7 +42,7 @@ File imports across multiple distinct architectural concern buckets (e.g. DB, HT
 
 - **Why it hurts:** A single file importing across DB, HTTP, FS, and UI concerns mixes transport, persistence, and domain rules, making unit tests require heavy mocks.
 - **Minimal refactor:** Keep domain logic pure and move I/O adapters (HTTP handlers, DB queries, file readers) to separate boundary files.
-- **Anti-dogma exceptions:** Composition roots, CLI entrypoints, bootstrap files, and end-to-end test harnesses.
+- **Anti-dogma exceptions:** Composition roots, CLI entrypoints, bootstrap files, and end-to-end test harnesses. The sketch shows concern categories, while a detector fixture must provide live imports and references.
 
 ```ts
 // Before (problematic)
@@ -63,7 +63,7 @@ Touched file crossed the seam-size prompt threshold with substantial PR growth.
 
 - **Why it hurts:** A rapidly growing file crossing 500 code lines is often accumulating multiple responsibilities before anyone notices.
 - **Minimal refactor:** Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.
-- **Anti-dogma exceptions:** Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors.
+- **Anti-dogma exceptions:** Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors. This is a threshold sketch, not a standalone detector fixture. Detection requires a qualifying change in a Git history.
 
 ```ts
 // Before (problematic)
@@ -80,7 +80,7 @@ Function or method exceeds both code-line and cyclomatic complexity thresholds, 
 
 - **Why it hurts:** Functions that are both long (>=80 code lines) and deeply branched (cyclomatic complexity >=12) interleave validation, orchestration, and edge-case handling.
 - **Minimal refactor:** Extract cohesive helper functions for distinct phases (parse, validate, transform, persist) so each piece has one clear reason to change.
-- **Anti-dogma exceptions:** Compact table-driven parsers or state machines where splitting destroys readability.
+- **Anti-dogma exceptions:** Compact table-driven parsers or state machines where splitting destroys readability. The abbreviated sketch does not satisfy the size and complexity thresholds, so it cannot demonstrate a detector result.
 
 ```ts
 // Before (problematic)
@@ -103,7 +103,7 @@ Class constructor injects too many collaborators or non-composition module impor
 
 - **Why it hurts:** A class constructor with >=7 injected collaborators or a non-composition file with >=15 local runtime imports is usually acting as a God orchestrator.
 - **Minimal refactor:** Group related collaborators behind a cohesive domain service or split the workflow into smaller pipeline stages.
-- **Anti-dogma exceptions:** Explicit composition roots, DI containers, CLI routers, and barrel index files.
+- **Anti-dogma exceptions:** Explicit composition roots, DI containers, CLI routers, and barrel index files. The abbreviated constructor demonstrates the idea but is not a detector-threshold fixture.
 
 ```ts
 // Before (problematic)
@@ -124,7 +124,7 @@ Module exports multiple disjoint groups of functions with non-overlapping depend
 
 - **Why it hurts:** A functional module exporting unrelated clusters of functions with zero shared local calls or imports acts as a grab-bag "utils" dumping ground.
 - **Minimal refactor:** Split unrelated exported function clusters into topic-focused modules (e.g., dateFormatting.ts vs cryptoTokens.ts).
-- **Anti-dogma exceptions:** Intentional public SDK entrypoints or thin re-export barrels.
+- **Anti-dogma exceptions:** Intentional public SDK entrypoints or thin re-export barrels. These abbreviated functions are illustrative only and do not meet the detector threshold.
 
 ```ts
 // Before (problematic)
@@ -306,9 +306,9 @@ class Exporter { constructor(private audit: AuditSink) {} } // inject NoopAuditS
 
 Class implements an interface with empty no-op contract method bodies, suggesting an over-wide contract.
 
-- **Why it hurts:** Implementing an interface with empty no-op bodies proves the interface forces implementers to carry methods they do not need.
+- **Why it hurts:** A required interface method with an empty body can indicate that an implementation has no meaningful capability for part of its contract. Review the intended contract and use a matched implementation control before concluding the interface is too wide.
 - **Minimal refactor:** Split the fat interface into smaller role interfaces so each class implements only the roles it supports.
-- **Anti-dogma exceptions:** Explicit Null Object / Noop / Fake test doubles.
+- **Anti-dogma exceptions:** Explicit Null Object / Noop / Fake test doubles. Empty bodies show no-op behavior, but syntax alone cannot establish that the interface is too wide. A detector example should pair the intended finding with a matched non-empty implementation control.
 
 ```ts
 // Before (problematic)
@@ -320,6 +320,9 @@ class WebhookOnlyChannel implements NotificationChannel {
 
 // After (clean)
 interface WebhookSender { sendWebhook(p: Payload): Promise<void>; }
+class WebhookOnlyChannel implements WebhookSender {
+  sendWebhook(p) { return post(p); }
+}
 ```
 
 ### SOLID-I02
@@ -351,12 +354,15 @@ Exported behavioral interface or abstract class exceeds the method-count thresho
 ```ts
 // Before (problematic)
 export interface AccountPort {
-  findById(); list(); create(); update(); delete(); suspend(); restore(); impersonate(); auditLog(); exportCsv();
+  findById(); list(); create(); update(); delete();
+  suspend(); restore(); impersonate(); auditLog(); exportCsv();
 }
 
 // After (clean)
 export interface AccountReader { findById(); list(); }
-export interface AccountAdmin { suspend(); impersonate(); exportCsv(); }
+export interface AccountWriter { create(); update(); delete(); }
+export interface AccountAdmin { suspend(); restore(); impersonate(); auditLog(); exportCsv(); }
+export type AccountPort = AccountReader & AccountWriter & AccountAdmin;
 ```
 
 ### SOLID-I04
@@ -378,8 +384,12 @@ export interface Plugin {
 }
 
 // After (clean)
+export interface PluginLifecycle { init(): void; }
+export interface PluginDisposal { dispose(): void; }
 export interface AuthHook { onAuth(): void; }
 export interface BillingHook { onBilling(): void; }
+export interface ExportHook { onExport(): void; }
+export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & BillingHook & ExportHook>;
 ```
 
 ### SOLID-I05
@@ -481,7 +491,7 @@ Domain or service module directly reads process.env or calls concrete I/O/framew
 
 - **Why it hurts:** Reading process.env or calling concrete I/O/framework singletons directly inside business-logic modules (outside boundary, infra, config, and UI layers) creates hidden global dependencies and brittle tests.
 - **Minimal refactor:** Read environment variables once in a config loader at startup and inject plain config values or port abstractions into domain logic.
-- **Anti-dogma exceptions:** Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.
+- **Anti-dogma exceptions:** Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored. A detector fixture must place the direct dependency in a domain module and pair it with an injected near miss.
 
 ```ts
 // Before (problematic)
