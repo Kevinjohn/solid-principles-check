@@ -274,7 +274,16 @@ export function packageImportTarget(fromRelPath, specifier, ctx, usageNode) {
     : { external: target };
 }
 
-export function resolveEmittedPackage(fromRelPath, specifier, ctx, usageNode, resolvedPath) {
+export function resolveEmittedTarget(fromRelPath, specifier, ctx, usageNode, resolvedPath) {
+  // The compiler can bind a relative value import to a sibling declaration.
+  // That declaration supplies types but cannot satisfy an emitted load.
+  if (/^\.\.?\//.test(specifier) && /\.d\.[cm]?ts$/i.test(resolvedPath ?? '')) {
+    const requested = path.posix.join(path.posix.dirname(fromRelPath), specifier);
+    const runtime = resolvedPath.replace(/\.d\.([cm]?)ts$/i, '.$1js');
+    if (requested === runtime || requested === runtime.slice(0, -path.posix.extname(runtime).length)) {
+      return { resolvedPath: ctx.repoFileSet.has(runtime) ? runtime : null };
+    }
+  }
   if (/^[./]/.test(specifier)) return null;
   const project = ctx.snapshotProject;
   if (specifier.startsWith('#')) {

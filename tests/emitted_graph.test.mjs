@@ -194,3 +194,32 @@ export const read = (record: DomainRecord): string => record.id;
       file === 'src/domain/order.ts' && reason === 'unresolved-local-import' && required === true));
   });
 });
+
+test('local emitted loads use the runtime file beside a declaration, while types retain compiler evidence', async () => {
+  for (const [js, declaration] of [['js', 'd.ts'], ['mjs', 'd.mts'], ['cjs', 'd.cts']]) {
+    const target = 'infra/lib/index.' + js;
+    const types = 'infra/lib/index.' + declaration;
+    await withProject({
+      'solid.config.json': JSON.stringify({ layers: [
+        { name: 'domain', include: ['app/**'], disallow: ['infra'] },
+        { name: 'infra', include: ['infra/**'] },
+      ] }),
+      'app/read.mts': `import { value } from '../${target}'; export const data = value;`,
+      'app/type.mts': `import type { Port } from '../${target}'; export type Reference = Port;`,
+      [types]: 'export declare const value: number; export interface Port { read(): number; }',
+      [target]: js === 'cjs' ? 'exports.value = 42;' : 'export const value = 42;',
+    }, async root => {
+      const analyze = () => checkSolid({ repoRoot: root, scanAll: true, failOn: 'error' });
+      const present = await analyze();
+      assert.equal(present.exitCode, 1, target);
+      assert.deepEqual(present.findings.filter(x => x.ruleId === 'SOLID-D02').map(x => [x.file, x.metrics.target]),
+        [['app/read.mts', target]]);
+      await fs.unlink(path.join(root, target));
+      const missing = await analyze();
+      assert.equal(missing.exitCode, 2, target);
+      assert.deepEqual(missing.coverage.omissions.filter(x => x.required).map(x => [x.file, x.reason]),
+        [['app/read.mts', 'unresolved-local-import']]);
+      assert.equal(missing.findings.filter(x => x.ruleId === 'SOLID-D02').length, 0);
+    });
+  }
+});
