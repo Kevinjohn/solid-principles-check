@@ -149,7 +149,7 @@ function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard,
     thisFields: bodyInfo.thisFields,
     thisMethodCalls: bodyInfo.thisMethodCalls,
     importedUsed: bodyInfo.importedUsed,
-    throwsNotImplemented: isThrowingNotImplemented(bodyNode),
+    throwsNotImplemented: isThrowingNotImplemented(bodyNode, ctx.checker),
     isEmptyNoop: !isAbstractMethod && isEmptyNoopBody(bodyNode),
     isDocumentedNoop: ts.getJSDocCommentsAndTags(member).some((doc) =>
       /\b(?:intentional(?:ly)? (?:empty|no[- ]?op)|discard(?:s|ing)? (?:all |every )?(?:events?|messages?|records?|writes?))\b/i.test(doc.getText(sourceFile))),
@@ -317,20 +317,25 @@ function extractContractEvidence(node, ctx) {
       diagnosticCache.set(memberNode, result);
       return result;
     }
-    const masked = [...directive.text].map((character) => character === '\n' || character === '\r' ? character : ' ').join('');
+    const masked = directive.text.replace(/[^\r\n]/g, ' ');
     const sources = new Map(projectContext.sources);
     sources.set(sourcePath, `${originalText.slice(0, directive.pos)}${masked}${originalText.slice(directive.end)}`);
     try {
       const replay = createSnapshotProject({
         files: projectContext.files,
         sources,
-        config: { compilerOptions: projectContext.compilerOptions },
+        compilerOptionsOverride: projectContext.compilerOptions,
         currentDirectory: projectContext.currentDirectory,
       });
       const replaySource = replay.sourceFiles.get(sourcePath);
       for (const diagnostic of replay.program.getSemanticDiagnostics(replaySource)) {
         if (diagnostic.code !== 2416 || diagnostic.file?.fileName !== replaySource?.fileName || diagnostic.start == null) continue;
         if (diagnostic.start < memberNode.getStart(ctx.sourceFile) || diagnostic.start > memberNode.getEnd()) continue;
+        const alreadyPresent = projectContext.program.getSemanticDiagnostics(ctx.sourceFile).some((original) =>
+          original.code === diagnostic.code && original.file?.fileName === diagnostic.file.fileName &&
+          original.start === diagnostic.start && original.length === diagnostic.length,
+        );
+        if (alreadyPresent) continue;
         result.code = diagnostic.code;
         result.start = diagnostic.start;
         result.length = diagnostic.length ?? null;

@@ -166,23 +166,21 @@ function isNotImplementedErrorExpr(expr) {
   return false;
 }
 
-function isPromiseRejectNotImplemented(expr) {
+function isPromiseRejectNotImplemented(expr, checker) {
   const inner = unwrapParens(expr);
-  return Boolean(
-    inner &&
-      ts.isCallExpression(inner) &&
-      ts.isPropertyAccessExpression(inner.expression) &&
-      inner.expression.expression.getText() === 'Promise' &&
-      inner.expression.name.text === 'reject' &&
-      inner.arguments[0] &&
-      isNotImplementedErrorExpr(inner.arguments[0]),
-  );
+  if (
+    !inner || !ts.isCallExpression(inner) || !ts.isPropertyAccessExpression(inner.expression) ||
+    !ts.isIdentifier(inner.expression.expression) || inner.expression.expression.text !== 'Promise' ||
+    inner.expression.name.text !== 'reject' || !inner.arguments[0] || !isNotImplementedErrorExpr(inner.arguments[0]) || !checker
+  ) return false;
+  const symbol = checker.getSymbolAtLocation(inner.expression.expression);
+  return Boolean(symbol?.declarations?.length && symbol.declarations.every((declaration) => declaration.getSourceFile().isDeclarationFile));
 }
 
-export function isThrowingNotImplemented(bodyNode) {
+export function isThrowingNotImplemented(bodyNode, checker) {
   if (!bodyNode) return false;
   if (!ts.isBlock(bodyNode)) {
-    return isPromiseRejectNotImplemented(bodyNode);
+    return isPromiseRejectNotImplemented(bodyNode, checker);
   }
   const last = bodyNode.statements.at(-1);
   if (!last) return false;
@@ -194,7 +192,7 @@ export function isThrowingNotImplemented(bodyNode) {
     return isNotImplementedErrorExpr(last.expression);
   }
   if (ts.isReturnStatement(last) && last.expression) {
-    return isPromiseRejectNotImplemented(last.expression);
+    return isPromiseRejectNotImplemented(last.expression, checker);
   }
   return false;
 }
