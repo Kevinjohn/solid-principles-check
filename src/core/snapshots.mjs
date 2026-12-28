@@ -258,7 +258,7 @@ export async function loadSnapshots({ resolvedRoot, diffSpec, scanAll, configPat
   const gitRoot = getGitRoot(canonicalExistingRoot);
   if (!gitRoot && missingSegments.length) throw new Error('Target does not exist: ' + requestedRoot);
   const analysisRoot = gitRoot ?? canonicalExistingRoot;
-  const scope = await resolveScope({ repoRoot: analysisRoot, diffSpec, scanAll, ignorePatterns: [] });
+  const scope = await resolveScope({ repoRoot: analysisRoot, diffSpec, scanAll, knownGitRoot: gitRoot });
   if (gitRoot) {
     const target = normalizePath(path.relative(gitRoot, targetRoot));
     scope.targetPrefix = target && target !== '.' ? `${target.replace(/\/$/, '')}/` : '';

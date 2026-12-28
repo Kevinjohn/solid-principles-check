@@ -50,6 +50,10 @@ The checker builds a TypeScript program from the supplied snapshot, using the ne
 - Dependency cycles use directed edges. A reported witness is one closed path through the component. Expanding a component can introduce new cyclic edges while the old loop remains. A changed edge can be the anchor of the diff finding even if the full scan selects another edge.
 - Exceptions expire at the UTC instant stated by `expiresAt`. The head evaluation uses the current time. When the base contains expiries, its default evaluation time is the base commit time. Supply `evaluatedAt` and `baseEvaluatedAt` to `checkSolid` to replay a decision.
 
+## Repeated checks
+
+For identical inputs a comparison can reuse the base analysis within the same invocation. The report then contains `analysisReuse: "identical-base-inputs"`. The checker still validates snapshot selection, policy, source contents and coverage. Results are never cached across runs. Where Node supports its module compile cache, the CLI enables it for the checker and TypeScript. Set `NODE_DISABLE_COMPILE_CACHE=1` to disable it. The CLI does not load project source as Node modules.
+
 ## Outputs and failure handling
 
 `schemaVersion: "1.0"` identifies the JSON report family. The mechanical CLI report carries `reportType: "mechanical"`. `findings`, `suppressed`, `resolved` and `policyImpacts` are distinct arrays. `coverage` includes omissions by side, stage and reason. On POSIX, literal backslashes in Git filenames are preserved as filename characters. A file over 2 MiB, a required unreadable file, parse failure or missing required local dependency can invalidate analysis. A mixed-language change can be complete for the supported languages while listing unsupported paths. `shouldFail` is the mechanical threshold flag. `exitCode` additionally accounts for missing coverage. Invalid options, configuration and unavailable Git comparisons can stop before a report is available.

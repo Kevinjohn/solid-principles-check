@@ -2,7 +2,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import {
+import module from 'node:module';
+
+// Reuse compiled checker and compiler modules between CLI runs when supported.
+// Consumer modules are parsed as data and are never loaded by Node.
+module.enableCompileCache?.();
+const {
   checkSolid,
   filterCheckResult,
   formatReport,
@@ -11,7 +16,7 @@ import {
   parseTierFilter,
   parseTopLimit,
   RULE_CATALOG,
-} from '../src/index.mjs';
+} = await import('../src/index.mjs');
 
 const HELP_TEXT = `solid-principles-check | TypeScript and JavaScript pull request checks
 

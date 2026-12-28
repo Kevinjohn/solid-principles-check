@@ -96,7 +96,6 @@ test('default checker reuses identical source snapshots on docs-only diffs witho
   await fs.mkdir(path.join(root, 'src'));
   await fs.writeFile(path.join(root, 'src', 'a.ts'), "import './b.js'; export const a = 1;\n");
   await fs.writeFile(path.join(root, 'src', 'b.ts'), "import './a.js'; export const b = 1;\n");
-  await fs.writeFile(path.join(root, 'README.md'), 'before\n');
   git('add', '.');
   git('commit', '-qm', 'baseline cycle');
   const base = git('rev-parse', 'HEAD');

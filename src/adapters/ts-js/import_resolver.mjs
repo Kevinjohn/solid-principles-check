@@ -305,8 +305,16 @@ export function resolveEmittedTarget(fromRelPath, specifier, ctx, usageNode, res
   return workspaceTarget(specifier, ctx, isRequire, project?.compilerOptions?.customConditions);
 }
 
-export function buildResolverContext(allRepoFiles, sourceMap) {
-  const repoFileSet = new Set(allRepoFiles.map(normalizePath));
+export function buildResolverContext(allRepoFiles, sourceMap, probedPaths) {
+  const paths = new Set(allRepoFiles.map(normalizePath));
+  // Capture misses as well as hits. Adding a package target can change how
+  // an unchanged importer resolves, even if the new path contains no code.
+  const repoFileSet = probedPaths ? {
+    has(file) {
+      probedPaths.add(file);
+      return paths.has(file);
+    },
+  } : paths;
   const { packageScopes, workspacePackages } = parsePackageMetadata(sourceMap);
   return {
     repoFileSet,

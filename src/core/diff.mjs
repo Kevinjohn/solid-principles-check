@@ -375,9 +375,9 @@ function buildFullScanScope({ gitRoot, rootForFiles, targetPrefix, allFiles }) {
   };
 }
 
-export async function resolveScope({ repoRoot, diffSpec = null, scanAll = false, ignorePatterns = [] }) {
+export async function resolveScope({ repoRoot, diffSpec = null, scanAll = false, ignorePatterns = [], knownGitRoot }) {
   const resolvedTarget = await fs.realpath(path.resolve(repoRoot));
-  const rawGitRoot = getGitRoot(resolvedTarget);
+  const rawGitRoot = knownGitRoot === undefined ? getGitRoot(resolvedTarget) : knownGitRoot;
   const gitRoot = rawGitRoot ? await fs.realpath(rawGitRoot) : null;
 
   if (diffSpec && !gitRoot) {

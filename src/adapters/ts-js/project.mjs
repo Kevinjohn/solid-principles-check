@@ -11,8 +11,8 @@ function normalizedRelative(fileName, currentDirectory) {
   return relative === '' ? '.' : relative;
 }
 
-// TypeScript normalizes backslashes as separators even on POSIX. Escape both
-// escape markers and literal backslashes before giving snapshot paths to TS.
+// TypeScript normalizes backslashes as separators even on POSIX. Use a marker
+// absent from the paths in this snapshot for each literal backslash.
 function createSnapshotPathCodec(relativePaths) {
   if (process.platform === 'win32') return { marker: null, toHost: (value) => value, toSpecifier: (value) => value, fromHost: (value) => value };
   let markerCodePoint = 0xe000;

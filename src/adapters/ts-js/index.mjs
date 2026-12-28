@@ -654,8 +654,8 @@ export const tsJsAdapter = Object.freeze({
   id: 'ts-js',
   extensions: TS_JS_EXTENSIONS,
   isFallback: false,
-  async analyze({ files, allRepoFiles, sourceMap, projectContext = null, config = null, configPath = null }) {
-    const sharedResolver = buildResolverContext(allRepoFiles, sourceMap);
+  async analyze({ files, allRepoFiles, sourceMap, probedPaths, projectContext = null, config = null, configPath = null }) {
+    const sharedResolver = buildResolverContext(allRepoFiles, sourceMap, probedPaths);
     const groups = new Map();
     for (const relPath of files) {
       if (typeof sourceMap.get(relPath) !== 'string') continue;

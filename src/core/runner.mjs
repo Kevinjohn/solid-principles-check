@@ -6,7 +6,7 @@ import { createStructuralIR } from './ir.mjs';
 import { buildPrepareContext, partitionUnsupportedFiles } from './prepare.mjs';
 import { loadSnapshots } from './snapshots.mjs';
 
-async function analyzeSnapshot(snapshot, root, registry) {
+async function analyzeSnapshot(snapshot, root, registry, probedPaths) {
   const groups = new Map();
   for (const file of snapshot.files) {
     if (!snapshot.sources.has(file) || !registry.canAnalyzeFile(file)) continue;
@@ -17,7 +17,7 @@ async function analyzeSnapshot(snapshot, root, registry) {
   const analyzed = [];
   for (const [adapter, files] of groups) {
     const ir = await adapter.analyze({
-      repoRoot: root, files, allRepoFiles: snapshot.files, sourceMap: snapshot.sources,
+      repoRoot: root, files, allRepoFiles: snapshot.files, sourceMap: snapshot.sources, probedPaths,
     });
     analyzed.push(...ir.files);
     for (const diagnostic of ir.projectDiagnostics ?? []) {
@@ -122,13 +122,11 @@ function selectionFor(snapshot) {
 
 const REUSABLE_INPUT = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 function reusableInputsMatch(base, head, scope) {
-  if (!base || base.reference || scope.deletedFiles.length || scope.renameMap.size) return false;
+  if (base.reference || scope.deletedFiles.length || scope.renameMap.size) return false;
   if (base.evaluatedAt !== head.evaluatedAt || JSON.stringify(base.expired) !== JSON.stringify(head.expired)) return false;
   if (JSON.stringify(base.config) !== JSON.stringify(head.config)) return false;
   if (base.omissions.some(item => item.required) || head.omissions.some(item => item.required)) return false;
   if (scope.changedFiles.some(file => REUSABLE_INPUT.test(file) || file.endsWith('.json'))) return false;
-  // The resolver can probe any selected path, including non-code package targets.
-  if (base.files.length !== head.files.length || base.files.some((file, i) => file !== head.files[i])) return false;
   if (base.sources.size !== head.sources.size) return false;
   for (const [file, source] of base.sources) {
     if (head.sources.get(file) !== source) return false;
@@ -178,19 +176,26 @@ export async function runSolidCheck({
   }
   const headTime = evaluatedAt ?? new Date();
   policyAt(head, headTime);
+  let reusedBaseAnalysis = false;
   if (base) {
     const hasExpiry = base.config.departures.some(dep => dep.expiresAt);
     const baseTime = baseEvaluatedAt ?? (hasExpiry
       ? runGit(scope.gitRoot, ['show', '-s', '--format=%cI', scope.baseCommit]).trim()
       : headTime);
     policyAt(base, baseTime);
-    await analyzeSnapshot(base, scope.rootForFiles, registry);
+    const checkReuse = reuseIdenticalSnapshots && reusableInputsMatch(base, head, scope);
+    const probes = checkReuse ? new Set() : undefined;
+    await analyzeSnapshot(base, scope.rootForFiles, registry, probes);
+    if (checkReuse) {
+      const before = new Set(base.files);
+      const after = new Set(head.files);
+      reusedBaseAnalysis = [...probes].every(file => before.has(file) === after.has(file));
+    }
     if (base.reference) {
       base.reference.config = head.config;
       await analyzeSnapshot(base.reference, scope.rootForFiles, registry);
     }
   }
-  const reusedBaseAnalysis = reuseIdenticalSnapshots && reusableInputsMatch(base, head, scope);
   if (reusedBaseAnalysis) {
     head.ir = base.ir;
     head.lines = new Map();
