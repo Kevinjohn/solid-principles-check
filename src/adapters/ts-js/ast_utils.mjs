@@ -184,8 +184,12 @@ export function isThrowingNotImplemented(bodyNode) {
   if (!ts.isBlock(bodyNode)) {
     return isPromiseRejectNotImplemented(bodyNode);
   }
-  if (bodyNode.statements.length === 0 || bodyNode.statements.length > 4) return false;
-  const last = bodyNode.statements[bodyNode.statements.length - 1];
+  const last = bodyNode.statements.at(-1);
+  if (!last) return false;
+  const prefix = bodyNode.statements.slice(0, -1);
+  if (!prefix.every((stmt) => ts.isExpressionStatement(stmt) || ts.isVariableStatement(stmt) || ts.isEmptyStatement(stmt))) {
+    return false;
+  }
   if (ts.isThrowStatement(last) && last.expression) {
     return isNotImplementedErrorExpr(last.expression);
   }
@@ -322,9 +326,28 @@ export function isConstructorNameInControlFlow(node) {
   return false;
 }
 
-export function isSwitchExhaustiveNever(switchNode, sourceFile) {
-  const defaultClause = switchNode.caseBlock.clauses.find((c) => ts.isDefaultClause(c));
-  if (!defaultClause) return false;
-  const text = defaultClause.getText(sourceFile);
-  return /:\s*never\b|\bassertNever\s*\(|\bexhaustive\w*\s*\(/i.test(text);
+export function isSwitchExhaustiveNever(switchNode, checker) {
+  const defaultClause = switchNode.caseBlock.clauses.find(ts.isDefaultClause);
+  if (!defaultClause || !checker) return false;
+
+  function checksDiscriminant(node) {
+    if (node !== defaultClause && isNestedScopeNode(node)) return false;
+    let expression;
+    if (ts.isVariableDeclaration(node) && node.type?.kind === ts.SyntaxKind.NeverKeyword) {
+      expression = node.initializer;
+    } else if (ts.isSatisfiesExpression(node) && node.type.kind === ts.SyntaxKind.NeverKeyword) {
+      expression = node.expression;
+    } else if (ts.isCallExpression(node)) {
+      const signature = checker.getResolvedSignature(node);
+      const parameter = signature?.getParameters()[0];
+      if (parameter && checker.getTypeOfSymbolAtLocation(parameter, node).flags & ts.TypeFlags.Never) {
+        expression = node.arguments[0];
+      }
+    }
+    if (expression && expression.getText() === switchNode.expression.getText() &&
+      checker.getTypeAtLocation(expression).flags & ts.TypeFlags.Never) return true;
+    return Boolean(ts.forEachChild(node, checksDiscriminant));
+  }
+
+  return checksDiscriminant(defaultClause);
 }
