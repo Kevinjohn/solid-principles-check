@@ -197,8 +197,9 @@ export const dipStableDependenciesRule = Object.freeze({
     const findings = [];
     const minFanIn = config.thresholds.stableFanIn;
     const instabilityLimit = config.thresholds.instabilityThreshold;
+    const sourceInstabilityLimit = 0.35;
 
-    const { adjacency, fanIn } = buildRuntimeGraph(headIR, { skipTestsAndGenerated: true });
+    const { adjacency, fanIn } = buildRuntimeGraph(headIR);
     const instability = new Map();
 
     for (const node of adjacency.keys()) {
@@ -212,7 +213,7 @@ export const dipStableDependenciesRule = Object.freeze({
 
       const ca = fanIn.get(file.path) ?? 0;
       const fileI = instability.get(file.path) ?? 0;
-      if (ca < minFanIn || fileI > 0.35) continue;
+      if (ca < minFanIn || fileI > sourceInstabilityLimit) continue;
 
       const seenTargets = new Set();
       for (const imp of file.imports) {
@@ -224,6 +225,9 @@ export const dipStableDependenciesRule = Object.freeze({
         const targetCa = fanIn.get(imp.resolvedPath) ?? 0;
         if (targetI < instabilityLimit || targetCa > 2) continue;
 
+        const sourceEdges = [...adjacency.get(file.path)].map((target) => `${file.path} -> ${target}`);
+        const targetEdges = [...adjacency.get(imp.resolvedPath)].map((target) => `${imp.resolvedPath} -> ${target}`);
+
         findings.push(
           createFinding({
             ruleId: 'SOLID-D04',
@@ -231,12 +235,13 @@ export const dipStableDependenciesRule = Object.freeze({
             line: imp.line,
             symbol: imp.resolvedPath,
             detailKey: `sdp:${imp.resolvedPath}`,
-            message: `Stable core module "${file.path}" (fan-in ${ca}, I=${fileI.toFixed(2)}) depends on unstable module "${imp.resolvedPath}" (I=${targetI.toFixed(2)}).`,
+            message: `Graph instability signal: source "${file.path}" has fan-in ${ca} (minimum ${minFanIn}) and I=${fileI.toFixed(2)} (maximum ${sourceInstabilityLimit}); target "${imp.resolvedPath}" has fan-in ${targetCa} (maximum 2) and I=${targetI.toFixed(2)} (minimum ${instabilityLimit}).`,
+            evidence: [`Source edges: ${sourceEdges.join(', ') || 'none'}.`, `Target edges: ${targetEdges.join(', ') || 'none'}.`],
             whyItHurts:
-              'The target has a high fraction of outgoing local edges. Check whether its responsibilities belong behind a stable interface.',
+              'Instability is the fraction of outgoing local runtime edges among incoming and outgoing local edges. It does not measure observed change frequency. Check whether this dependency belongs behind a stable interface.',
             minimalRefactor:
               'Invert the dependency by defining an interface in the stable module and having the unstable module depend inward on it.',
-            metrics: { target: imp.resolvedPath, fanIn: ca, fanOut: adjacency.get(file.path).size, targetFanIn: targetCa, targetFanOut: adjacency.get(imp.resolvedPath).size, instability: Number(fileI.toFixed(2)), targetInstability: Number(targetI.toFixed(2)) },
+            metrics: { target: imp.resolvedPath, fanIn: ca, fanOut: adjacency.get(file.path).size, targetFanIn: targetCa, targetFanOut: adjacency.get(imp.resolvedPath).size, instability: Number(fileI.toFixed(2)), targetInstability: Number(targetI.toFixed(2)), sourceFanInMinimum: minFanIn, sourceInstabilityMaximum: sourceInstabilityLimit, targetFanInMaximum: 2, targetInstabilityMinimum: instabilityLimit },
           }),
         );
       }

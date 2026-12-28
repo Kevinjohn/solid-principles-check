@@ -283,7 +283,8 @@ export const ispBloatedInterfaceRule = Object.freeze({
             const other = methods.filter((method) => !calls.includes(method) && !refs.includes(method));
             return `${caller}: calls [${calls.join(', ')}], references [${refs.join(', ')}], other reads [${other.join(', ')}]${unknownUse ? ', forwarding or unresolved uses' : ''}`;
           }),
-          `Observed ${typedFields} typed fields and ${consumingMethods} consuming methods. Untyped uses are outside this count.`,
+          `Counting unit: typed fields count once each (${typedFields}); consuming methods count once per method using a typed field (${consumingMethods}). Untyped and unresolved type uses are outside these counts.`,
+          `Observed ${callerUsages.filter(({ unknownUse }) => unknownUse).length} forwarded or unresolved typed uses.`,
           `Unobserved declared methods: ${unobservedMembers.join(', ') || 'none'}.`,
           `Shared methods can connect otherwise separate roles: ${sharedMethods.join(', ') || 'none'}.`,
         ];
@@ -353,10 +354,11 @@ export const ispOptionalMethodsRule = Object.freeze({
             endLine: iface.endLine,
             symbol: iface.name,
             worseningMetric: optionalCount / totalMethods,
-            message: `Behavioral interface "${iface.name}" marks ${optionalCount} of ${totalMethods} methods optional (${iface.optionalMethods.join(', ')}).`,
-            evidence: roleData
-              ? roleData.roles.map((r, i) => `Role ${i + 1} (${r.callerCount} callers): [${r.methods.join(', ')}]`)
-              : [],
+            message: `Behavioral interface "${iface.name}" marks ${optionalCount} of ${totalMethods} methods optional (${(optionalCount / totalMethods * 100).toFixed(1)}%; threshold ${minOptional} and 30%). This advisory signal can include intentional extension points.`,
+            evidence: [
+              `Optional methods: ${iface.optionalMethods.join(', ')}. Ratio ${optionalCount}/${totalMethods} = ${(optionalCount / totalMethods).toFixed(3)}.`,
+              ...(roleData ? roleData.roles.map((r, i) => `Role ${i + 1} (${r.callerCount} callers): [${r.methods.join(', ')}]`) : []),
+            ],
             whyItHurts:
               'Optional methods may be intentional extension points. Where callers repeatedly guard for the same capabilities, the contract may describe several roles.',
             minimalRefactor,
