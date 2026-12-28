@@ -28,6 +28,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm run docs:rules && git diff --exit-code -- docs/RULES.md
+      - name: Exercise the packed CLI and public API in an isolated consumer
+        run: |
+          project=$(mktemp -d "$RUNNER_TEMP/solid-installed-XXXXXX")
+          pnpm pack --pack-destination "$project"
+          printf '{"private":true,"packageManager":"pnpm@10.21.0"}\n' > "$project/package.json"
+          pnpm --dir "$project" add --save-dev --save-exact --ignore-scripts "$project"/*.tgz
+          node tests/installed-consumer.mjs "$project"
       - name: Dogfood solid-principles-check on itself
         run: pnpm run check:self
 
