@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -55,79 +54,6 @@ test('SARIF omits invented locations and reports effective tier and incomplete s
   const markdown = formatReport('markdown', result);
   assert.match(markdown, /bad`&#124;.ts/);
   assert.match(markdown, /Coverage omission/);
-});
-
-test('review persists full mechanical reports before a held local provider failure', async () => {
-  let releaseRequest;
-  let markReceived;
-  const received = new Promise((resolve) => { markReceived = resolve; });
-  const held = new Promise((resolve) => { releaseRequest = resolve; });
-  const server = http.createServer(async (req, res) => {
-    for await (const _chunk of req) { /* consume the synthetic request */ }
-    markReceived();
-    await held;
-    res.writeHead(502, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: { message: 'synthetic local provider failure' } }));
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-review-persist-'));
-  const jsonPath = path.join(dir, 'mechanical.json');
-  const sarifPath = path.join(dir, 'mechanical.sarif');
-  let child;
-  try {
-    await fs.mkdir(path.join(dir, 'src/domain'), { recursive: true });
-    await fs.mkdir(path.join(dir, 'src/infra'), { recursive: true });
-    await fs.writeFile(path.join(dir, 'solid.config.json'), JSON.stringify({
-      failOn: 'error',
-      layers: [
-        { name: 'domain', include: ['src/domain/**'], disallow: ['infra'] },
-        { name: 'infra', include: ['src/infra/**'], disallow: [] },
-      ],
-    }));
-    await fs.writeFile(path.join(dir, 'src/infra/db.ts'), 'export function query() { return 1; }\n');
-    await fs.writeFile(path.join(dir, 'src/domain/use.ts'), "import { query } from '../infra/db.js';\nexport const run = () => query();\n");
-
-    const filteredJson = path.join(dir, 'filtered.json');
-    const filtered = cli(['check', '--target', dir, '--all', '--tier', 'signal', '--json-out', filteredJson]);
-    assert.equal(filtered.status, 1, 'display filters cannot clear a mechanical error threshold');
-    assert.equal(JSON.parse(await fs.readFile(filteredJson, 'utf8')).findings.some((f) => f.ruleId === 'SOLID-D02'), true,
-      'machine JSON retains the law omitted from the requested signal-only view');
-
-    child = spawn(NODE, [CLI, 'review', '--target', dir, '--all', '--format', 'json', '--provider', 'openai-compatible', '--api-key', 'synthetic-key', '--base-url', `http://127.0.0.1:${server.address().port}/v1`, '--json-out', jsonPath, '--sarif-out', sarifPath]);
-    let stderr = '';
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    let stdout = '';
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
-    const closed = new Promise((resolve) => child.once('close', (code) => resolve(code)));
-    await Promise.race([received, closed.then((code) => { throw new Error(`CLI exited before provider request with ${code}`); })]);
-
-    const mechanical = JSON.parse(await fs.readFile(jsonPath, 'utf8'));
-    const sarif = JSON.parse(await fs.readFile(sarifPath, 'utf8'));
-    assert.equal(mechanical.shouldFail, true);
-    assert.equal(mechanical.findings.some((f) => f.ruleId === 'SOLID-D02'), true);
-    assert.equal(sarif.runs[0].results.some((f) => f.ruleId === 'SOLID-D02'), true);
-    assert.equal(mechanical.llmReview, undefined, 'mechanical artifact is persisted before review status exists');
-
-    releaseRequest();
-    assert.equal(await closed, 1, 'provider failure preserves mechanical threshold failure');
-    assert.equal(JSON.parse(await fs.readFile(jsonPath, 'utf8')).shouldFail, true);
-    assert.ok(stderr.includes('Review destination openai-compatible at http://127.0.0.1:' + server.address().port));
-    assert.match(stderr, /selected source lines/);
-    assert.doesNotMatch(stdout + stderr, /synthetic-key|synthetic local provider failure/);
-    assert.equal(JSON.parse(stdout).llmReview.incomplete, true, 'stdout contains the final review status once');
-  } finally {
-    releaseRequest?.();
-    if (child && child.exitCode === null) child.kill('SIGTERM');
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-    await fs.rm(dir, { recursive: true, force: true });
-  }
 });
 
 test('CLI rejects options outside command scope and init uses exclusive creation', async () => {

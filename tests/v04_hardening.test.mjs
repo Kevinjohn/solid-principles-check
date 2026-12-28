@@ -1,21 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   checkSolid,
-  createLlmClient,
   filterCheckResult,
   formatReport,
   parsePrincipleFilter,
   parseTierFilter,
   parseTopLimit,
   renderRulesMarkdown,
-  runTwoPassReview,
 } from '../src/index.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -83,159 +80,6 @@ export class AdminBillingService {
     assert.match(i03.minimalRefactor, /getBalance/);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('v0.4: Layer 2 executes real subsystem sharding and surfaces context truncation warnings', async () => {
-  const seenPrompts = [];
-  const mockClient = {
-    provider: 'openai',
-    model: 'gpt-4.1',
-    async callJson({ system, user }) {
-      assert.ok(system.length + user.length <= 15000, 'Every complete review or verification request stays within budget');
-      seenPrompts.push({ system, user });
-      if (system.includes('adversarial code review verifier')) {
-        return { verdicts: [{ index: 0, verdict: 'verified', reason: 'Confirmed cross-actor coupling.' }] };
-      }
-      if (user.includes('src/billing')) {
-        return {
-          candidates: [
-            {
-              ruleId: 'SOLID-S01',
-              principle: 'S',
-              impact: 'high',
-              file: 'src/billing/a.ts',
-              line: 5,
-              symbol: 'Billing',
-              message: 'Billing mixes invoicing and webhooks.',
-              evidence: ['src/billing/a.ts:5: five'],
-              whyItHurts: 'Couples webhook retries to ledger commits.',
-              minimalRefactor: 'Extract WebhookDispatcher.',
-            },
-          ],
-          dismissedSignals: [],
-        };
-      }
-      return { candidates: [], dismissedSignals: [] };
-    },
-  };
-
-  const baseResult = {
-    mode: 'diff',
-    failOn: 'none',
-    shouldFail: false,
-    changedFiles: ['src/billing/a.ts', 'src/billing/b.ts', 'src/auth/c.ts'],
-    findings: [],
-    suppressed: [],
-    resolved: [],
-    summary: {
-      totalActive: 0,
-      laws: 0,
-      rules: 0,
-      signals: 0,
-      suppressed: 0,
-      resolved: 0,
-      byPrinciple: { S: 0, O: 0, L: 0, I: 0, D: 0 },
-    },
-    reviewPolicy: { schemaVersion: '1.0', disabledRuleIds: [], departures: [], inlineIgnores: {} },
-    prepareContext: {
-      recommendedReviewMode: 'sharded-by-subsystem',
-      changedContext: {
-        'src/billing/a.ts': { language: 'ts', codeLines: 50, sourceLines: [{ line: 5, text: 'five' }], diffExcerpt: `@@ -1,0 +1,5 @@\n+one\n+two\n+three\n+four\n+five${'x'.repeat(7800)}` },
-        'src/billing/b.ts': { language: 'ts', codeLines: 50, diffExcerpt: 'y'.repeat(7800) },
-        'src/auth/c.ts': { language: 'ts', codeLines: 50, diffExcerpt: 'z'.repeat(200) },
-      },
-    },
-  };
-
-  // Fit one large file in each request while excluding the second billing file under the full request budget.
-  const reviewed = await runTwoPassReview({
-    baseResult,
-    llmClient: mockClient,
-    maxContextChars: 15000,
-  });
-
-  assert.equal(reviewed.llmReview.shards, 2, 'Expected 2 subsystem shards (src/billing and src/auth)');
-  assert.equal(reviewed.llmReview.passes, 2, 'Expected Pass 1 shards + unified Pass 2 Hostile Verifier');
-  assert.deepEqual(reviewed.llmReview.truncatedFiles, ['src/billing/b.ts']);
-  assert.equal(reviewed.findings.length, 1);
-
-  const term = formatReport('terminal', reviewed);
-  assert.match(term, /2 shards/);
-  assert.match(term, /warning: 1 file\(s\) omitted due to context budget/i);
-
-  const md = formatReport('markdown', reviewed);
-  assert.match(md, /across 2 subsystem shards/);
-  assert.match(md, /1 file\(s\) exceeded the Layer 2 context budget/);
-});
-
-test('v0.4: live HTTP server verifies openai-compatible omits response_format, 400 fallback, and JSON repair retry', async () => {
-  const requests = [];
-  let mode = 'compat-and-repair';
-
-  const server = http.createServer((req, res) => {
-    let raw = '';
-    req.on('data', (chunk) => {
-      raw += chunk;
-    });
-    req.on('end', () => {
-      const parsed = JSON.parse(raw);
-      requests.push(parsed);
-
-      if (mode === 'compat-and-repair') {
-        assert.equal(parsed.response_format, undefined, 'openai-compatible must not send response_format');
-        if (requests.length === 1) {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ choices: [{ message: { content: 'Sorry, here is prose without JSON!' } }] }));
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ choices: [{ message: { content: '{"candidates":[]}' } }] }));
-        return;
-      }
-
-      if (mode === 'openai-400-fallback') {
-        if (parsed.response_format) {
-          res.writeHead(400, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: 'response_format not supported' }));
-          return;
-        }
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }));
-      }
-    });
-  });
-
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  const baseUrl = `http://127.0.0.1:${port}/v1`;
-
-  try {
-    const compatClient = createLlmClient({
-      provider: 'openai-compatible',
-      model: 'llama3.3',
-      apiKey: null,
-      baseUrl,
-    });
-    const repaired = await compatClient.callJson({ system: 'sys', user: 'usr' });
-    assert.deepEqual(repaired, { candidates: [] });
-    assert.equal(requests.length, 2, 'Should retry once when first response is non-JSON');
-
-    mode = 'openai-400-fallback';
-    requests.length = 0;
-    const openaiClient = createLlmClient({
-      provider: 'openai',
-      model: 'gpt-4.1',
-      apiKey: 'sk-test',
-      baseUrl,
-    });
-    const fallbackRes = await openaiClient.callJson({ system: 'sys', user: 'usr' });
-    assert.deepEqual(fallbackRes, { ok: true });
-    assert.equal(requests.length, 2, 'Should retry without response_format after HTTP 400');
-    assert.ok(requests[0].response_format);
-    assert.equal(requests[1].response_format, undefined);
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
   }
 });
 

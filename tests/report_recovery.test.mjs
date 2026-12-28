@@ -48,8 +48,6 @@ function result(overrides = {}) {
       unsupportedCodeFiles: ['src/native.py'],
       nonCodeChangedFiles: ['README.md'],
     },
-    llmReview: { provider: 'offline', model: 'test', incomplete: true, passes: 2, verifiedCount: 1, disprovedCount: 0,
-      failedShards: [{ name: 'packages/catalog', reason: 'request failed' }], truncatedFiles: ['src/large.ts'], omittedFiles: ['src/oversize.ts'] },
     ...overrides,
   };
 }
@@ -72,9 +70,6 @@ test('Markdown preserves evidence, tiers, complete ranges, repository revisions,
     assert.match(markdown, /Unexpected token at line 2/);
     assert.match(markdown, /Unsupported code.*src\/native\.py/);
     assert.match(markdown, /Non-code change.*README\.md/);
-    assert.match(markdown, /Failed review shard `packages\/catalog`/);
-    assert.match(markdown, /Clipped from review context: `src\/large\.ts`/);
-    assert.match(markdown, /Omitted from review context: `src\/oversize\.ts`/);
     assert.match(markdown, /### Policy impacts/);
     assert.match(markdown, /reactivated after an exception ended/);
     assert.match(markdown, /One-release exception expired/);
@@ -90,7 +85,7 @@ test('bounded Markdown keeps active laws before many resolutions and counts ever
     ruleId: 'SOLID-S04', principle: 'S', tier: 'signal', file: `src/old-${index}.ts`, line: 1, endLine: 2,
     message: `Resolved finding number ${index}.`, baseCommit: 'a'.repeat(40),
   }));
-  const markdown = formatMarkdownReport(result({ resolved: manyResolved, findings: [result().findings[1]], policyImpacts: [], coverage: { omissions: [], unsupportedCodeFiles: [], nonCodeChangedFiles: [] }, suppressed: [], llmReview: null,
+  const markdown = formatMarkdownReport(result({ resolved: manyResolved, findings: [result().findings[1]], policyImpacts: [], coverage: { omissions: [], unsupportedCodeFiles: [], nonCodeChangedFiles: [] }, suppressed: [],
     reportUrls: { json: 'file:///tmp/report.json', sarif: 'https://example.test/reports/check.sarif' } }));
   assert.ok(markdown.length <= 60000);
   assert.match(markdown, /SOLID-L01/);
@@ -120,7 +115,7 @@ test('Markdown preserves punctuation in paths and omits repository links for inv
   try {
     const markdown = formatMarkdownReport(result({
       findings: [{ ruleId: 'SOLID-L01', principle: 'L', tier: 'law', file: 'src/a`b|c.ts', line: 7, message: 'A contract failure.' }],
-      resolved: [], policyImpacts: [], suppressed: [], llmReview: null,
+      resolved: [], policyImpacts: [], suppressed: [],
       coverage: { omissions: [], unsupportedCodeFiles: [], nonCodeChangedFiles: [] },
     }));
     assert.ok(markdown.includes('src/a`b&#124;c.ts:7'));
@@ -131,7 +126,7 @@ test('Markdown preserves punctuation in paths and omits repository links for inv
   }
 });
 
-test('terminal report keeps textual tiers, ranges, caller evidence, coverage and review failures without color', () => {
+test('terminal report keeps textual tiers, ranges, caller evidence and coverage without color', () => {
   const output = formatTerminalReport(result(), { color: false });
   assert.match(output, /\[LAW\].*SOLID-L01.*src\/api\.ts:4-8/);
   assert.match(output, /\[RULE\].*SOLID-D02/);
@@ -139,9 +134,5 @@ test('terminal report keeps textual tiers, ranges, caller evidence, coverage and
   assert.match(output, /Reader caller calls/);
   assert.match(output, /parse-error/);
   assert.match(output, /Unsupported code: src\/native\.py/);
-  assert.match(output, /Failed shard packages\/catalog/);
-  assert.match(output, /Clipped from review context: src\/large\.ts/);
   assert.doesNotMatch(output, /\x1b\[/);
-  const skipped = formatTerminalReport(result({ llmReview: { skipped: true, reason: 'skip-clean', provider: 'offline' } }), { color: false });
-  assert.match(skipped, /skipped \(skip-clean\) — \$0/);
 });

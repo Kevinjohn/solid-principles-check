@@ -6,28 +6,11 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   checkSolid,
-  createLlmClient,
-  extractJsonObject,
-  formatReport,
-  resolveProviderConfig,
-  reviewSolid,
-  runTwoPassReview,
   STICKY_COMMENT_MARKER,
 } from '../src/index.mjs';
 import { parseUnifiedZeroDiff } from '../src/core/diff.mjs';
 import { listFilesAtRef } from '../src/core/git.mjs';
 import { postOrUpdatePrComment, scopedCommentMarker } from '../scripts/post-pr-comment.mjs';
-
-const LLM_ENV_KEYS = [
-  'SOLID_LLM_PROVIDER',
-  'SOLID_LLM_MODEL',
-  'SOLID_LLM_API_KEY',
-  'SOLID_LLM_BASE_URL',
-  'ANTHROPIC_API_KEY',
-  'OPENAI_API_KEY',
-  'GEMINI_API_KEY',
-  'GOOGLE_API_KEY',
-];
 
 function runGit(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -63,22 +46,6 @@ async function withTempGitRepo(baseFiles, fn) {
     return await fn(dir);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
-  }
-}
-
-async function withCleanLlmEnv(fn) {
-  const saved = {};
-  for (const key of LLM_ENV_KEYS) {
-    saved[key] = process.env[key];
-    delete process.env[key];
-  }
-  try {
-    return await fn();
-  } finally {
-    for (const key of LLM_ENV_KEYS) {
-      if (saved[key] === undefined) delete process.env[key];
-      else process.env[key] = saved[key];
-    }
   }
 }
 
@@ -173,201 +140,6 @@ export class LegacyReadOnly implements Store {
         result.resolved,
         [],
         `Deleting a suppressed finding must NOT be celebrated in resolved[], got: ${JSON.stringify(result.resolved)}`,
-      );
-    },
-  );
-});
-
-test('adversarial: reviewSolid skips cleanly on clean PRs without API key and honors allowMissingKey on non-clean PRs', async () => {
-  await withCleanLlmEnv(async () => {
-    // 1) Clean PR -> skip-clean without requiring any API key
-    await withTempGitRepo(
-      { 'src/math.ts': `export const add = (a: number, b: number) => a + b;\n` },
-      async (dir) => {
-        await writeFiles(dir, {
-          'src/math.ts': `export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\n`,
-        });
-        runGit(dir, ['add', '.']);
-        runGit(dir, ['commit', '-m', 'add clean helper']);
-
-        const cleanReview = await reviewSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
-        assert.equal(cleanReview.llmReview.skipped, true);
-        assert.equal(cleanReview.llmReview.reason, 'skip-clean');
-      },
-    );
-
-    // 2) Non-clean PR -> allowMissingKey: true skips cleanly with reason: 'missing-api-key'
-    await withTempGitRepo(
-      { 'src/store.ts': `export interface Store { read(): string; write(v: string): void; }\n` },
-      async (dir) => {
-        await writeFiles(dir, {
-          'src/store.ts': `export interface Store { read(): string; write(v: string): void; }
-export class BrokenStore implements Store {
-  read() { return 'ok'; }
-  write(_v: string) { throw new Error('Not implemented'); }
-}
-`,
-        });
-        runGit(dir, ['add', '.']);
-        runGit(dir, ['commit', '-m', 'introduce L01 violation']);
-
-        const missingKeyResult = await reviewSolid({
-          repoRoot: dir,
-          diffSpec: 'HEAD~1...HEAD',
-          allowMissingKey: true,
-        });
-        assert.equal(missingKeyResult.llmReview.skipped, true);
-        assert.equal(missingKeyResult.llmReview.reason, 'missing-api-key');
-
-        await assert.rejects(
-          () => reviewSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' }),
-          /No LLM provider configured/,
-        );
-      },
-    );
-  });
-});
-
-test('adversarial: resolveProviderConfig infers provider from SOLID_LLM_API_KEY prefix in auto mode', () => {
-  const ant = resolveProviderConfig({ provider: 'auto', env: { SOLID_LLM_API_KEY: 'sk-ant-api03-secret' } });
-  assert.equal(ant.provider, 'anthropic');
-  assert.equal(ant.apiKey, 'sk-ant-api03-secret');
-
-  const gem = resolveProviderConfig({ provider: 'auto', env: { SOLID_LLM_API_KEY: 'AIzaSyDummyGeminiKey' } });
-  assert.equal(gem.provider, 'gemini');
-  assert.equal(gem.apiKey, 'AIzaSyDummyGeminiKey');
-
-  const oai = resolveProviderConfig({ provider: 'auto', env: { SOLID_LLM_API_KEY: 'sk-proj-dummyOpenAiKey' } });
-  assert.equal(oai.provider, 'openai');
-  assert.equal(oai.apiKey, 'sk-proj-dummyOpenAiKey');
-});
-
-test('adversarial: OpenAI gpt-5 and o3-mini models send max_completion_tokens and omit temperature', async () => {
-  for (const model of ['gpt-5', 'o3-mini']) {
-    let capturedBody = null;
-    const client = createLlmClient(
-      { provider: 'openai', model, apiKey: 'sk-test', baseUrl: null },
-      async (_url, init) => {
-        capturedBody = JSON.parse(init.body);
-        return new Response(
-          JSON.stringify({ choices: [{ message: { content: '{"candidates":[]}' } }] }),
-          { status: 200 },
-        );
-      },
-    );
-
-    await client.callJson({ system: 'sys', user: 'usr', maxTokens: 2048 });
-    assert.equal(capturedBody.max_completion_tokens, 2048, `${model} must send max_completion_tokens`);
-    assert.equal('max_tokens' in capturedBody, false, `${model} must omit max_tokens`);
-    assert.equal('temperature' in capturedBody, false, `${model} must omit temperature`);
-  }
-});
-
-test('adversarial: Layer 2 drops hallucinated paths, verifies low candidates, respects inline solid-ignore, and wraps PR data in <untrusted_pr_diff>', async () => {
-  await withTempWorkspace(
-    {
-      'src/service.ts': `// solid-ignore(SOLID-S01): Intentional legacy facade kept for backwards compatibility
-export class LegacyFacade {
-  run() {
-    return 1;
-  }
-}
-`,
-      'src/worker.ts': `export class Worker {
-  run() {
-    return 2;
-  }
-}
-`,
-    },
-    async (dir) => {
-      const baseResult = await checkSolid({ repoRoot: dir, scanAll: true, includePrepareContext: true });
-      const capturedPrompts = [];
-      let callCount = 0;
-
-      const mockClient = {
-        provider: 'anthropic',
-        model: 'claude-test',
-        async callJson({ system, user }) {
-          callCount += 1;
-          capturedPrompts.push({ system, user });
-          if (callCount === 1) {
-            return {
-              candidates: [
-                {
-                  ruleId: 'SOLID-S01',
-                  principle: 'S',
-                  impact: 'high',
-                  file: 'src/hallucinated_phantom.ts',
-                  line: 10,
-                  symbol: 'Ghost',
-                  message: 'Hallucinated finding on nonexistent path.',
-                  whyItHurts: 'None',
-                  minimalRefactor: 'None',
-                },
-                {
-                  ruleId: 'SOLID-S01',
-                  principle: 'S',
-                  impact: 'high',
-                  file: 'src/service.ts',
-                  line: 2,
-                  symbol: 'LegacyFacade',
-                  message: 'Suppressed semantic SRP finding.',
-                  evidence: ['src/service.ts:2: export class LegacyFacade {'],
-                  whyItHurts: 'Mixed concerns.',
-                  minimalRefactor: 'Split facade.',
-                },
-                {
-                  ruleId: 'SOLID-O01',
-                  principle: 'O',
-                  impact: 'low',
-                  file: 'src/worker.ts',
-                  line: 1,
-                  symbol: 'Worker',
-                  message: 'Low-impact advisory candidate.',
-                  evidence: ['src/worker.ts:1: export class Worker {'],
-                  whyItHurts: 'Minor extensibility friction.',
-                  minimalRefactor: 'Inject strategy when second variant arrives.',
-                },
-              ],
-              dismissedSignals: [],
-            };
-          }
-          return {
-            verdicts: [
-              { index: 0, verdict: 'verified', reason: 'Verified facade coupling.' },
-              { index: 1, verdict: 'verified', reason: 'Verified minor advisory.' },
-            ],
-          };
-        },
-      };
-
-      const reviewed = await runTwoPassReview({ baseResult, llmClient: mockClient, force: true });
-      assert.equal(callCount, 2);
-
-      // Both Pass 1 and Pass 2 prompts wrap PR data in <untrusted_pr_diff>
-      for (const prompt of capturedPrompts) {
-        assert.match(prompt.user, /<untrusted_pr_diff>[\s\S]*<\/untrusted_pr_diff>/);
-        assert.match(prompt.system, /<untrusted_pr_diff>/);
-      }
-
-      // Pass 2 must NOT see hallucinated path and MUST receive the low-impact candidate
-      assert.equal(capturedPrompts[1].user.includes('src/hallucinated_phantom.ts'), false);
-      assert.equal(capturedPrompts[1].user.includes('src/service.ts'), true);
-      assert.equal(capturedPrompts[1].user.includes('src/worker.ts'), true);
-
-      // Hallucinated path dropped; src/service.ts suppressed by inline departure; src/worker.ts kept as signal
-      assert.equal(reviewed.findings.length, 1);
-      assert.equal(reviewed.findings[0].file, 'src/worker.ts');
-      assert.equal(reviewed.findings[0].tier, 'signal');
-      assert.equal(reviewed.findings[0].verdict, 'verified');
-
-      const suppressedS01 = reviewed.suppressed.find((s) => s.file === 'src/service.ts' && s.ruleId === 'SOLID-S01');
-      assert.ok(suppressedS01, 'Expected verified LLM SOLID-S01 finding to honor inline solid-ignore');
-      assert.equal(suppressedS01.departure.type, 'inline');
-      assert.equal(
-        [...reviewed.findings, ...reviewed.suppressed].some((f) => f.file === 'src/hallucinated_phantom.ts'),
-        false,
       );
     },
   );
@@ -820,7 +592,7 @@ test('adversarial: postOrUpdatePrComment with a PAT (user.type === "User") resol
   }
 });
 
-test('adversarial: non-TS code files (.py, .go) are cleanly listed in prepareContext.unsupportedCodeFiles for Layer 2 review', async () => {
+test('adversarial: preparation classifies non-TS code files separately from ordinary assets', async () => {
   await withTempWorkspace(
     {
       'src/app.ts': `export const ok = 1;\n`,
@@ -836,7 +608,7 @@ test('adversarial: non-TS code files (.py, .go) are cleanly listed in prepareCon
       assert.equal(
         result.prepareContext.recommendedReviewMode,
         'skip-clean',
-        'Unsupported-only changes skip automatic provider setup',
+        'unsupported files remain identified for the external preparation consumer',
       );
     },
   );
@@ -906,225 +678,6 @@ test('Regression 24: SOLID-D05 ignores pure local ./env helper, TSX components, 
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
-});
-
-test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null dismissedSignals, float/Infinity lines, single-pass dedup, backticks in JSON strings)', async () => {
-  // 1) extractJsonObject handles triple backticks inside JSON string values (raw, fenced, and prose-wrapped)
-  const rawWithBackticks = JSON.stringify({
-    candidates: [{ message: 'Refactor:\n```ts\nexport const port = {};\n```\nto inject dependency.' }],
-  });
-  assert.equal(
-    extractJsonObject(rawWithBackticks).candidates[0].message.includes('```ts'),
-    true,
-    'Raw JSON containing triple backticks inside string value must parse cleanly',
-  );
-
-  const fencedWithInnerBackticks = `\`\`\`json\n${rawWithBackticks}\n\`\`\``;
-  assert.equal(
-    extractJsonObject(fencedWithInnerBackticks).candidates[0].message.includes('```ts'),
-    true,
-    'Fenced JSON containing inner triple backticks must strip only the outer fence',
-  );
-
-  const proseWithBracesAndFence = `Note {context}:\n\`\`\`json\n${rawWithBackticks}\n\`\`\`\nDone.`;
-  assert.equal(
-    extractJsonObject(proseWithBracesAndFence).candidates[0].message.includes('```ts'),
-    true,
-    'Prose with stray braces around fenced JSON containing inner triple backticks must parse cleanly',
-  );
-
-  // 2) Single-pass dedup, falsy verdict indices never verifying candidate 0, invalid location rejection, and null dismissedSignals
-  await withTempWorkspace(
-    {
-      'src/service.ts': `export class OrderService {\n  run() { return 1; }\n  save() { return 2; }\n}\n`,
-    },
-    async (dir) => {
-      const baseResult = await checkSolid({ repoRoot: dir, scanAll: true, includePrepareContext: true });
-      let pass2Candidates = null;
-      let callCount = 0;
-
-      const mockClient = {
-        provider: 'openai',
-        model: 'gpt-4.1',
-        async callJson({ user }) {
-          callCount += 1;
-          if (callCount === 1) {
-            return {
-              candidates: [
-                {
-                  ruleId: 'SOLID-S01',
-                  principle: 'S',
-                  impact: 'high',
-                  file: 'src/service.ts',
-                  line: 3,
-                  endLine: 4,
-                  symbol: 'OrderService',
-                  message: 'First duplicate at line 3',
-                  evidence: ['src/service.ts:3: save() { return 2; }'],
-                  whyItHurts: 'The service couples two independently changing responsibilities.',
-                },
-                {
-                  ruleId: 'SOLID-S01',
-                  principle: 'S',
-                  impact: 'high',
-                  file: 'src/service.ts',
-                  line: 3,
-                  endLine: 4,
-                  symbol: 'OrderService',
-                  message: 'Duplicate collapsing to line 3',
-                  evidence: ['src/service.ts:3: save() { return 2; }'],
-                  whyItHurts: 'The service couples two independently changing responsibilities.',
-                },
-                {
-                  ruleId: 'SOLID-O01',
-                  principle: 'O',
-                  impact: 'medium',
-                  file: 'src/service.ts',
-                  line: Number.POSITIVE_INFINITY,
-                  endLine: Number.POSITIVE_INFINITY,
-                  symbol: 'OrderService.run',
-                  message: 'Infinity line candidate',
-                  evidence: ['src/service.ts:1 invalid location candidate.'],
-                },
-              ],
-              dismissedSignals: [
-                null,
-                'not-an-object',
-                42,
-                { ruleId: 'SOLID-S02', file: 'src/service.ts', line: 2.8, reason: 'Single concern' },
-              ],
-            };
-          }
-          const match = /<untrusted_pr_diff>\n([\s\S]*)\n<\/untrusted_pr_diff>/.exec(user);
-          pass2Candidates = JSON.parse(match[1]).candidates;
-          return {
-            verdicts: [
-              null,
-              { index: null, verdict: 'verified', reason: 'null must not coerce to 0' },
-              { index: '', verdict: 'verified', reason: 'empty string must not coerce to 0' },
-              { index: false, verdict: 'verified', reason: 'false must not coerce to 0' },
-              { index: 1, verdict: 'verified', reason: 'Legitimate candidate 1' },
-            ],
-          };
-        },
-      };
-
-      const reviewed = await runTwoPassReview({ baseResult, llmClient: mockClient, force: true });
-      assert.equal(callCount, 2);
-
-      // Fractional and infinite locations are rejected before verification.
-      assert.equal(pass2Candidates.length, 1);
-      assert.equal(pass2Candidates[0].line, 3);
-      assert.equal(pass2Candidates[0].endLine, 4);
-
-      // Candidate 0 must NOT be verified by null / "" / false verdict indices
-      assert.equal(reviewed.findings.length, 0);
-      assert.equal(reviewed.llmReview.incomplete, true);
-      assert.equal(reviewed.llmReview.disprovedCount, 0);
-
-      // JSON report has integer lines
-      const jsonParsed = JSON.parse(formatReport('json', reviewed));
-      assert.deepEqual(jsonParsed.findings, []);
-
-      // SARIF omits invalid locations even for raw non-integer findings
-      const sarifFromReviewed = JSON.parse(formatReport('sarif', reviewed));
-      assert.equal(sarifFromReviewed.runs[0].results.length, 0);
-
-      const rawBadResult = {
-        ...reviewed,
-        findings: [
-          { id: 'one', ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', severity: 'note', file: 'src/service.ts', message: 'line', line: 3.7, endLine: Number.POSITIVE_INFINITY },
-          { id: 'two', ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', severity: 'note', file: 'src/service.ts', message: 'line', line: Number.POSITIVE_INFINITY, endLine: 5.9 },
-        ],
-        llmReview: {
-          ...reviewed.llmReview,
-          dismissedSignals: [null, { ruleId: 'SOLID-S01', file: 'src/service.ts', line: 2, reason: 'ok' }],
-        },
-      };
-      const sarifWithoutLocations = JSON.parse(formatReport('sarif', rawBadResult));
-      assert.equal(sarifWithoutLocations.runs[0].results.length, 2);
-      assert.deepEqual(sarifWithoutLocations.runs[0].results.map((item) => item.locations), [[], []]);
-
-      // Markdown never crashes when dismissedSignals contains null entries
-      const md = formatReport('markdown', rawBadResult);
-      assert.match(md, /Dismissed \/ Disproved Signals \(1\)/);
-    },
-  );
-});
-
-test('Regression 26: partial shard failure via Promise.allSettled succeeds for remaining shards, records failedShards, and renders Markdown warning', async () => {
-  const files = {};
-  for (const sub of ['alpha', 'beta', 'gamma', 'delta']) {
-    for (let i = 1; i <= 4; i += 1) {
-      files[`src/${sub}/f${i}.ts`] = `export const ${sub}${i} = () => ${i};\n`;
-    }
-  }
-
-  await withTempWorkspace(files, async (dir) => {
-    const baseResult = await checkSolid({ repoRoot: dir, scanAll: true, includePrepareContext: true });
-    assert.equal(baseResult.prepareContext.recommendedReviewMode, 'skip-clean');
-
-    const mockClient = {
-      provider: 'anthropic',
-      model: 'claude-test',
-      async callJson({ system, user }) {
-        if (system.includes('adversarial code review verifier')) {
-          return { verdicts: [{ index: 0, verdict: 'verified', reason: 'Confirmed across surviving shards.' }] };
-        }
-        if (user.includes('subsystem shard "src/beta"')) {
-          throw new Error('503 upstream timeout');
-        }
-        if (user.includes('subsystem shard "src/alpha"')) {
-          return {
-            candidates: [
-              {
-                ruleId: 'SOLID-S01',
-                principle: 'S',
-                impact: 'high',
-                file: 'src/alpha/f1.ts',
-                line: 1,
-                symbol: 'alpha1',
-                message: 'Alpha mixes unrelated concerns.',
-                evidence: ['src/alpha/f1.ts:1: export const alpha1 = () => 1;'],
-                whyItHurts: 'Increases coupling.',
-                minimalRefactor: 'Split responsibilities.',
-              },
-            ],
-            dismissedSignals: [],
-          };
-        }
-        return { candidates: [], dismissedSignals: [] };
-      },
-    };
-
-    let automaticCalls = 0;
-    const automatic = await runTwoPassReview({ baseResult, llmClient: { ...mockClient, async callJson() { automaticCalls += 1; } } });
-    assert.equal(automatic.llmReview.reason, 'skip-clean');
-    assert.equal(automaticCalls, 0);
-
-    const reviewed = await runTwoPassReview({ baseResult, llmClient: mockClient, force: true });
-    assert.equal(reviewed.llmReview.shards, 4);
-    assert.equal(reviewed.llmReview.failedShards.length, 1);
-    assert.equal(reviewed.llmReview.failedShards[0].name, 'src/beta');
-    assert.equal(reviewed.llmReview.failedShards[0].error, 'request-failed');
-    assert.equal(reviewed.findings.length, 1);
-    assert.equal(reviewed.findings[0].file, 'src/alpha/f1.ts');
-
-    const md = formatReport('markdown', reviewed);
-    assert.match(md, /\*\*Warning:\*\* 1 Layer 2 subsystem shard\(s\) failed \(`src\/beta`\); AI review results are partial\./);
-
-    // If all shards fail, the mechanical result remains available with incomplete status.
-    const allFailClient = {
-      provider: 'anthropic',
-      model: 'claude-test',
-      async callJson() {
-        throw new Error('rate limited');
-      },
-    };
-    const allFailed = await runTwoPassReview({ baseResult, llmClient: allFailClient, force: true });
-    assert.equal(allFailed.llmReview.incomplete, true);
-    assert.equal(allFailed.llmReview.failedShards.length, 4);
-  });
 });
 
 test('Regression 27: renaming files with file-path-symbol findings (SOLID-S05 module-fanout, SOLID-S02 mixed concerns, SOLID-D05 ambient singleton import) yields zero new findings and zero false resolved[]', async () => {
@@ -1393,7 +946,7 @@ test('Regression 31: SOLID-S05 excludes exception/error module imports from loca
   });
 });
 
-test('Regression 32: prepareContext classifies patches/foo.patch and .env.example as nonCodeChangedFiles (not unsupportedCodeFiles), preserving skip-clean', async () => {
+test('Regression 32: preparation classifies patches and environment examples as ordinary assets', async () => {
   await withTempGitRepo(
     {
       'src/math.ts': `export const add = (a: number, b: number) => a + b;\n`,

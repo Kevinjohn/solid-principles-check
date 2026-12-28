@@ -148,7 +148,7 @@ export class OrderService {
       // tsconfig paths + #imports cycle
       'src/alias_a.ts': `import { aliasB } from '@/alias_b'; export const aliasA = () => aliasB();`,
       'src/alias_b.ts': `import { aliasA } from '#internal/alias_a'; export const aliasB = () => aliasA();`,
-      // Non-TS/JS code file is routed to prepareContext.unsupportedCodeFiles for Layer 2 review
+      // Non-TS/JS code remains available to the external preparation consumer.
       'src/fallback_stub.py': `
 class ReadOnlyStore:
     def write(self, data):
@@ -184,7 +184,7 @@ class ReadOnlyStore:
       assert.ok(cycles.some((c) => c.symbol.includes('cjs_a.cjs')), 'Expected CJS require() cycle');
       assert.ok(cycles.some((c) => c.symbol.includes('alias_a.ts')), 'Expected tsconfig paths + #imports cycle');
 
-      // Non-TS/JS code files are excluded from brittle mechanical regex checks and routed to Layer 2 prepareContext
+      // Non-TS/JS code files are excluded from brittle mechanical checks and identified in preparation context.
       assert.equal(
         result.findings.some((f) => f.file === 'src/fallback_stub.py'),
         false,
