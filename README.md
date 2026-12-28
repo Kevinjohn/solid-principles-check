@@ -1,38 +1,14 @@
 # solid-principles-check
 
-**Keep your codebase clean PR by PR — catching real architectural decay without SOLID dogma or noisy false positives.**
+**Keep your codebase clean PR by PR: catch real architectural decay without SOLID dogma or noisy false positives.**
 
 Drop it into GitHub Actions in 5 lines. It spots circular dependencies, broken substitution contracts, bloated interfaces, and tangled responsibilities, ignores pre-existing debt, and stays completely quiet on clean PRs.
 
-- **High signal, zero noise** — separates objective structural breaks from advisory design prompts, and skips the dogmatic stuff real engineers hate.
-- **Only blames your diff** — compares `base` vs `head` git snapshots, tracks renames, and celebrates when a PR *removes* old debt.
-- **Actionable advice, not vague warnings** — computes real caller-role splits for fat interfaces and links every finding to concrete before/after refactor examples.
-- **Works with or without AI** — deterministic analysis out of the box (zero API keys needed), plus an opt-in 2-pass LLM review where a fresh hostile verifier tries to disprove every finding before you see it.
-- **Framework-agnostic, 11 languages** — deep AST analysis for TypeScript & JavaScript, plus structural & import-graph checks for Python, Go, Rust, Swift, Java, C#, Kotlin, PHP, and Ruby.
-
----
-
-## What It Looks Like
-
-```text
-$ npx --allow-git=all github:Kevinjohn/solid-principles-check check --diff origin/main...HEAD
-
-solid-principles-check — diff origin/main...HEAD (14 changed file(s) in 312ms)
-Summary: 1 law(s), 0 rule(s), 2 signal(s), 0 departure(s), 1 resolved | fail-on: none
-
-[LAW] SOLID-D01 (D) src/api/fetchApi.ts:3
-  PR introduces circular runtime import "src/api/fetchApi.ts" -> "src/lib/auditWarning.ts"
-  Suggestion: Extract shared contracts into a lower-level module or pass a callback.
-
-[SIGNAL] SOLID-I03 (I) src/account/ports.ts:86-196
-  Exported contract "AccountAdminPort" declares 22 methods (threshold 10).
-  Suggestion: Observed 2 disjoint caller roles across 5 call sites —
-  split along: Role 1 (3 callers): [countUsers, findById, listUsers]
-            vs Role 2 (2 callers): [deleteUser, rotateApiKey, suspendUser].
-
-Resolved in this PR (1):
-  ✓ SOLID-D01 (D) src/billing/tax.ts:2 — Eliminated circular runtime import cycle.
-```
+- **High signal, zero noise:** separates objective structural breaks from advisory design prompts, and skips the dogmatic stuff real engineers hate.
+- **Only blames your diff:** compares `base` vs `head` git snapshots, tracks renames, and celebrates when a PR *removes* old debt.
+- **Actionable advice, not vague warnings:** computes real caller-role splits for fat interfaces and links every finding to concrete before/after refactor examples.
+- **Works with or without AI:** deterministic analysis out of the box (zero API keys needed), plus an opt-in 2-pass LLM review where a fresh hostile verifier tries to disprove every finding before you see it.
+- **Framework-agnostic, 11 languages:** deep AST analysis for TypeScript & JavaScript, plus structural & import-graph checks for Python, Go, Rust, Swift, Java, C#, Kotlin, PHP, and Ruby.
 
 ---
 
@@ -207,7 +183,7 @@ Or suppress a single line inline with a required reason:
 
 Every false positive found while testing against real repositories becomes a permanent negative regression test in `tests/`.
 
-This repo also runs `solid-principles-check` on itself in CI on every commit — enforcing 5 isolated architectural layers (`core`, `adapters`, `rules`, `reporters`, `review`) with **0 laws, 0 rules, and 0 signals** across all 25 rules, with a single runtime dependency (`typescript`).
+This repo also runs `solid-principles-check` on itself in CI on every commit, enforcing 5 isolated architectural layers (`core`, `adapters`, `rules`, `reporters`, `review`) with **0 laws, 0 rules, and 0 signals** across all 25 rules, with a single runtime dependency (`typescript`).
 
 Architecture notes & adapter guide: [`docs/SPEC.md`](docs/SPEC.md).
 
