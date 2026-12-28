@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkSolid, reviewSolid } from '../src/index.mjs';
+import { checkSolid, reviewSolid, runTwoPassReview } from '../src/index.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'solid-deleted-review-'));
@@ -75,4 +75,47 @@ test('deleted source is named as unavailable while unchanged caller context is r
   assert.ok(payloadMatch);
   const payload = JSON.parse(payloadMatch[1]);
   assert.deepEqual(payload.omissions, [{ file: 'foo.ts', reason: 'deleted-source-unavailable' }]);
+});
+
+test('deleted-source omissions are limited to the affected review shard', async () => {
+  const contextEntry = file => ({
+    language: 'typescript', codeLines: 1, classes: [], interfaces: [], functions: [],
+    sourceKind: 'affected', side: 'head', sourceLines: [{ line: 1, text: `export const value = "${file}";` }],
+    omittedLines: 0, diffExcerpt: null,
+  });
+  const baseResult = {
+    mode: 'diff', shouldFail: true, failOn: 'error',
+    diff: { baseRef: 'HEAD~1', headRef: 'HEAD' },
+    findings: [{ ruleId: 'SOLID-D01', principle: 'D', tier: 'law', file: 'src/orders/use.ts', line: 1,
+      symbol: 'src/orders/use.ts -> src/orders/old.ts', message: 'A deleted target changes dependency routing.',
+      cause: { files: ['src/orders/old.ts'] } }],
+    suppressed: [], resolved: [], summary: { totalActive: 1, laws: 1, rules: 0, signals: 0 },
+    reviewPolicy: { schemaVersion: '1.0', disabledRuleIds: [], departures: [], inlineIgnores: {} },
+    prepareContext: {
+      recommendedReviewMode: 'sharded-by-subsystem',
+      changedContext: {
+        'src/orders/use.ts': contextEntry('orders'),
+        'src/shipping/use.ts': contextEntry('shipping'),
+      },
+      deletedFiles: ['src/orders/old.ts'],
+      omittedFiles: [
+        { file: 'src/orders/old.ts', reason: 'deleted-source-unavailable' },
+        { file: 'outside/other.ts', reason: 'outside-target' },
+      ],
+    },
+  };
+  const requests = [];
+  const result = await runTwoPassReview({ baseResult, llmClient: {
+    provider: 'offline-fixture', model: 'local',
+    async callJson(request) { requests.push(request); return { candidates: [], dismissedSignals: [] }; },
+  } });
+  assert.equal(requests.length, 2);
+  const orders = requests.find(request => request.user.includes('src/orders/use.ts'));
+  const shipping = requests.find(request => request.user.includes('src/shipping/use.ts'));
+  assert.ok(orders);
+  assert.ok(shipping);
+  assert.match(orders.user, /deleted-source-unavailable/);
+  assert.doesNotMatch(orders.user, /outside\/other\.ts/);
+  assert.doesNotMatch(shipping.user, /deleted-source-unavailable|src\/orders\/old\.ts/);
+  assert.equal(result.llmReview.incomplete, true);
 });
