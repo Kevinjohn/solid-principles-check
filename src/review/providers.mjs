@@ -10,6 +10,8 @@ const DEFAULT_MODELS = Object.freeze({
   'openai-compatible': 'llama3.3',
 });
 
+const OPENAI_COMPLETION_TOKENS_MODEL_RE = /^(?:o1|o3|o4|gpt-5)(?:[-.]|$)/i;
+
 export function extractJsonObject(rawText) {
   const trimmed = String(rawText ?? '').trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
@@ -22,6 +24,14 @@ export function extractJsonObject(rawText) {
   return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
 }
 
+function inferProviderFromApiKey(key) {
+  if (!key) return null;
+  if (key.startsWith('sk-ant-')) return 'anthropic';
+  if (key.startsWith('AIza')) return 'gemini';
+  if (key.startsWith('sk-')) return 'openai';
+  return null;
+}
+
 export function resolveProviderConfig({
   provider = 'auto',
   model = null,
@@ -30,11 +40,13 @@ export function resolveProviderConfig({
   env = process.env,
 } = {}) {
   const effectiveBaseUrl = baseUrl || env.SOLID_LLM_BASE_URL || null;
+  const explicitKey = apiKey || env.SOLID_LLM_API_KEY || null;
   let chosen = provider;
 
   if (!chosen || chosen === 'auto') {
     if (effectiveBaseUrl) chosen = 'openai-compatible';
-    else if (apiKey && env.SOLID_LLM_PROVIDER) chosen = env.SOLID_LLM_PROVIDER;
+    else if (env.SOLID_LLM_PROVIDER) chosen = env.SOLID_LLM_PROVIDER;
+    else if (explicitKey && inferProviderFromApiKey(explicitKey)) chosen = inferProviderFromApiKey(explicitKey);
     else if (env.ANTHROPIC_API_KEY) chosen = 'anthropic';
     else if (env.OPENAI_API_KEY) chosen = 'openai';
     else if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) chosen = 'gemini';
@@ -51,7 +63,7 @@ export function resolveProviderConfig({
     );
   }
 
-  let resolvedKey = apiKey || env.SOLID_LLM_API_KEY || null;
+  let resolvedKey = explicitKey;
   if (!resolvedKey) {
     if (chosen === 'anthropic') resolvedKey = env.ANTHROPIC_API_KEY ?? null;
     else if (chosen === 'openai') resolvedKey = env.OPENAI_API_KEY ?? null;
@@ -98,16 +110,33 @@ async function callAnthropic({ model, apiKey, baseUrl, system, user, maxTokens, 
   return (data.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
 }
 
-async function sendOpenAiRequest({ url, headers, model, system, user, maxTokens, useJsonFormat, fetchImpl }) {
+async function sendOpenAiRequest({
+  url,
+  headers,
+  model,
+  system,
+  user,
+  maxTokens,
+  useJsonFormat,
+  useCompletionTokens,
+  includeTemperature,
+  fetchImpl,
+}) {
   const payload = {
     model,
-    temperature: 0,
-    max_tokens: maxTokens,
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
   };
+  if (includeTemperature) {
+    payload.temperature = 0;
+  }
+  if (useCompletionTokens) {
+    payload.max_completion_tokens = maxTokens;
+  } else {
+    payload.max_tokens = maxTokens;
+  }
   if (useJsonFormat) {
     payload.response_format = { type: 'json_object' };
   }
@@ -124,9 +153,9 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-  // OpenAI natively supports response_format: json_object; many OpenAI-compatible endpoints
-  // (Ollama, vLLM, some OpenRouter models) reject it with HTTP 400.
+  const isReasoningModel = provider === 'openai' && OPENAI_COMPLETION_TOKENS_MODEL_RE.test(model);
   const wantJsonFormat = provider === 'openai';
+
   let res = await sendOpenAiRequest({
     url,
     headers,
@@ -135,10 +164,19 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
     user,
     maxTokens,
     useJsonFormat: wantJsonFormat,
+    useCompletionTokens: isReasoningModel,
+    includeTemperature: !isReasoningModel,
     fetchImpl,
   });
 
-  if (res.status === 400 && wantJsonFormat) {
+  if (res.status === 400) {
+    const errText = await res.text();
+    const wantsCompletionTokens = /max_completion_tokens/i.test(errText);
+    const rejectsTemperature = /temperature/i.test(errText);
+    const shouldRetry = wantJsonFormat || wantsCompletionTokens || rejectsTemperature;
+    if (!shouldRetry) {
+      throw new Error(`OpenAI-compatible API 400: ${errText}`);
+    }
     res = await sendOpenAiRequest({
       url,
       headers,
@@ -147,6 +185,8 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
       user,
       maxTokens,
       useJsonFormat: false,
+      useCompletionTokens: isReasoningModel || wantsCompletionTokens,
+      includeTemperature: !isReasoningModel && !rejectsTemperature,
       fetchImpl,
     });
   }
@@ -158,11 +198,14 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
 
 async function callGemini({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
   const root = baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
-  const url = `${root}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `${root}/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetchImpl(url, {
     method: 'POST',
     signal: AbortSignal.timeout(90_000),
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts: [{ text: user }] }],

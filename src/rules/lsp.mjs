@@ -35,24 +35,6 @@ export const lspRefusedBequestRule = Object.freeze({
     for (const file of headIR.files) {
       if (file.isTest || file.isGenerated) continue;
 
-      for (const gs of file.genericSignals ?? []) {
-        if (gs.ruleId !== 'SOLID-L01') continue;
-        findings.push(
-          createFinding({
-            ruleId: 'SOLID-L01',
-            tierOverride: 'signal',
-            file: file.path,
-            line: gs.line,
-            symbol: `${file.path}:${gs.line}`,
-            message: `Unimplemented placeholder "${gs.snippet}" detected (advisory signal — verify whether this violates a subtype contract).`,
-            whyItHurts:
-              'If this placeholder sits on a concrete subtype/implementation, callers holding the base contract may hit runtime crashes.',
-            minimalRefactor:
-              'If intentional on an abstract base/trait, mark abstract or document; if on a concrete subtype, narrow the interface.',
-          }),
-        );
-      }
-
       for (const cls of file.classes) {
         if (cls.isAbstract) continue;
         const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR);
@@ -194,10 +176,20 @@ export const lspCapabilitySniffingRule = Object.freeze({
             continue;
           }
 
+          const resolved = resolveSymbolInScope(file, sniff.paramType, headIR);
+          // Checking `typeof dep.opt === 'function'` on a narrow 1-2 method optional capability
+          // interface (e.g. `MarkableAuthenticator { mark?() }`) is idiomatic TypeScript, not an LSP sniff.
+          if (
+            resolved?.kind === 'interface' &&
+            resolved.decl.methods.length <= 2 &&
+            resolved.decl.optionalMethods?.includes(sniff.memberName)
+          ) {
+            continue;
+          }
+
           // For `'prop' in param`, avoid flagging idiomatic TypeScript discriminated-union narrowing on data types:
           // require the parameter type to resolve to a behavioral interface/class with methods (or use `typeof p.fn === 'function'`).
           if (sniff.kind === 'in-operator') {
-            const resolved = resolveSymbolInScope(file, sniff.paramType, headIR);
             const isBehavioralContract = Boolean(
               resolved &&
                 ((resolved.kind === 'interface' && !resolved.decl.isDataOnly) || resolved.kind === 'class'),

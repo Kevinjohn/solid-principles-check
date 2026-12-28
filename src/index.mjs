@@ -3,7 +3,6 @@
  * Wires default adapters, rules, reporters, and the Layer 2 review engine into the pure core runner.
  */
 
-import { genericAdapter } from './adapters/generic/index.mjs';
 import { AdapterRegistry } from './adapters/registry.mjs';
 import { tsJsAdapter } from './adapters/ts-js/index.mjs';
 import { DEFAULT_CONFIG, loadConfig, mergeConfig } from './core/config.mjs';
@@ -12,13 +11,13 @@ import { filterCheckResult, parsePrincipleFilter, parseTierFilter, parseTopLimit
 import { RULE_CATALOG } from './core/ir.mjs';
 import { runSolidCheck } from './core/runner.mjs';
 import { formatReport, STICKY_COMMENT_MARKER } from './reporters/index.mjs';
-import { loadDefaultRubrics, runTwoPassReview } from './review/engine.mjs';
+import { buildSkippedLlmResult, loadDefaultRubrics, runTwoPassReview } from './review/engine.mjs';
 import { createLlmClient, extractJsonObject, resolveProviderConfig } from './review/providers.mjs';
 import { DEFAULT_RULES } from './rules/index.mjs';
 import { computeCallerRoleClusters } from './rules/isp.mjs';
 
 export function createDefaultRegistry() {
-  return new AdapterRegistry().register(tsJsAdapter).register(genericAdapter);
+  return new AdapterRegistry().register(tsJsAdapter);
 }
 
 export async function checkSolid(options = {}) {
@@ -42,29 +41,50 @@ export async function reviewSolid(options = {}) {
     includePrepareContext: true,
   });
 
-  const llmClient =
-    options.llmClient ??
-    createLlmClient(
-      resolveProviderConfig({
+  const forceLlm = Boolean(options.forceLlm);
+  const mode = baseResult.prepareContext?.recommendedReviewMode ?? 'single-pass';
+  if (!forceLlm && mode === 'skip-clean') {
+    return buildSkippedLlmResult(baseResult, {
+      provider: options.llmClient?.provider ?? options.provider ?? 'auto',
+      model: options.llmClient?.model ?? options.model ?? null,
+      reason: 'skip-clean',
+    });
+  }
+
+  let llmClient = options.llmClient ?? null;
+  if (!llmClient) {
+    try {
+      const providerConfig = resolveProviderConfig({
         provider: options.provider ?? 'auto',
         model: options.model ?? null,
         apiKey: options.apiKey ?? null,
         baseUrl: options.baseUrl ?? null,
-      }),
-      options.fetchImpl,
-    );
+      });
+      llmClient = createLlmClient(providerConfig, options.fetchImpl);
+    } catch (error) {
+      if (options.allowMissingKey && /No LLM provider configured|Missing API key/i.test(error.message)) {
+        return buildSkippedLlmResult(baseResult, {
+          provider: options.provider ?? 'auto',
+          model: options.model ?? null,
+          reason: 'missing-api-key',
+        });
+      }
+      throw error;
+    }
+  }
 
   const rubricsText = options.rubricsText ?? (await loadDefaultRubrics());
   return runTwoPassReview({
     baseResult,
     llmClient,
     rubricsText,
-    force: Boolean(options.forceLlm),
+    force: forceLlm,
   });
 }
 
 export {
   AdapterRegistry,
+  buildSkippedLlmResult,
   computeCallerRoleClusters,
   createLlmClient,
   DEFAULT_CONFIG,
@@ -74,7 +94,6 @@ export {
   filterCheckResult,
   formatReport,
   formatRuleExplanation,
-  genericAdapter,
   loadConfig,
   loadDefaultRubrics,
   mergeConfig,

@@ -225,7 +225,6 @@ export function createFileIR(partial) {
     switches: partial.switches ?? [],
     ambientCouplings: partial.ambientCouplings ?? [],
     mutableSingletons: partial.mutableSingletons ?? [],
-    genericSignals: partial.genericSignals ?? [],
     inlineIgnores: partial.inlineIgnores ?? [],
   };
 }
@@ -303,7 +302,7 @@ export function isTestFilePath(relPath) {
  * are treated as composition roots — nested feature barrels like src/services/billing/index.ts are NOT exempt.
  */
 export function isCompositionRootPath(relPath) {
-  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring)\.[^.]+$|(?:^|\/)(?:bin|scripts|commands|e2e|tooling|docs)\/|(?:^|\/)(?:bootstrap|container|composition-root|runtime_builder|useStore|store)\.[^.]+$|(?:^|\/)services\/main\.[^.]+$/i.test(
+  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring|configure)\.[^.]+$|^(?:(?:apps|packages)\/[^/]+\/|server\/)(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring|configure)\.[^.]+$|(?:^|\/)(?:bin|scripts|commands|e2e|tooling|docs)\/|(?:^|\/)(?:bootstrap|container|composition-root|runtime_builder)\.[^.]+$|(?:^|\/)services\/main\.[^.]+$/i.test(
     relPath,
   );
 }

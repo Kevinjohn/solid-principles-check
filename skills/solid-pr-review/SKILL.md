@@ -1,6 +1,6 @@
 ---
 name: solid-pr-review
-description: Read-only, framework-agnostic SOLID principles PR review skill. Pre-indexes changed files and structural signals via solid-principles-check prepare, applies pragmatic anti-dogma SOLID rubrics, runs a mandatory hostile verification pass on high/medium findings, and emits unified findings.json + report.md. Use when reviewing a PR, branch diff, or module for SOLID design issues.
+description: Read-only, framework-agnostic SOLID principles PR review skill. Pre-indexes changed files and structural signals via solid-principles-check prepare, applies pragmatic anti-dogma SOLID rubrics, runs a mandatory hostile verification pass on all candidate findings, and emits unified findings.json + report.md. Use when reviewing a PR, branch diff, or module for SOLID design issues.
 ---
 
 # SOLID PR Review
@@ -30,7 +30,7 @@ Take inputs from the request; do not ask for ones that have defaults.
    - **Closed-union test:** NEVER flag an exhaustive `switch` over a small closed discriminated union localized in one mapper/parser.
    - **Scope test:** NEVER flag pre-existing debt in untouched code outside the PR's blast radius.
 4. **Evidence first.** Cite exact `path:line` locations and real symbol names for every finding.
-5. **Hostile verification is mandatory** for all `high` and `medium` findings (including verifying mechanical findings for contextual exceptions or departures).
+5. **Hostile verification is mandatory** for **all** candidate findings (including verifying mechanical findings for contextual exceptions or departures). Verified LLM findings remain advisory (`signal`), respect inline `solid-ignore` and `solid.config.json` departures, and never gate deterministic CI exit codes.
 
 ## Impact & Severity Mapping
 
@@ -56,7 +56,7 @@ Inspect `${TMPDIR:-/tmp}/solid-review-signals.json` and branch on `prepareContex
 - **`single-pass`:** Review all mechanical findings/signals and changed production code files in one pass.
 - **`sharded-by-subsystem`:** More than 15 production code files changed. Group your review by `prepareContext.subsystems` (either sequentially per subsystem or with parallel read-only subagents, one per subsystem) and merge verified findings at the top level.
 
-If `prepareContext.unsupportedCodeFiles` is non-empty (e.g., `.ex`, `.astro`, `.scala`), inspect those diffs directly against `rubrics.md`. Ignore `prepareContext.nonCodeChangedFiles` (`.md`, `.yml`, `.json`, `.svg`) unless config affects architectural boundaries.
+If `prepareContext.unsupportedCodeFiles` is non-empty (non-TS/JS code files such as `.py`, `.go`, `.rs`, `.java`, `.rb`, `.php`, `.swift`, `.kt`, `.cs`), inspect those diffs directly against `rubrics.md`. Ignore `prepareContext.nonCodeChangedFiles` (`.md`, `.yml`, `.json`, `.svg`) unless config affects architectural boundaries.
 
 ### 2. Evaluate signals and touched seams against `rubrics.md`
 
@@ -68,9 +68,9 @@ For each mechanical finding/signal and each non-trivial symbol modified in `prep
 3. Discard any signal that turns out to be clean idiomatic code (record a 1-line dismissal reason for transparency).
 4. Draft candidate findings using the unified schema in Step 4.
 
-### 3. Hostile Verification Pass (high & medium findings)
+### 3. Hostile Verification Pass (all candidate findings)
 
-Hand every `high` and `medium` candidate to a **fresh read-only verifier** (or run an explicit adversarial check when single-agent) whose explicit job is to **disprove** the finding by checking:
+Hand every candidate finding to a **fresh read-only verifier** (or run an explicit adversarial check when single-agent) whose explicit job is to **disprove** the finding by checking:
 - Is there an existing departure (`solid.config.json` or inline `solid-ignore`)?
 - Is this actually one cohesive actor or an intentional composition root / factory / infra adapter / null object?
 - Would the suggested refactor add indirection without a real seam or second implementation?

@@ -183,10 +183,11 @@ export class ReadOnlyStore implements ReadableStore {
 
 test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> Hostile Verifier', async () => {
   let calls = 0;
+  let verifierPrompt = '';
   const mockClient = {
     provider: 'anthropic',
     model: 'claude-sonnet-4-20250514',
-    async callJson() {
+    async callJson({ user }) {
       calls += 1;
       if (calls === 1) {
         return {
@@ -230,10 +231,12 @@ test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> 
           ],
         };
       }
+      verifierPrompt = user;
       return {
         verdicts: [
           { index: 0, verdict: 'verified', reason: 'Two distinct actors with concrete test coupling.' },
           { index: 1, verdict: 'disproved', reason: 'YAGNI: single concrete implementation.' },
+          { index: 2, verdict: 'verified', reason: 'Confirmed minor open/closed advisory.' },
         ],
       };
     },
@@ -256,7 +259,7 @@ test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> 
   assert.equal(skipped.llmReview.skipped, true);
   assert.match(formatReport('terminal', skipped), /skipped \(skip-clean\) — \$0/);
 
-  // 2) Signal-bearing PR runs Pass 1 + Pass 2 Hostile Verifier
+  // 2) Signal-bearing PR runs Pass 1 + Pass 2 Hostile Verifier over ALL candidates (including low)
   const activeBase = {
     ...cleanBase,
     failOn: 'warning',
@@ -267,13 +270,18 @@ test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> 
   };
   const reviewed = await runTwoPassReview({ baseResult: activeBase, llmClient: mockClient });
   assert.equal(calls, 2);
+  assert.match(verifierPrompt, /formatStatus/, 'Expected low-impact candidate to be sent to Hostile Verifier');
   assert.equal(reviewed.llmReview.passes, 2);
-  assert.equal(reviewed.llmReview.verifiedCount, 1);
+  assert.equal(reviewed.llmReview.verifiedCount, 2);
   assert.equal(reviewed.llmReview.disprovedCount, 1);
-  assert.equal(reviewed.findings.length, 2, 'Should keep 1 verified high + 1 low, dropping 1 disproved');
+  assert.equal(reviewed.findings.length, 2, 'Should keep 2 verified candidates (high + low) and drop 1 disproved');
   assert.equal(reviewed.findings[0].source, 'llm');
   assert.equal(reviewed.findings[0].verdict, 'verified');
-  assert.equal(reviewed.shouldFail, true, 'Verified high finding has tier=rule and failOn=warning');
+  assert.ok(
+    reviewed.findings.every((f) => f.tier === 'signal' && f.verdict === 'verified'),
+    'All LLM findings must remain strictly advisory (tier: signal) and verified',
+  );
+  assert.equal(reviewed.shouldFail, false, 'Advisory LLM findings must never flip shouldFail to true');
 
   const md = formatReport('markdown', reviewed);
   assert.match(md, /Layer 2 AI review/);
@@ -326,8 +334,10 @@ test('v0.3: provider config resolution, JSON extraction, and fetch adapters (Ant
 
   const geminiClient = createLlmClient(
     { provider: 'gemini', model: 'gemini-test', apiKey: 'gk', baseUrl: null },
-    async (url) => {
-      assert.match(url, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-test:generateContent\?key=gk$/);
+    async (url, init) => {
+      assert.match(url, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-test:generateContent$/);
+      assert.equal(url.includes('key='), false, 'Gemini must never pass API key in URL query string');
+      assert.equal(init.headers['x-goog-api-key'], 'gk');
       return new Response(
         JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"candidates":[]}' }] } }] }),
         { status: 200 },

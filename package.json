@@ -1,7 +1,7 @@
 {
   "name": "solid-principles-check",
   "version": "0.5.0",
-  "description": "Framework-agnostic SOLID principles PR checker combining deterministic mechanical analysis, SARIF/PR reporting, and a hostile-verified agent review skill.",
+  "description": "SOLID principles PR checker for TypeScript & JavaScript combining deterministic AST/graph analysis, SARIF/PR reporting, and optional hostile-verified Layer 2 AI review.",
   "type": "module",
   "license": "MIT",
   "engines": {

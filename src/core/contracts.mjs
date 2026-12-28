@@ -1,7 +1,7 @@
 /**
- * Barrel-aware, alias-aware type and contract resolver over StructuralIR.
- * Follows up to 3 hops of `export * from` and `export { A as B } from` re-exports
- * without ever falling back to unrelated files across the repository.
+ * Barrel-aware, alias-aware, and heritage-aware type and contract resolver over StructuralIR.
+ * Follows up to 3 hops of `export * from` / `export { A as B } from` re-exports
+ * and recursively traverses interface/class `extends` chains without guessing across unrelated files.
  */
 
 function lookupInFileRecursive(fileIR, targetName, headIR, visited, depth) {
@@ -62,23 +62,46 @@ export function resolveSymbolInScope(fileIR, localName, headIR) {
   return null;
 }
 
+function collectInheritedMembers(hit, headIR, knownMembers, visited, depth) {
+  if (!hit || depth > 6) return;
+  const key = `${hit.file.path}::${hit.kind}::${hit.decl.name}`;
+  if (visited.has(key)) return;
+  visited.add(key);
+
+  if (hit.kind === 'interface') {
+    for (const m of hit.decl.methods) knownMembers.add(m);
+    for (const p of hit.decl.properties) knownMembers.add(p);
+    for (const parentName of hit.decl.extendsNames ?? []) {
+      const parentHit = resolveSymbolInScope(hit.file, parentName, headIR);
+      collectInheritedMembers(parentHit, headIR, knownMembers, visited, depth + 1);
+    }
+    return;
+  }
+
+  if (hit.kind === 'class') {
+    for (const m of hit.decl.methods) {
+      if (!m.isPrivate && !m.isStatic) knownMembers.add(m.name);
+    }
+    const parentTargets = [];
+    if (hit.decl.extendsName) parentTargets.push(hit.decl.extendsName);
+    for (const impl of hit.decl.implementsNames ?? []) parentTargets.push(impl);
+    for (const parentName of parentTargets) {
+      const parentHit = resolveSymbolInScope(hit.file, parentName, headIR);
+      collectInheritedMembers(parentHit, headIR, knownMembers, visited, depth + 1);
+    }
+  }
+}
+
 export function resolveContractMembers(fileIR, targetNames, headIR) {
   const knownMembers = new Set();
+  const visited = new Set();
   let resolvedCount = 0;
 
   for (const name of targetNames) {
     const hit = resolveSymbolInScope(fileIR, name, headIR);
     if (!hit) continue;
     resolvedCount += 1;
-
-    if (hit.kind === 'interface') {
-      for (const m of hit.decl.methods) knownMembers.add(m);
-      for (const p of hit.decl.properties) knownMembers.add(p);
-    } else if (hit.kind === 'class') {
-      for (const m of hit.decl.methods) {
-        if (!m.isPrivate && !m.isStatic) knownMembers.add(m.name);
-      }
-    }
+    collectInheritedMembers(hit, headIR, knownMembers, visited, 0);
   }
 
   return { knownMembers, resolvedCount, totalTargets: targetNames.length };

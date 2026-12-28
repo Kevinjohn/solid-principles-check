@@ -27,7 +27,7 @@ import pg from 'pg';
     exceptions: 'Composition roots, CLI entrypoints, bootstrap files, and end-to-end test harnesses.',
   },
   'SOLID-S03': {
-    why: 'A rapidly growing file crossing ~450 code lines is often accumulating multiple responsibilities before anyone notices.',
+    why: 'A rapidly growing file crossing 500 code lines is often accumulating multiple responsibilities before anyone notices.',
     fix: 'Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.',
     badExample: `// 600-line service.ts that grew +120 lines in one PR with validation, persistence, and email templates`,
     goodExample: `// Extract emailTemplates.ts and orderValidator.ts while keeping service.ts focused on orchestration`,
@@ -164,10 +164,10 @@ interface WritableStore extends ReadableStore { write(row: Row): void; }`,
     exceptions: 'Framework middleware signatures (e.g., Express/Adonis HttpContext) where the signature is fixed by the framework.',
   },
   'SOLID-I03': {
-    why: 'Exported interfaces with >=8 methods force every implementer and mock to absorb unrelated capabilities.',
+    why: 'Exported interfaces with >= 10 methods force every implementer and mock to absorb unrelated capabilities.',
     fix: 'Split along the caller-usage roles reported by solid-principles-check (e.g., separate ReadPort, WritePort, and AdminPort).',
     badExample: `export interface AccountPort {
-  findById(); list(); create(); update(); delete(); suspend(); impersonate(); exportCsv();
+  findById(); list(); create(); update(); delete(); suspend(); restore(); impersonate(); auditLog(); exportCsv();
 }`,
     goodExample: `export interface AccountReader { findById(); list(); }
 export interface AccountAdmin { suspend(); impersonate(); exportCsv(); }`,
@@ -227,7 +227,7 @@ export interface BillingHook { onBilling(): void; }`,
     exceptions: 'Intentional top-level facades or entrypoints.',
   },
   'SOLID-D05': {
-    why: 'Reading process.env or calling concrete I/O/framework singletons directly inside domain logic creates hidden global dependencies and brittle tests.',
+    why: 'Reading process.env or calling concrete I/O/framework singletons directly inside business-logic modules (outside boundary, infra, config, and UI layers) creates hidden global dependencies and brittle tests.',
     fix: 'Read environment variables once in a config loader at startup and inject plain config values or port abstractions into domain logic.',
     badExample: `export function calculateExpiry(now: Date) {
   const ttl = Number(process.env.SESSION_TTL_MS);
@@ -236,15 +236,15 @@ export interface BillingHook { onBilling(): void; }`,
     goodExample: `export function calculateExpiry(now: Date, sessionTtlMs: number) {
   return new Date(now.getTime() + sessionTtlMs);
 }`,
-    exceptions: 'Config loaders, CLI entrypoints, bootstrap scripts, and infrastructure adapters.',
+    exceptions: 'Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.',
   },
   'SOLID-D06': {
-    why: 'Mutating top-level module variables (`let cache = ...`) inside exported functions creates hidden global state that leaks between tests and concurrent requests.',
+    why: 'Mutating top-level module variables (`let` bindings) or top-level mutable collections (`Map`/`Set`) inside module functions creates hidden global state that leaks between tests and concurrent requests.',
     fix: 'Encapsulate state inside an instantiated class/factory or pass an explicit state/store dependency.',
     badExample: `let currentTenant = null;
 export function setTenant(id) { currentTenant = id; }`,
     goodExample: `export function createTenantScope(initialTenant = null) { ... }`,
-    exceptions: 'Read-only caches with pure deterministic keys or process-wide composition roots.',
+    exceptions: 'Local shadowed variables/parameters, pure caches/memo tables (*Cache, *Memo, *Catalog, *Regex, *Compiled), and composition roots are ignored automatically.',
   },
 });
 

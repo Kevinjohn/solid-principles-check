@@ -80,9 +80,10 @@ function matchInlineIgnore(finding, fileIR) {
     if (directive.fileWide) {
       return { type: 'inline-file', reason: directive.reason, line: directive.line };
     }
-    // Match comment immediately above the symbol (allowing 1-2 lines for decorators/@ts-expect-error)
-    // or placed inside the finding's own line span.
-    if (directive.line >= finding.line - 2 && directive.line <= endLine) {
+    // Wildcard line-level ignores stay tightly anchored near the finding's start line
+    // so a single-line `solid-ignore(*)` never suppresses an entire class or file.
+    const maxLine = directive.ruleId === '*' ? finding.line + 1 : endLine;
+    if (directive.line >= finding.line - 2 && directive.line <= maxLine) {
       return { type: 'inline', reason: directive.reason, line: directive.line };
     }
   }

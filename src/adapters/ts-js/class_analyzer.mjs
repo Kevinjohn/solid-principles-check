@@ -6,8 +6,10 @@ import {
   hasContractBypass,
   isEmptyNoopBody,
   isMemberPrivate,
+  isMemberProtected,
   isThrowingNotImplemented,
   isTypeGuardFunction,
+  unwrapTypeName,
 } from './ast_utils.mjs';
 import { analyzeMethodBody, extractParamSpecs } from './body_analyzer.mjs';
 
@@ -17,12 +19,6 @@ const PARAM_PROP_MODIFIERS = new Set([
   ts.SyntaxKind.PublicKeyword,
   ts.SyntaxKind.ReadonlyKeyword,
 ]);
-
-function extractTypeName(typeNode, sourceFile) {
-  if (!typeNode) return null;
-  if (ts.isTypeReferenceNode(typeNode)) return typeNode.typeName.getText(sourceFile);
-  return null;
-}
 
 function mergeFieldMemberReads(targetMap, readsObj) {
   for (const [field, members] of Object.entries(readsObj ?? {})) {
@@ -71,14 +67,25 @@ function extractHeritage(classNode, sourceFile) {
   return { extendsName, implementsNames };
 }
 
-function buildFunctionEntry({ name, member, bodyInfo, paramSpecs, isPrivate, isConstructor, isTypeGuard, sourceFile }) {
+function buildFunctionEntry({
+  name,
+  member,
+  bodyInfo,
+  paramSpecs,
+  isPrivate,
+  isProtected,
+  classIsExported,
+  isConstructor,
+  isTypeGuard,
+  sourceFile,
+}) {
   return {
     name,
     line: getLineNumber(sourceFile, member.getStart(sourceFile)),
     endLine: getLineNumber(sourceFile, member.getEnd()),
     codeLines: bodyInfo.codeLines,
     complexity: bodyInfo.complexity,
-    isExported: !isPrivate && !isConstructor,
+    isExported: classIsExported && !isPrivate && !isProtected && !isConstructor,
     isPrivate,
     isMethod: true,
     isConstructor,
@@ -100,10 +107,11 @@ function buildFunctionEntry({ name, member, bodyInfo, paramSpecs, isPrivate, isC
 
 function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard, isAbstractMethod, state, ctx }) {
   const { sourceFile, sourceText, allComments, importedBindingSet, importByBinding, functions, switches, ambientCouplings } = ctx;
-  const { className, methods, classInstantiations, classImportsUsed } = state;
+  const { className, classIsExported, methods, classInstantiations, classImportsUsed } = state;
 
   const isStatic = Boolean(member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword));
   const isPrivate = isMemberPrivate(member, sourceFile);
+  const isProtected = isMemberProtected(member);
   const hasOverrideKeyword = Boolean(member.modifiers?.some((m) => m.kind === ts.SyntaxKind.OverrideKeyword));
   const paramSpecs = extractParamSpecs(parameters, sourceFile);
   const bodyInfo = analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBindingSet, importByBinding);
@@ -141,6 +149,8 @@ function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard,
       bodyInfo,
       paramSpecs,
       isPrivate,
+      isProtected,
+      classIsExported,
       isConstructor: false,
       isTypeGuard: isTypeGuardFunction(fnNodeForGuard),
       sourceFile,
@@ -151,13 +161,13 @@ function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard,
 function analyzeConstructorMember(member, state, ctx) {
   if (!member.body) return;
   const { sourceFile, importedBindingSet, importByBinding, functions, switches, ambientCouplings } = ctx;
-  const { className, fields, classInstantiations, classImportsUsed } = state;
+  const { className, classIsExported, fields, classInstantiations, classImportsUsed } = state;
 
   state.constructorParamCount = member.parameters.length;
   for (const param of member.parameters) {
     if (ts.isIdentifier(param.name) && param.modifiers?.some((m) => PARAM_PROP_MODIFIERS.has(m.kind))) {
       fields.push(param.name.text);
-      const tName = extractTypeName(param.type, sourceFile);
+      const tName = unwrapTypeName(param.type, sourceFile);
       if (tName) state.fieldTypes.set(param.name.text, tName);
     }
   }
@@ -178,6 +188,8 @@ function analyzeConstructorMember(member, state, ctx) {
       bodyInfo,
       paramSpecs,
       isPrivate: false,
+      isProtected: false,
+      classIsExported,
       isConstructor: true,
       isTypeGuard: false,
       sourceFile,
@@ -205,7 +217,7 @@ function analyzePropertyMember(member, state, ctx) {
   }
 
   fields.push(fieldName);
-  const declaredType = extractTypeName(member.type, sourceFile);
+  const declaredType = unwrapTypeName(member.type, sourceFile);
   if (declaredType) state.fieldTypes.set(fieldName, declaredType);
   if (!member.initializer) return;
 
@@ -226,16 +238,16 @@ function buildTypedFieldUsages(fieldTypes, fieldMemberReads) {
   return usages;
 }
 
-function recordAbstractClassInterface(node, className, state, ctx) {
+function recordAbstractClassInterface(node, className, extendsName, classIsExported, state, ctx) {
   const { sourceFile, interfaces } = ctx;
-  const exported = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
   const contractMethods = [...new Set(state.methods.filter((m) => !m.isPrivate && !m.isStatic).map((m) => m.name))];
   const contractProps = state.fields.filter((f) => !f.startsWith('#'));
   interfaces.push({
     name: className,
     line: getLineNumber(sourceFile, node.getStart(sourceFile)),
     endLine: getLineNumber(sourceFile, node.getEnd()),
-    exported,
+    exported: classIsExported,
+    extendsNames: extendsName ? [extendsName] : [],
     methods: contractMethods,
     optionalMethods: [],
     properties: contractProps,
@@ -245,14 +257,17 @@ function recordAbstractClassInterface(node, className, state, ctx) {
   });
 }
 
-export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
-  const { sourceFile, sourceText, importByBinding, classes } = ctx;
+export function analyzeClassNode(node, ctx, fallbackName = '<default>', explicitExported = false) {
+  const { sourceFile, sourceText, importByBinding, classes, exportedNames } = ctx;
   const className = node.name ? node.name.text : fallbackName;
   const isAbstract = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword));
+  const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+  const classIsExported = explicitExported || hasExportMod || Boolean(exportedNames?.has(className));
   const { extendsName, implementsNames } = extractHeritage(node, sourceFile);
 
   const state = {
     className,
+    classIsExported,
     fields: [],
     fieldTypes: new Map(),
     fieldMemberReads: new Map(),
@@ -309,6 +324,6 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
   });
 
   if (isAbstract) {
-    recordAbstractClassInterface(node, className, state, ctx);
+    recordAbstractClassInterface(node, className, extendsName, classIsExported, state, ctx);
   }
 }

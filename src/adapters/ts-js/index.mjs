@@ -43,6 +43,53 @@ function detectBarrelFile(sourceFile) {
   return hasReExport;
 }
 
+function collectExplicitExportedNames(sourceFile) {
+  const exported = new Set();
+  for (const stmt of sourceFile.statements) {
+    if (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const el of stmt.exportClause.elements) {
+        exported.add(el.propertyName ? el.propertyName.text : el.name.text);
+      }
+      continue;
+    }
+    if (ts.isExportAssignment(stmt) && stmt.expression && ts.isIdentifier(unwrapParens(stmt.expression))) {
+      exported.add(unwrapParens(stmt.expression).text);
+      continue;
+    }
+    if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isBinaryExpression(stmt.expression) &&
+      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const lhs = stmt.expression.left;
+      const rhs = unwrapParens(stmt.expression.right);
+      const isModuleExports =
+        ts.isPropertyAccessExpression(lhs) &&
+        ts.isIdentifier(lhs.expression) &&
+        lhs.expression.text === 'module' &&
+        lhs.name.text === 'exports';
+      const isExportsProp =
+        ts.isPropertyAccessExpression(lhs) &&
+        ts.isIdentifier(lhs.expression) &&
+        lhs.expression.text === 'exports';
+      if (isModuleExports) {
+        if (ts.isIdentifier(rhs)) exported.add(rhs.text);
+        else if (ts.isObjectLiteralExpression(rhs)) {
+          for (const prop of rhs.properties) {
+            if (ts.isShorthandPropertyAssignment(prop)) exported.add(prop.name.text);
+            else if (ts.isPropertyAssignment(prop) && ts.isIdentifier(unwrapParens(prop.initializer))) {
+              exported.add(unwrapParens(prop.initializer).text);
+            }
+          }
+        }
+      } else if (isExportsProp && ts.isIdentifier(rhs)) {
+        exported.add(rhs.text);
+      }
+    }
+  }
+  return exported;
+}
+
 function collectStaticImportStatement(stmt, sourceFile, recordImport) {
   const specifier = stmt.moduleSpecifier.text;
   const clause = stmt.importClause;
@@ -135,6 +182,8 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx) {
     const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx);
     const isExternal =
       !resolvedPath &&
+      specifier !== '.' &&
+      specifier !== '..' &&
       !specifier.startsWith('./') &&
       !specifier.startsWith('../') &&
       !specifier.startsWith('/') &&
@@ -175,14 +224,27 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx) {
   return { imports, reExports, importByBinding, importedBindingSet, ambientImportCouplings };
 }
 
-function recordInterfaceLike(name, members, node, sourceFile, interfaces) {
+function extractInterfaceExtendsNames(node, sourceFile) {
+  const extendsNames = [];
+  for (const clause of node.heritageClauses ?? []) {
+    if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+    for (const typeNode of clause.types) {
+      extendsNames.push(typeNode.expression.getText(sourceFile));
+    }
+  }
+  return extendsNames;
+}
+
+function recordInterfaceLike(name, members, node, sourceFile, exportedNames, interfaces) {
   const { methods, optionalMethods, properties } = extractInterfaceMembers(members, sourceFile);
-  const exported = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+  const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+  const exported = hasExportMod || exportedNames.has(name);
   interfaces.push({
     name,
     line: getLineNumber(sourceFile, node.getStart(sourceFile)),
     endLine: getLineNumber(sourceFile, node.getEnd()),
     exported,
+    extendsNames: ts.isInterfaceDeclaration(node) ? extractInterfaceExtendsNames(node, sourceFile) : [],
     methods,
     optionalMethods,
     properties,
@@ -190,6 +252,17 @@ function recordInterfaceLike(name, members, node, sourceFile, interfaces) {
     isDataOnly: methods.length === 0,
     isOptionsLike: isOptionsLikeTypeName(name),
   });
+}
+
+function findInlineCallbackArgs(callExpr) {
+  const callbacks = [];
+  for (const arg of callExpr.arguments ?? []) {
+    const inner = unwrapParens(arg);
+    if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
+      callbacks.push(inner);
+    }
+  }
+  return callbacks;
 }
 
 function analyzeSingleFile(relPath, sourceText, resolverCtx) {
@@ -211,6 +284,7 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
   const sourceFile = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, true, getScriptKind(relPath));
   const lines = sourceText.split(/\r?\n/);
   const allComments = extractCommentsFromSource(sourceFile, sourceText);
+  const exportedNames = collectExplicitExportedNames(sourceFile);
   const { imports, reExports, importByBinding, importedBindingSet, ambientImportCouplings } =
     collectImportsAndReExports(sourceFile, relPath, resolverCtx);
 
@@ -224,6 +298,7 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
     sourceFile,
     sourceText,
     allComments,
+    exportedNames,
     importedBindingSet,
     importByBinding,
     classes,
@@ -266,13 +341,21 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
     });
   }
 
+  function analyzeCallCallbacks(callExpr, baseName, isExported) {
+    const callbacks = findInlineCallbackArgs(callExpr);
+    callbacks.forEach((cb, idx) => {
+      const label = callbacks.length === 1 ? baseName : `${baseName}#${idx + 1}`;
+      analyzeTopLevelFunction(cb, label, cb.getStart(sourceFile), cb.getEnd(), isExported);
+    });
+  }
+
   function walkTopLevel(node) {
     if (ts.isInterfaceDeclaration(node)) {
-      recordInterfaceLike(node.name.text, node.members, node, sourceFile, interfaces);
+      recordInterfaceLike(node.name.text, node.members, node, sourceFile, exportedNames, interfaces);
       return;
     }
     if (ts.isTypeAliasDeclaration(node) && ts.isTypeLiteralNode(node.type)) {
-      recordInterfaceLike(node.name.text, node.type.members, node, sourceFile, interfaces);
+      recordInterfaceLike(node.name.text, node.type.members, node, sourceFile, exportedNames, interfaces);
       return;
     }
     if (ts.isClassDeclaration(node)) {
@@ -280,29 +363,44 @@ function analyzeSingleFile(relPath, sourceText, resolverCtx) {
       return;
     }
     if (ts.isFunctionDeclaration(node) && node.body) {
-      const isExported = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
-      analyzeTopLevelFunction(node, node.name ? node.name.text : '<default>', node.getStart(sourceFile), node.getEnd(), isExported);
+      const fnName = node.name ? node.name.text : '<default>';
+      const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+      analyzeTopLevelFunction(node, fnName, node.getStart(sourceFile), node.getEnd(), hasExportMod || exportedNames.has(fnName));
       return;
     }
     if (ts.isExportAssignment(node) && node.expression) {
       const expr = unwrapParens(node.expression);
-      if (ts.isClassExpression(expr)) analyzeClassNode(expr, classCtx, '<default>');
+      if (ts.isClassExpression(expr)) analyzeClassNode(expr, classCtx, '<default>', true);
       else if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
         analyzeTopLevelFunction(expr, expr.name?.text ?? '<default>', node.getStart(sourceFile), node.getEnd(), true);
+      } else if (ts.isCallExpression(expr)) {
+        analyzeCallCallbacks(expr, '<default>', true);
       }
       return;
     }
     if (ts.isVariableStatement(node)) {
-      const isExported = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+      const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
       for (const decl of node.declarationList.declarations) {
         if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+        const name = decl.name.text;
+        const isExported = hasExportMod || exportedNames.has(name);
         const init = unwrapParens(decl.initializer);
-        if (ts.isClassExpression(init)) analyzeClassNode(init, classCtx, decl.name.text);
+        if (ts.isClassExpression(init)) analyzeClassNode(init, classCtx, name, isExported);
         else if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-          analyzeTopLevelFunction(init, decl.name.text, decl.getStart(sourceFile), decl.getEnd(), isExported);
+          analyzeTopLevelFunction(init, name, decl.getStart(sourceFile), decl.getEnd(), isExported);
+        } else if (ts.isCallExpression(init)) {
+          analyzeCallCallbacks(init, name, isExported);
         }
       }
       return;
+    }
+    if (ts.isExpressionStatement(node)) {
+      const expr = unwrapParens(node.expression);
+      if (ts.isCallExpression(expr)) {
+        const callee = expr.expression.getText(sourceFile).slice(0, 40);
+        analyzeCallCallbacks(expr, `${callee}()`, false);
+        return;
+      }
     }
     ts.forEachChild(node, walkTopLevel);
   }

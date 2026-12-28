@@ -80,7 +80,6 @@ export function extractIfElseChain(ifNode, sourceFile) {
 export function extractCapabilitySniff(node, sourceFile, typedParamMap) {
   if (!ts.isBinaryExpression(node)) return null;
 
-  // Pattern 1: `'member' in param`
   if (node.operatorToken.kind === ts.SyntaxKind.InKeyword) {
     const lhs = unwrapParens(node.left);
     const rhs = unwrapParens(node.right);
@@ -99,7 +98,6 @@ export function extractCapabilitySniff(node, sourceFile, typedParamMap) {
     return null;
   }
 
-  // Pattern 2: `typeof param.member === 'function'`
   if (
     node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
     node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
@@ -138,90 +136,136 @@ export function extractCapabilitySniff(node, sourceFile, typedParamMap) {
   return null;
 }
 
-/**
- * Detects top-level mutable singleton state (`let x = ...` reassigned inside a function,
- * or non-cache top-level `new Map()` / `new Set()` mutated inside functions).
- */
-export function detectMutableSingletons(sourceFile) {
-  const candidates = new Map();
+function addBindingNames(bindingName, targetSet) {
+  if (!bindingName) return;
+  if (ts.isIdentifier(bindingName)) {
+    targetSet.add(bindingName.text);
+  } else if (ts.isObjectBindingPattern(bindingName) || ts.isArrayBindingPattern(bindingName)) {
+    for (const el of bindingName.elements) {
+      if (ts.isBindingElement(el)) addBindingNames(el.name, targetSet);
+    }
+  }
+}
 
+function collectBlockLocalDecls(blockNode, targetSet) {
+  for (const stmt of blockNode.statements ?? []) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        addBindingNames(decl.name, targetSet);
+      }
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      targetSet.add(stmt.name.text);
+    }
+  }
+}
+
+function collectSingletonCandidates(sourceFile) {
+  const candidates = new Map();
   for (const stmt of sourceFile.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
-    const flags = stmt.declarationList.flags;
-    const isConst = Boolean(flags & ts.NodeFlags.Const);
-
+    const isConst = Boolean(stmt.declarationList.flags & ts.NodeFlags.Const);
     for (const decl of stmt.declarationList.declarations) {
       if (!ts.isIdentifier(decl.name)) continue;
       const name = decl.name.text;
       if (PURE_CACHE_NAME_RE.test(name)) continue;
-
       if (!isConst) {
-        candidates.set(name, {
-          name,
-          kind: 'let-binding',
-          line: getLineNumber(sourceFile, decl.getStart(sourceFile)),
-          mutatedInFunction: false,
-        });
+        candidates.set(name, { name, kind: 'let-binding', line: getLineNumber(sourceFile, decl.getStart(sourceFile)), mutatedInFunction: false });
       } else if (decl.initializer && ts.isNewExpression(unwrapParens(decl.initializer))) {
         const ctor = unwrapParens(decl.initializer).expression.getText(sourceFile);
         if (ctor === 'Map' || ctor === 'Set') {
-          candidates.set(name, {
-            name,
-            kind: `mutable-${ctor.toLowerCase()}`,
-            line: getLineNumber(sourceFile, decl.getStart(sourceFile)),
-            mutatedInFunction: false,
-          });
+          candidates.set(name, { name, kind: `mutable-${ctor.toLowerCase()}`, line: getLineNumber(sourceFile, decl.getStart(sourceFile)), mutatedInFunction: false });
         }
       }
     }
   }
+  return candidates;
+}
 
+function extendShadowedScope(node, isFn, insideFn, shadowed) {
+  if (isFn) {
+    const next = new Set(shadowed);
+    for (const p of node.parameters ?? []) addBindingNames(p.name, next);
+    return next;
+  }
+  if (ts.isBlock(node) && insideFn) {
+    const next = new Set(shadowed);
+    collectBlockLocalDecls(node, next);
+    return next;
+  }
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    const next = new Set(shadowed);
+    addBindingNames(node.variableDeclaration.name, next);
+    return next;
+  }
+  if (
+    (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+    node.initializer &&
+    ts.isVariableDeclarationList(node.initializer)
+  ) {
+    const next = new Set(shadowed);
+    for (const decl of node.initializer.declarations) addBindingNames(decl.name, next);
+    return next;
+  }
+  return shadowed;
+}
+
+const MUTATING_COLLECTION_METHODS = new Set(['set', 'add', 'delete', 'clear']);
+
+function markCandidateMutation(node, shadowed, candidates) {
+  if (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+    ts.isIdentifier(node.left) &&
+    !shadowed.has(node.left.text) &&
+    candidates.has(node.left.text)
+  ) {
+    candidates.get(node.left.text).mutatedInFunction = true;
+  }
+
+  if (
+    (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+    (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
+    ts.isIdentifier(node.operand) &&
+    !shadowed.has(node.operand.text) &&
+    candidates.has(node.operand.text)
+  ) {
+    candidates.get(node.operand.text).mutatedInFunction = true;
+  }
+
+  if (
+    ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) &&
+    MUTATING_COLLECTION_METHODS.has(node.expression.name.text) &&
+    !shadowed.has(node.expression.expression.text) &&
+    candidates.has(node.expression.expression.text)
+  ) {
+    candidates.get(node.expression.expression.text).mutatedInFunction = true;
+  }
+}
+
+/**
+ * Detects top-level mutable singleton state (`let x = ...` reassigned inside a function,
+ * or non-cache top-level `new Map()` / `new Set()` mutated inside functions),
+ * tracking local parameter/block shadowing so local variables never false-positive.
+ */
+export function detectMutableSingletons(sourceFile) {
+  const candidates = collectSingletonCandidates(sourceFile);
   if (candidates.size === 0) return [];
 
-  const MUTATING_METHODS = new Set(['set', 'add', 'delete', 'clear']);
-
-  function walk(node, insideFn) {
-    const nextInsideFn =
-      insideFn ||
+  function walk(node, insideFn, shadowed) {
+    const isFn =
       ts.isFunctionDeclaration(node) ||
       ts.isFunctionExpression(node) ||
       ts.isArrowFunction(node) ||
       ts.isMethodDeclaration(node);
-
-    if (nextInsideFn) {
-      if (
-        ts.isBinaryExpression(node) &&
-        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
-        ts.isIdentifier(node.left) &&
-        candidates.has(node.left.text)
-      ) {
-        candidates.get(node.left.text).mutatedInFunction = true;
-      }
-
-      if (
-        (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-        (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
-        ts.isIdentifier(node.operand) &&
-        candidates.has(node.operand.text)
-      ) {
-        candidates.get(node.operand.text).mutatedInFunction = true;
-      }
-
-      if (
-        ts.isCallExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        MUTATING_METHODS.has(node.expression.name.text) &&
-        candidates.has(node.expression.expression.text)
-      ) {
-        candidates.get(node.expression.expression.text).mutatedInFunction = true;
-      }
-    }
-
-    ts.forEachChild(node, (child) => walk(child, nextInsideFn));
+    const nextInsideFn = insideFn || isFn;
+    const nextShadowed = extendShadowedScope(node, isFn, insideFn, shadowed);
+    if (nextInsideFn) markCandidateMutation(node, nextShadowed, candidates);
+    ts.forEachChild(node, (child) => walk(child, nextInsideFn, nextShadowed));
   }
 
-  walk(sourceFile, false);
+  walk(sourceFile, false, new Set());
   return [...candidates.values()].filter((c) => c.mutatedInFunction);
 }

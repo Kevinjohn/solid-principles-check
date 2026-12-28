@@ -145,7 +145,7 @@ export class OrderService {
       // tsconfig paths + #imports cycle
       'src/alias_a.ts': `import { aliasB } from '@/alias_b'; export const aliasA = () => aliasB();`,
       'src/alias_b.ts': `import { aliasA } from '#internal/alias_a'; export const aliasB = () => aliasA();`,
-      // Generic Python file: non-abstract stub must be advisory SIGNAL, never blocking LAW
+      // Non-TS/JS code file is routed to prepareContext.unsupportedCodeFiles for Layer 2 review
       'src/fallback_stub.py': `
 class ReadOnlyStore:
     def write(self, data):
@@ -153,7 +153,7 @@ class ReadOnlyStore:
 `,
     },
     async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true, failOn: 'error' });
+      const result = await checkSolid({ repoRoot: dir, scanAll: true, failOn: 'error', includePrepareContext: true });
       const ruleIds = new Set(result.findings.map((f) => f.ruleId));
 
       assert.equal(result.shouldFail, true);
@@ -181,10 +181,16 @@ class ReadOnlyStore:
       assert.ok(cycles.some((c) => c.symbol.includes('cjs_a.cjs')), 'Expected CJS require() cycle');
       assert.ok(cycles.some((c) => c.symbol.includes('alias_a.ts')), 'Expected tsconfig paths + #imports cycle');
 
-      // Generic Python fallback MUST be advisory signal, NEVER law!
-      const pyFinding = result.findings.find((f) => f.file === 'src/fallback_stub.py' && f.ruleId === 'SOLID-L01');
-      assert.ok(pyFinding, 'Expected advisory signal on non-abstract Python stub');
-      assert.equal(pyFinding.tier, 'signal', 'Generic adapter must NEVER emit blocking law tier');
+      // Non-TS/JS code files are excluded from brittle mechanical regex checks and routed to Layer 2 prepareContext
+      assert.equal(
+        result.findings.some((f) => f.file === 'src/fallback_stub.py'),
+        false,
+        'Non-TS/JS files must not emit brittle regex mechanical findings',
+      );
+      assert.ok(
+        result.prepareContext.unsupportedCodeFiles.includes('src/fallback_stub.py'),
+        'Expected .py file to be listed in prepareContext.unsupportedCodeFiles',
+      );
 
       // Validate SARIF output structure
       const sarif = JSON.parse(formatReport('sarif', result));
@@ -327,7 +333,7 @@ export class PureDomain {
       // Pure type-only cycle including inline `export { type B } from` -> ZERO D01!
       'src/type_cycle_a.ts': `import type { B } from './type_cycle_b.js'; export { type B } from './type_cycle_b.js'; export interface A { b?: B; }`,
       'src/type_cycle_b.ts': `import type { A } from './type_cycle_a.js'; export interface B { a?: A; }`,
-      // Python ABC @abstractmethod + docstring + match_result variable -> ZERO findings!
+      // Non-TS/JS Python file is cleanly ignored by mechanical AST rules -> ZERO findings!
       'src/clean_python.py': `
 from abc import ABC, abstractmethod
 

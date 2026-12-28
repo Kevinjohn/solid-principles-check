@@ -46,6 +46,7 @@ Layer 2 review options (for "review" command):
   --api-key <key>         API key override (prefer ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / SOLID_LLM_API_KEY)
   --base-url <url>        Custom base URL for OpenAI-compatible endpoints (e.g. Ollama, OpenRouter)
   --force-llm             Run Layer 2 LLM passes even when Layer 1 recommends skip-clean
+  --allow-missing-key     Skip Layer 2 cleanly if no LLM API key is available (e.g. fork PRs)
 
   -h, --help              Show this help message
 `;
@@ -108,7 +109,7 @@ function handleExplain(ruleArg) {
   process.stdout.write(formatted);
 }
 
-async function writeReports(result, primaryFormat, values) {
+async function writeReports(result, rawResult, primaryFormat, values) {
   const primaryOutput = formatReport(primaryFormat, result);
   if (values.out) {
     await writeOutput(values.out, primaryOutput);
@@ -119,7 +120,7 @@ async function writeReports(result, primaryFormat, values) {
   if (values['sarif-out']) await writeOutput(values['sarif-out'], formatReport('sarif', result));
   if (values['markdown-out']) await writeOutput(values['markdown-out'], formatReport('markdown', result));
   if (values['json-out']) await writeOutput(values['json-out'], formatReport('json', result));
-  if (values['prepare-out']) await writeOutput(values['prepare-out'], formatReport('json', result));
+  if (values['prepare-out']) await writeOutput(values['prepare-out'], formatReport('json', rawResult));
 }
 
 function parseCliArgs() {
@@ -145,6 +146,7 @@ function parseCliArgs() {
       'api-key': { type: 'string' },
       'base-url': { type: 'string' },
       'force-llm': { type: 'boolean', default: false },
+      'allow-missing-key': { type: 'boolean', default: false },
       force: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -182,11 +184,12 @@ async function runAnalysisCommand(command, values) {
           apiKey: values['api-key'] ?? null,
           baseUrl: values['base-url'] ?? null,
           forceLlm: values['force-llm'],
+          allowMissingKey: values['allow-missing-key'] || process.env.SOLID_LLM_ALLOW_MISSING_KEY === 'true',
         })
       : await checkSolid(baseOptions);
 
   const result = filterCheckResult(rawResult, { tiers, principles, top });
-  await writeReports(result, primaryFormat, values);
+  await writeReports(result, rawResult, primaryFormat, values);
   if (!isPrepare && result.shouldFail) {
     process.exitCode = 1;
   }

@@ -54,31 +54,73 @@ function matchWildcardPattern(pattern, specifier) {
   return specifier.slice(prefix.length, specifier.length - suffix.length);
 }
 
+function resolveExtendsConfigPath(fromConfigRel, extendsSpec, sourceMap) {
+  if (typeof extendsSpec !== 'string' || !extendsSpec.startsWith('.')) return null;
+  const fromDir = path.posix.dirname(fromConfigRel);
+  const joined = normalizePath(path.posix.join(fromDir, extendsSpec));
+  if (sourceMap.has(joined)) return joined;
+  if (!joined.endsWith('.json') && sourceMap.has(`${joined}.json`)) return `${joined}.json`;
+  return null;
+}
+
+function mergeTsConfigWithExtends(relPath, sourceMap, depth = 0, visited = new Set()) {
+  if (depth > 5 || visited.has(relPath)) return null;
+  visited.add(relPath);
+  const text = sourceMap.get(relPath);
+  if (typeof text !== 'string') return null;
+
+  const parsed = ts.parseConfigFileTextToJson(relPath, text);
+  const cfg = parsed?.config;
+  if (!cfg || typeof cfg !== 'object') return null;
+
+  const ownOptions = cfg.compilerOptions && typeof cfg.compilerOptions === 'object' ? cfg.compilerOptions : {};
+  const ownDir = path.posix.dirname(relPath);
+  const ownBaseDir =
+    typeof ownOptions.baseUrl === 'string'
+      ? normalizePath(ownDir === '.' ? ownOptions.baseUrl : path.posix.join(ownDir, ownOptions.baseUrl))
+      : null;
+
+  const parentEntries = [];
+  const extendsList = Array.isArray(cfg.extends) ? cfg.extends : cfg.extends ? [cfg.extends] : [];
+  for (const extSpec of extendsList) {
+    const parentRel = resolveExtendsConfigPath(relPath, extSpec, sourceMap);
+    if (!parentRel) continue;
+    const parentMerged = mergeTsConfigWithExtends(parentRel, sourceMap, depth + 1, visited);
+    if (parentMerged) parentEntries.push(...parentMerged.pathEntries);
+  }
+
+  const effectiveBaseDir = ownBaseDir ?? (ownDir === '.' ? '' : ownDir);
+  const ownEntries = [];
+  const pathsObj = ownOptions.paths && typeof ownOptions.paths === 'object' ? ownOptions.paths : {};
+  for (const [pattern, targets] of Object.entries(pathsObj)) {
+    if (!Array.isArray(targets)) continue;
+    ownEntries.push({
+      baseDir: effectiveBaseDir === '.' ? '' : effectiveBaseDir,
+      pattern,
+      targets: targets.filter((t) => typeof t === 'string'),
+    });
+  }
+
+  return { pathEntries: [...ownEntries, ...parentEntries] };
+}
+
 function parseTsConfigPaths(sourceMap) {
   const entries = [];
-  for (const [relPath, text] of sourceMap.entries()) {
+  for (const relPath of sourceMap.keys()) {
     const base = path.posix.basename(relPath);
     if (base !== 'tsconfig.json' && base !== 'jsconfig.json') continue;
-    const parsed = ts.parseConfigFileTextToJson(relPath, text);
-    const compilerOptions = parsed?.config?.compilerOptions;
-    if (!compilerOptions) continue;
-
+    const merged = mergeTsConfigWithExtends(relPath, sourceMap);
+    if (!merged) continue;
     const configDir = path.posix.dirname(relPath);
-    const baseUrlRaw = typeof compilerOptions.baseUrl === 'string' ? compilerOptions.baseUrl : '.';
-    const baseDir = configDir === '.' ? normalizePath(baseUrlRaw) : normalizePath(path.posix.join(configDir, baseUrlRaw));
-    const pathsObj = compilerOptions.paths && typeof compilerOptions.paths === 'object' ? compilerOptions.paths : {};
-
-    for (const [pattern, targets] of Object.entries(pathsObj)) {
-      if (!Array.isArray(targets)) continue;
+    for (const item of merged.pathEntries) {
       entries.push({
         configDir: configDir === '.' ? '' : `${configDir}/`,
-        baseDir: baseDir === '.' ? '' : baseDir,
-        pattern,
-        targets: targets.filter((t) => typeof t === 'string'),
+        baseDir: item.baseDir,
+        pattern: item.pattern,
+        targets: item.targets,
       });
     }
   }
-  // Prefer deeper/more specific configs first.
   entries.sort((a, b) => b.configDir.length - a.configDir.length);
   return entries;
 }
@@ -97,8 +139,26 @@ function extractPackageImportTarget(val) {
   return [];
 }
 
-function parsePackageSubpathImports(sourceMap) {
-  const entries = [];
+function probeWorkspaceSourceTarget(pkgDir, rawTarget, repoFileSet) {
+  const cleaned = String(rawTarget).replace(/^\.\//, '');
+  const joined = pkgDir ? path.posix.join(pkgDir, cleaned) : cleaned;
+  const direct = probeCandidate(joined, repoFileSet);
+  if (direct) return direct;
+
+  // Map common built output paths (`dist/...`, `build/...`) back to local `src/...` sources.
+  const srcSwapped = cleaned.replace(/^(?:dist|build)\//, 'src/');
+  if (srcSwapped !== cleaned) {
+    const srcJoined = pkgDir ? path.posix.join(pkgDir, srcSwapped) : srcSwapped;
+    const hit = probeCandidate(srcJoined, repoFileSet);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function parsePackageMetadata(sourceMap, repoFileSet) {
+  const pkgImports = [];
+  const workspacePackages = [];
+
   for (const [relPath, text] of sourceMap.entries()) {
     if (path.posix.basename(relPath) !== 'package.json') continue;
     let pkg;
@@ -107,41 +167,90 @@ function parsePackageSubpathImports(sourceMap) {
     } catch {
       continue;
     }
-    if (!pkg || typeof pkg.imports !== 'object' || !pkg.imports) continue;
+    if (!pkg || typeof pkg !== 'object') continue;
 
-    const pkgDir = path.posix.dirname(relPath);
-    for (const [pattern, rawTarget] of Object.entries(pkg.imports)) {
-      const targets = extractPackageImportTarget(rawTarget);
-      if (targets.length === 0) continue;
-      entries.push({
-        pkgDir: pkgDir === '.' ? '' : `${pkgDir}/`,
-        baseDir: pkgDir === '.' ? '' : pkgDir,
-        pattern,
-        targets,
-      });
+    const rawDir = path.posix.dirname(relPath);
+    const pkgDir = rawDir === '.' ? '' : rawDir;
+
+    if (pkg.imports && typeof pkg.imports === 'object') {
+      for (const [pattern, rawTarget] of Object.entries(pkg.imports)) {
+        const targets = extractPackageImportTarget(rawTarget);
+        if (targets.length === 0) continue;
+        pkgImports.push({
+          pkgDir: pkgDir ? `${pkgDir}/` : '',
+          baseDir: pkgDir,
+          pattern,
+          targets,
+        });
+      }
+    }
+
+    if (pkgDir && typeof pkg.name === 'string' && pkg.name.trim()) {
+      const exportsMap = {};
+      if (typeof pkg.exports === 'string') {
+        exportsMap['.'] = [pkg.exports];
+      } else if (pkg.exports && typeof pkg.exports === 'object') {
+        for (const [sub, val] of Object.entries(pkg.exports)) {
+          if (sub.startsWith('.')) exportsMap[sub] = extractPackageImportTarget(val);
+        }
+      }
+      const fallbackEntries = [pkg.source, pkg.module, pkg.main, 'src/index.ts', 'src/index.js', 'index.ts', 'index.js'].filter(
+        Boolean,
+      );
+      if (!exportsMap['.']) exportsMap['.'] = fallbackEntries;
+      workspacePackages.push({ name: pkg.name.trim(), pkgDir, exportsMap });
     }
   }
-  entries.sort((a, b) => b.pkgDir.length - a.pkgDir.length);
-  return entries;
+
+  pkgImports.sort((a, b) => b.pkgDir.length - a.pkgDir.length);
+  workspacePackages.sort((a, b) => b.name.length - a.name.length);
+  return { pkgImports, workspacePackages, repoFileSet };
+}
+
+function resolveWorkspaceImport(specifier, ctx) {
+  for (const pkg of ctx.workspacePackages) {
+    if (specifier !== pkg.name && !specifier.startsWith(`${pkg.name}/`)) continue;
+    const subKey = specifier === pkg.name ? '.' : `./${specifier.slice(pkg.name.length + 1)}`;
+    for (const [pattern, targets] of Object.entries(pkg.exportsMap)) {
+      const wildcard = matchWildcardPattern(pattern, subKey);
+      if (wildcard === null) continue;
+      for (const target of targets) {
+        const replaced = target.includes('*') ? target.replace('*', wildcard) : target;
+        const hit = probeWorkspaceSourceTarget(pkg.pkgDir, replaced, ctx.repoFileSet);
+        if (hit) return hit;
+      }
+    }
+    if (subKey !== '.') {
+      const directHit = probeWorkspaceSourceTarget(pkg.pkgDir, subKey.slice(2), ctx.repoFileSet);
+      if (directHit) return directHit;
+      const srcHit = probeWorkspaceSourceTarget(pkg.pkgDir, `src/${subKey.slice(2)}`, ctx.repoFileSet);
+      if (srcHit) return srcHit;
+    }
+  }
+  return null;
 }
 
 export function buildResolverContext(allRepoFiles, sourceMap) {
+  const repoFileSet = new Set(allRepoFiles.map(normalizePath));
+  const { pkgImports, workspacePackages } = parsePackageMetadata(sourceMap, repoFileSet);
   return {
-    repoFileSet: new Set(allRepoFiles.map(normalizePath)),
+    repoFileSet,
     tsPaths: parseTsConfigPaths(sourceMap),
-    pkgImports: parsePackageSubpathImports(sourceMap),
+    pkgImports,
+    workspacePackages,
   };
 }
 
 /**
- * Resolves relative imports, package.json #imports, and tsconfig.json paths
- * against the active in-memory snapshot (works identically for head and base commits).
+ * Resolves relative imports (including `.` and `..`), package.json `#imports`,
+ * `tsconfig.json` `paths` (following `extends`), and local monorepo workspace packages
+ * against the active in-memory snapshot.
  */
 export function resolveImportSpecifier(fromRelPath, specifier, ctx) {
   if (!specifier) return null;
   const normalizedFrom = normalizePath(fromRelPath);
 
-  if (specifier.startsWith('./') || specifier.startsWith('../')) {
+  if (specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')) {
     const fromDir = path.posix.dirname(normalizedFrom);
     const rawTarget = path.posix.join(fromDir, specifier);
     return probeCandidate(rawTarget, ctx.repoFileSet);
@@ -162,7 +271,6 @@ export function resolveImportSpecifier(fromRelPath, specifier, ctx) {
     return null;
   }
 
-  // Try tsconfig.json / jsconfig.json path aliases
   for (const entry of ctx.tsPaths) {
     if (entry.configDir && !normalizedFrom.startsWith(entry.configDir)) continue;
     const wildcard = matchWildcardPattern(entry.pattern, specifier);
@@ -175,5 +283,5 @@ export function resolveImportSpecifier(fromRelPath, specifier, ctx) {
     }
   }
 
-  return null;
+  return resolveWorkspaceImport(specifier, ctx);
 }

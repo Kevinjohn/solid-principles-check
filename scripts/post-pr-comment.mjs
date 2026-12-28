@@ -85,6 +85,16 @@ function clampCommentBody(body) {
   return `${body.slice(0, MAX_GITHUB_COMMENT_CHARS - notice.length)}${notice}`;
 }
 
+async function resolveAuthenticatedLogin(apiBase, token) {
+  try {
+    const { data } = await githubRequest(`${apiBase}/user`, token);
+    return typeof data?.login === 'string' ? data.login : null;
+  } catch {
+    // Installation tokens (GITHUB_TOKEN) do not have /user access; bot matching handles them.
+    return null;
+  }
+}
+
 export async function postOrUpdatePrComment({
   token,
   repo,
@@ -112,7 +122,13 @@ export async function postOrUpdatePrComment({
     throw error;
   }
 
-  const sticky = existing.find((c) => isOwnedStickyComment(c, expectedLogin));
+  let sticky = existing.find((c) => isOwnedStickyComment(c, expectedLogin));
+  if (!sticky && !expectedLogin && existing.some((c) => typeof c?.body === 'string' && c.body.trimStart().startsWith(STICKY_COMMENT_MARKER))) {
+    const detectedLogin = await resolveAuthenticatedLogin(apiBase, token);
+    if (detectedLogin) {
+      sticky = existing.find((c) => isOwnedStickyComment(c, detectedLogin));
+    }
+  }
 
   if (!sticky && totalActive === 0 && totalResolved === 0 && !commentOnClean) {
     return { action: 'skipped', reason: 'clean-pr' };

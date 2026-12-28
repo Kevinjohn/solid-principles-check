@@ -61,7 +61,7 @@ import pg from 'pg';
 
 Touched file crossed the seam-size prompt threshold with substantial PR growth.
 
-- **Why it hurts:** A rapidly growing file crossing ~450 code lines is often accumulating multiple responsibilities before anyone notices.
+- **Why it hurts:** A rapidly growing file crossing 500 code lines is often accumulating multiple responsibilities before anyone notices.
 - **Minimal refactor:** Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.
 - **Anti-dogma exceptions:** Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors.
 
@@ -344,14 +344,14 @@ function formatGreeting(user: { name: string }) { return `Hi ${user.name}`; }
 
 Exported behavioral interface or abstract class exceeds the method-count threshold.
 
-- **Why it hurts:** Exported interfaces with >=8 methods force every implementer and mock to absorb unrelated capabilities.
+- **Why it hurts:** Exported interfaces with >= 10 methods force every implementer and mock to absorb unrelated capabilities.
 - **Minimal refactor:** Split along the caller-usage roles reported by solid-principles-check (e.g., separate ReadPort, WritePort, and AdminPort).
 - **Anti-dogma exceptions:** Standard protocol adapters that faithfully mirror an external specification.
 
 ```ts
 // Before (problematic)
 export interface AccountPort {
-  findById(); list(); create(); update(); delete(); suspend(); impersonate(); exportCsv();
+  findById(); list(); create(); update(); delete(); suspend(); restore(); impersonate(); auditLog(); exportCsv();
 }
 
 // After (clean)
@@ -479,9 +479,9 @@ High-fan-in stable module newly depends on an unstable leaf module.
 
 Domain or service module directly reads process.env or calls concrete I/O/framework singletons instead of injecting abstractions.
 
-- **Why it hurts:** Reading process.env or calling concrete I/O/framework singletons directly inside domain logic creates hidden global dependencies and brittle tests.
+- **Why it hurts:** Reading process.env or calling concrete I/O/framework singletons directly inside business-logic modules (outside boundary, infra, config, and UI layers) creates hidden global dependencies and brittle tests.
 - **Minimal refactor:** Read environment variables once in a config loader at startup and inject plain config values or port abstractions into domain logic.
-- **Anti-dogma exceptions:** Config loaders, CLI entrypoints, bootstrap scripts, and infrastructure adapters.
+- **Anti-dogma exceptions:** Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.
 
 ```ts
 // Before (problematic)
@@ -501,9 +501,9 @@ export function calculateExpiry(now: Date, sessionTtlMs: number) {
 
 Module mutates top-level singleton state inside exported functions, creating implicit global coupling.
 
-- **Why it hurts:** Mutating top-level module variables (`let cache = ...`) inside exported functions creates hidden global state that leaks between tests and concurrent requests.
+- **Why it hurts:** Mutating top-level module variables (`let` bindings) or top-level mutable collections (`Map`/`Set`) inside module functions creates hidden global state that leaks between tests and concurrent requests.
 - **Minimal refactor:** Encapsulate state inside an instantiated class/factory or pass an explicit state/store dependency.
-- **Anti-dogma exceptions:** Read-only caches with pure deterministic keys or process-wide composition roots.
+- **Anti-dogma exceptions:** Local shadowed variables/parameters, pure caches/memo tables (*Cache, *Memo, *Catalog, *Regex, *Compiled), and composition roots are ignored automatically.
 
 ```ts
 // Before (problematic)

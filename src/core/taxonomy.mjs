@@ -1,6 +1,6 @@
 /**
  * Shared architectural concern classification and anti-dogma allowlists
- * consumed by both language adapters and SOLID rules.
+ * consumed by language adapters and SOLID rules.
  */
 
 const CONCERN_RULES = [
@@ -27,36 +27,11 @@ const CONCERN_RULES = [
       'mikro-orm',
       '@adonisjs/lucid',
       '@aws-sdk/client-dynamodb',
-      'sqlalchemy',
-      'psycopg2',
-      'psycopg',
-      'pymongo',
-      'django.db',
-      'sqlmodel',
-      'peewee',
-      'database/sql',
-      'gorm.io/gorm',
-      'github.com/jackc/pgx',
-      'github.com/go-sql-driver/mysql',
-      'github.com/redis/go-redis',
-      'sqlx',
-      'diesel',
-      'sea_orm',
-      'doctrine',
-      'illuminate\\database',
-      'activerecord',
-      'sequel',
-      'sqlite3',
-      'grdb',
-      'coredata',
-      'swiftdata',
-      'java.sql',
-      'javax.persistence',
-      'jakarta.persistence',
-      'org.hibernate',
-      'microsoft.entityframeworkcore',
+      '@libsql/client',
+      '@neondatabase/serverless',
+      '@supabase/supabase-js',
     ],
-    prefixes: ['@prisma/', 'sqlalchemy.', 'django.db.', 'gorm.io/', 'github.com/jackc/pgx/'],
+    prefixes: ['@prisma/'],
   },
   {
     bucket: 'http',
@@ -77,6 +52,7 @@ const CONCERN_RULES = [
       'got',
       'undici',
       'node-fetch',
+      'ky',
       'express',
       'fastify',
       'koa',
@@ -86,31 +62,8 @@ const CONCERN_RULES = [
       '@adonisjs/core/http',
       'stripe',
       'twilio',
-      'requests',
-      'httpx',
-      'aiohttp',
-      'urllib3',
-      'fastapi',
-      'flask',
-      'starlette',
-      'django.http',
-      'net/http',
-      'github.com/gin-gonic/gin',
-      'github.com/labstack/echo',
-      'github.com/gofiber/fiber',
-      'reqwest',
-      'axum',
-      'actix_web',
-      'hyper',
-      'guzzlehttp',
-      'faraday',
-      'httparty',
-      'alamofire',
-      'java.net.http',
-      'org.springframework.web',
-      'system.net.http',
     ],
-    prefixes: ['fastapi.', 'flask.', 'org.springframework.web.', 'guzzlehttp\\'],
+    prefixes: [],
   },
   {
     bucket: 'fs',
@@ -124,15 +77,8 @@ const CONCERN_RULES = [
       'graceful-fs',
       '@aws-sdk/client-s3',
       '@google-cloud/storage',
-      'pathlib',
-      'shutil',
-      'boto3',
-      'io/fs',
-      'std::fs',
-      'java.nio.file',
-      'system.io',
     ],
-    prefixes: ['boto3.', 'std::fs::'],
+    prefixes: [],
   },
   {
     bucket: 'ui',
@@ -148,36 +94,40 @@ const CONCERN_RULES = [
       'ejs',
       'handlebars',
       'pug',
-      'swiftui',
-      'uikit',
-      'appkit',
-      'tkinter',
-      'pyqt5',
-      'pyqt6',
-      'pyside6',
-      'javax.swing',
-      'javafx',
     ],
-    prefixes: ['@inertiajs/', 'javafx.'],
+    prefixes: ['@inertiajs/'],
   },
   {
     bucket: 'queue',
-    exact: ['bull', 'bullmq', 'amqplib', 'kafkajs', 'nats', '@aws-sdk/client-sqs', '@google-cloud/pubsub', 'celery', 'pika', 'kombu', 'sidekiq'],
-    prefixes: ['celery.', 'github.com/segmentio/kafka-go'],
+    exact: ['bull', 'bullmq', 'amqplib', 'kafkajs', 'nats', '@aws-sdk/client-sqs', '@google-cloud/pubsub'],
+    prefixes: [],
   },
   {
     bucket: 'mail',
-    exact: ['nodemailer', 'resend', 'postmark', '@aws-sdk/client-ses', '@adonisjs/mail', 'smtplib', 'net/smtp', 'lettre', 'action_mailer'],
+    exact: ['nodemailer', 'resend', 'postmark', '@aws-sdk/client-ses', '@adonisjs/mail'],
     prefixes: ['@sendgrid/'],
   },
   {
     bucket: 'process',
-    exact: ['child_process', 'node:child_process', 'worker_threads', 'node:worker_threads', 'cluster', 'node:cluster', 'subprocess', 'os/exec', 'std::process'],
-    prefixes: ['std::process::'],
+    exact: ['child_process', 'node:child_process', 'worker_threads', 'node:worker_threads', 'cluster', 'node:cluster'],
+    prefixes: [],
   },
 ];
 
 export const VOLATILE_CONCERN_BUCKETS = new Set(['db', 'http', 'fs', 'queue', 'mail', 'process']);
+
+export const STANDARD_RUNTIME_ENV_KEYS = new Set([
+  'NODE_ENV',
+  'NO_COLOR',
+  'FORCE_COLOR',
+  'TERM',
+  'CI',
+  'DEBUG',
+  'TZ',
+  'TMPDIR',
+  'HOME',
+  'PATH',
+]);
 
 export const PURE_VALUE_OBJECT_NAMES = new Set([
   'Date',
@@ -302,7 +252,7 @@ export function isErrorOrValueClassName(name) {
   const trimmed = String(name).trim();
   if (PURE_VALUE_OBJECT_NAMES.has(trimmed)) return true;
 
-  // Handle dotted expressions like `errors.E_BAD_CSRF_TOKEN`, `shieldErrors.E_FOO`, or `qe(e).Node`
+  // Handle dotted expressions like `errors.E_BAD_CSRF_TOKEN` or `shieldErrors.E_FOO`
   const segments = trimmed.split('.');
   const leaf = segments[segments.length - 1] ?? trimmed;
   const namespace = segments.length > 1 ? segments[segments.length - 2] : '';
@@ -322,8 +272,10 @@ export function isErrorVariableName(name) {
 
 export function isFactoryOrBuilderName(name) {
   const n = name ?? '';
-  return /(?:Factory|Builder|Provider|Container|Registry|Composer|Module|Bootstrap|Wiring)$/i.test(n) ||
-    /^(?:create|build|make|open|start|connect|wire)[A-Z]/.test(n);
+  return (
+    /(?:Factory|Builder|Provider|Container|Registry|Composer|Module|Bootstrap|Wiring)$/i.test(n) ||
+    /^(?:create|build|make|open|start|connect|wire)[A-Z]/.test(n)
+  );
 }
 
 export function isInfraAdapterClassName(name) {
@@ -332,12 +284,22 @@ export function isInfraAdapterClassName(name) {
   );
 }
 
+const BOUNDARY_OR_INFRA_PATH_RE =
+  /(?:^|\/)(?:controllers?|routes?|http|api|infra|infrastructure|adapters?|repositories?|clients?|drivers?|commands?|config|env|start|providers?|middleware|pages|components?|hooks?|ui|views?|reporters?|review|cli|e2e|bin|scripts|tests?|__tests__|fixtures|examples?|public|database|seeders?|migrations?|listeners?|workers?)\//i;
+
+const BOUNDARY_BASENAME_RE =
+  /(?:^|\/)(?:[^/]*(?:config|env|client|adapter|provider|controller|router|route|middleware|bootstrap|cli|handler|repository|repo|gateway|driver|transport|store|fetcher|worker)\.[^.]+|use[A-Z][^/]*\.[^.]+|configure\.[^.]+|[^/]+\.[jt]sx)$/i;
+
+/**
+ * Returns true when a file sits outside explicit boundary/infra/config/UI layers
+ * so SOLID-D05 catches ambient env/fetch/singleton leaks in both layered (domain/, services/)
+ * and feature-organized (src/billing/pricing.ts) business modules.
+ */
 export function isDomainOrServicePath(relPath) {
   const p = String(relPath ?? '');
-  if (/(?:^|\/)(?:controllers?|routes?|http|infra|infrastructure|adapters?|repositories?|commands?|config|start|providers?|e2e|bin|scripts|tests?|__tests__|fixtures|examples?)\//i.test(p)) {
-    return false;
-  }
-  return /(?:^|\/)(?:domain|core|services?|usecases?|use-cases?|policies|rules|application)\//i.test(p);
+  if (BOUNDARY_OR_INFRA_PATH_RE.test(p)) return false;
+  if (BOUNDARY_BASENAME_RE.test(p)) return false;
+  return true;
 }
 
 export function isCallbackOrHookTypeName(name) {
@@ -382,19 +344,25 @@ export const CONCRETE_PROVIDER_LITERALS = new Set([
 export const BUILTIN_ERROR_KEYS = new Set(['message', 'stack', 'code', 'cause', 'name', 'status', 'statusCode', 'errors']);
 
 export const AMBIENT_SINGLETON_PACKAGES = [
+  'next/headers',
+  'next/cache',
+  'next/navigation',
+  '$env/dynamic/private',
+  '$env/dynamic/public',
+  '$env/static/private',
+  '$env/static/public',
   '@adonisjs/lucid/services/db',
   '@adonisjs/core/services/app',
   '@adonisjs/core/services/logger',
   '@adonisjs/mail/services/main',
   '@adonisjs/core/services/hash',
-  'next/headers',
-  'next/cache',
-  'next/navigation',
+  'firebase/app',
+  'firebase-admin/app',
 ];
 
 export function isAmbientSingletonSpecifier(specifier) {
   if (!specifier) return false;
   const lower = specifier.toLowerCase();
-  if (lower.startsWith('#start/env') || lower.endsWith('/env') || lower.endsWith('/env.js')) return true;
+  if (lower.startsWith('#start/env')) return true;
   return AMBIENT_SINGLETON_PACKAGES.some((pkg) => lower === pkg || lower.startsWith(`${pkg}/`));
 }

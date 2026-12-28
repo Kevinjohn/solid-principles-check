@@ -5,6 +5,7 @@ const NOT_IMPLEMENTED_CLASS_RE = /^(?:NotImplementedError|UnsupportedOperationEr
 const NOT_IMPLEMENTED_MSG_RE =
   /\b(?:not\s+implemented|unimplemented|not\s+supported|unsupported\s+operation|method\s+not\s+implemented|must\s+be\s+implemented)\b/i;
 const DIRECTIVE_SUPPRESSION_LINE_RE = /^\s*\/\/\s*@ts-(?:expect-error|ignore)\b/;
+const UNWRAP_UTILITY_TYPES = new Set(['Readonly', 'Partial', 'Required', 'NonNullable', 'Awaited']);
 
 const SCRIPT_KIND_BY_EXT = Object.freeze({
   '.tsx': ts.ScriptKind.TSX,
@@ -35,26 +36,72 @@ export function countCodeLines(sourceText) {
   return count;
 }
 
+/**
+ * Extracts real comment trivia from the parsed AST rather than a standalone scanner,
+ * so JSX apostrophes and regex literals like `/\/\//` never corrupt comment discovery.
+ */
 export function extractCommentsFromSource(sourceFile, sourceText) {
-  const comments = [];
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, sourceText);
-  let token = scanner.scan();
-  while (token !== ts.SyntaxKind.EndOfFileToken) {
-    if (
-      token === ts.SyntaxKind.SingleLineCommentTrivia ||
-      token === ts.SyntaxKind.MultiLineCommentTrivia
-    ) {
-      const start = scanner.getTokenPos();
-      comments.push({
-        text: scanner.getTokenText(),
-        line: getLineNumber(sourceFile, start),
-        pos: start,
-        end: scanner.getTextPos(),
+  const seen = new Map();
+
+  function recordRanges(ranges) {
+    if (!ranges) return;
+    for (const range of ranges) {
+      if (seen.has(range.pos)) continue;
+      seen.set(range.pos, {
+        text: sourceText.slice(range.pos, range.end),
+        line: getLineNumber(sourceFile, range.pos),
+        pos: range.pos,
+        end: range.end,
       });
     }
-    token = scanner.scan();
   }
-  return comments;
+
+  function visit(node) {
+    recordRanges(ts.getLeadingCommentRanges(sourceText, node.pos));
+    recordRanges(ts.getTrailingCommentRanges(sourceText, node.end));
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+  return [...seen.values()].sort((a, b) => a.pos - b.pos);
+}
+
+/**
+ * Extracts the underlying contract type name, unwrapping nullable unions (`Port | null | undefined`)
+ * and transparent utility wrappers (`Readonly<Port>`, `Partial<Port>`), while preserving narrowed
+ * types like `Pick<Port, 'a'>` so intentional narrowing never triggers false ISP findings.
+ */
+export function unwrapTypeName(typeNode, sourceFile, depth = 0) {
+  if (!typeNode || depth > 4) return null;
+  if (ts.isParenthesizedTypeNode(typeNode)) {
+    return unwrapTypeName(typeNode.type, sourceFile, depth + 1);
+  }
+  if (ts.isTypeReferenceNode(typeNode)) {
+    const name = typeNode.typeName.getText(sourceFile);
+    if (UNWRAP_UTILITY_TYPES.has(name) && typeNode.typeArguments?.[0]) {
+      return unwrapTypeName(typeNode.typeArguments[0], sourceFile, depth + 1);
+    }
+    return name;
+  }
+  if (ts.isUnionTypeNode(typeNode)) {
+    const nonNullish = typeNode.types.filter((t) => {
+      if (
+        t.kind === ts.SyntaxKind.NullKeyword ||
+        t.kind === ts.SyntaxKind.UndefinedKeyword ||
+        t.kind === ts.SyntaxKind.VoidKeyword
+      ) {
+        return false;
+      }
+      if (ts.isLiteralTypeNode(t) && t.literal.kind === ts.SyntaxKind.NullKeyword) {
+        return false;
+      }
+      return true;
+    });
+    if (nonNullish.length === 1) {
+      return unwrapTypeName(nonNullish[0], sourceFile, depth + 1);
+    }
+  }
+  return null;
 }
 
 export function isNestedScopeNode(node) {
@@ -87,6 +134,10 @@ export function isMemberPrivate(memberNode, sourceFile) {
   if (memberNode.name && ts.isPrivateIdentifier(memberNode.name)) return true;
   const nameText = memberNode.name ? memberNode.name.getText(sourceFile) : '';
   return nameText.startsWith('#');
+}
+
+export function isMemberProtected(memberNode) {
+  return Boolean(memberNode.modifiers?.some((m) => m.kind === ts.SyntaxKind.ProtectedKeyword));
 }
 
 function isNotImplementedMessageExpr(expr) {
@@ -228,8 +279,6 @@ export function hasContractBypass(memberNode, bodyNode, sourceFile, sourceText, 
 }
 
 export function isConstructorNameInControlFlow(node) {
-  // Diagnostic fallback guards like `x.constructor.name !== 'Object'` or `x.constructor?.name ? ...`
-  // are formatting/display helpers, NOT polymorphic subtype dispatch!
   let curr = node.parent;
   while (curr) {
     if (

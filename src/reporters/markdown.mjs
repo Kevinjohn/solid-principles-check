@@ -63,7 +63,7 @@ function appendResolvedBlock(lines, resolved) {
 
 function appendLlmReviewBlock(lines, llmReview) {
   if (!llmReview) return;
-  const label = formatCodeSpan(`${llmReview.provider}/${llmReview.model}`);
+  const label = formatCodeSpan(llmReview.model ? `${llmReview.provider}/${llmReview.model}` : llmReview.provider);
   if (llmReview.skipped) {
     lines.push(`_Layer 2 AI review (${label}): skipped (${sanitizeText(llmReview.reason ?? 'clean')})._`);
     lines.push('');

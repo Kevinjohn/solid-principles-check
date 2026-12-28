@@ -114,7 +114,19 @@ runs:
           exit 2
         fi
         if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
-          npm --prefix "$ACTION_PATH" ci --omit=dev --ignore-scripts --no-audit --no-fund
+          LOCK_DIR="${ACTION_PATH}/.solid-install.lock"
+          WAITED=0
+          while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+            if [ -f "${ACTION_PATH}/node_modules/typescript/package.json" ] || [ "$WAITED" -ge 60 ]; then
+              break
+            fi
+            sleep 1
+            WAITED=$((WAITED + 1))
+          done
+          trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+          if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
+            npm --prefix "$ACTION_PATH" ci --omit=dev --ignore-scripts --no-audit --no-fund
+          fi
         fi
 
     - name: Run SOLID principles check
@@ -133,6 +145,7 @@ runs:
         INPUT_LLM_MODEL: ${{ inputs.llm-model }}
         SOLID_LLM_API_KEY: ${{ inputs.llm-api-key }}
         SOLID_LLM_BASE_URL: ${{ inputs.llm-base-url }}
+        SOLID_LLM_ALLOW_MISSING_KEY: ${{ github.event.pull_request.head.repo.fork == true && 'true' || 'false' }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |

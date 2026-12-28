@@ -102,9 +102,16 @@ export function parseNameStatusZ(raw) {
 export function parseUnifiedZeroDiff(diffText) {
   const changedLinesByFile = new Map();
   let currentFile = null;
+  let expectingPlusHeader = false;
 
   for (const line of diffText.split(/\r?\n/)) {
-    if (line.startsWith('+++ b/')) {
+    if (line.startsWith('--- a/') || line === '--- /dev/null') {
+      expectingPlusHeader = true;
+      continue;
+    }
+
+    if (expectingPlusHeader && line.startsWith('+++ b/')) {
+      expectingPlusHeader = false;
       currentFile = normalizePath(line.slice('+++ b/'.length));
       if (!changedLinesByFile.has(currentFile)) {
         changedLinesByFile.set(currentFile, []);
@@ -112,10 +119,13 @@ export function parseUnifiedZeroDiff(diffText) {
       continue;
     }
 
-    if (line.startsWith('+++ /dev/null')) {
+    if (expectingPlusHeader && line.startsWith('+++ /dev/null')) {
+      expectingPlusHeader = false;
       currentFile = null;
       continue;
     }
+
+    expectingPlusHeader = false;
 
     if (currentFile && line.startsWith('@@ ')) {
       const match = /\+(\d+)(?:,(\d+))?/.exec(line);

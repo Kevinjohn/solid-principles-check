@@ -27,7 +27,7 @@ function tierBadge(finding, color) {
 
 function formatLlmLine(llmReview, color) {
   if (!llmReview) return null;
-  const label = `${llmReview.provider}/${llmReview.model}`;
+  const label = llmReview.model ? `${llmReview.provider}/${llmReview.model}` : llmReview.provider;
   if (llmReview.skipped) {
     return paint('2', `LLM review (${label}): skipped (${llmReview.reason ?? 'clean'}) — $0`, color);
   }
