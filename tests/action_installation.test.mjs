@@ -91,3 +91,13 @@ test('two installers serialize and only the owner runs pnpm', async (t) => {
   assert.deepEqual(await waiter, { status: 'ready', version: '5.9.3' });
   assert.equal(installs, 1);
 });
+
+
+test('Action pnpm pin matches packageManager and comments default off', async () => {
+  const packageJson = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const actionYaml = await fs.readFile(new URL('../action.yml', import.meta.url), 'utf8');
+  const setupMatch = /pnpm\/action-setup@v4\n\s+with:\n\s+version: ([^\n]+)/.exec(actionYaml);
+  assert.ok(setupMatch, 'Action must pin pnpm explicitly so consumer packageManager fields cannot override it');
+  assert.equal(`pnpm@${setupMatch[1]}`, packageJson.packageManager);
+  assert.match(actionYaml, /  comment:\n(?:.*\n){2}    default: 'false'/);
+});

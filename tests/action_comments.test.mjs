@@ -2,24 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { listAllIssueComments, postOrUpdatePrComment, scopedCommentMarker } from '../scripts/post-pr-comment.mjs';
 
-async function startApi({ head = 'head-1', comments = [], readOnly = false } = {}) {
+async function startApi({ head = 'head-1', comments = [], commentsForbidden = false, headForbidden = false, writesForbidden = false } = {}) {
   const writes = [];
   let mutableComments = comments.map((comment) => ({ ...comment }));
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(input);
     if ((!options.method || options.method === 'GET') && url.pathname.endsWith('/comments') && url.searchParams.get('per_page') === '100') {
-      return new Response(readOnly ? 'forbidden' : JSON.stringify(mutableComments), { status: readOnly ? 403 : 200, headers: { link: '' } });
+      return new Response(commentsForbidden ? 'forbidden' : JSON.stringify(mutableComments), { status: commentsForbidden ? 403 : 200, headers: { link: '' } });
     }
     if ((!options.method || options.method === 'GET') && url.pathname === '/user') {
       return new Response(JSON.stringify({ login: 'release-user' }), { status: 200 });
     }
     if ((!options.method || options.method === 'GET') && url.pathname.endsWith('/pulls/7')) {
-      return new Response(JSON.stringify({ head: { sha: head } }), { status: 200 });
+      return new Response(headForbidden ? 'forbidden' : JSON.stringify({ head: { sha: head } }), { status: headForbidden ? 403 : 200 });
     }
     if (options.method === 'POST' || options.method === 'PATCH') {
       const body = JSON.parse(options.body);
       writes.push({ method: options.method, url: url.pathname, body });
+      if (writesForbidden) return new Response('forbidden', { status: 403 });
       if (options.method === 'POST') mutableComments.push({ id: 8, body: body.body, user: { login: 'release-user', type: 'User' } });
       return new Response(JSON.stringify({ id: 8 }), { status: 200 });
     }
@@ -83,11 +84,25 @@ test('comment listing fails explicitly when pagination exceeds its cap', async (
 });
 
 
-test('read-only posting credentials are reported without a write', async (t) => {
-  const api = await startApi({ readOnly: true });
+test('403 from comment listing is not classified as a read-only posting outcome', async (t) => {
+  const api = await startApi({ commentsForbidden: true });
+  t.after(api.close);
+  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase }), /GitHub API 403/);
+  assert.equal(api.writes.length, 0);
+});
+
+test('403 from PR head lookup is not classified as a read-only posting outcome', async (t) => {
+  const api = await startApi({ headForbidden: true });
+  t.after(api.close);
+  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase }), /GitHub API 403/);
+  assert.equal(api.writes.length, 0);
+});
+
+test('403 from a comment write is reported as read-only', async (t) => {
+  const api = await startApi({ writesForbidden: true });
   t.after(api.close);
   const outcome = await postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase });
   assert.equal(outcome.action, 'skipped-readonly');
   assert.equal(outcome.status, 403);
-  assert.equal(api.writes.length, 0);
+  assert.equal(api.writes.length, 1);
 });

@@ -24,7 +24,6 @@ jobs:
           node-version: ${{ matrix.node }}
       - uses: pnpm/action-setup@v4
         with:
-          version: 10.21.0
           run_install: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
@@ -44,10 +43,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.21.0
-          run_install: false
       - uses: ./
         id: solid
         with:
@@ -105,3 +100,91 @@ jobs:
         run: |
           test "$MODE" = 'skip-clean' || { echo "Expected skip-clean, found $MODE"; exit 1; }
           echo 'Keyless clean review skipped before provider setup.'
+
+  verify-threshold-report-retention:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Create a committed dependency-cycle fixture
+        run: |
+          mkdir -p .solid-failure-fixture
+          printf "import { helper } from './helper.js';\nexport const root = () => helper();\n" > .solid-failure-fixture/index.ts
+          printf "import { root } from './index.js';\nexport const helper = () => root();\n" > .solid-failure-fixture/helper.ts
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .solid-failure-fixture
+          git commit -m 'Add temporary threshold fixture'
+      - name: Run Action against intentional threshold breach
+        id: solid
+        continue-on-error: true
+        uses: ./
+        with:
+          target: .solid-failure-fixture
+          all: 'true'
+          comment: 'false'
+          fail-on: error
+          sarif-file: threshold-report.sarif
+      - name: Verify threshold failure and retained source-free reports
+        env:
+          STEP_OUTCOME: ${{ steps.solid.outcome }}
+          EXIT_CODE: ${{ steps.solid.outputs.exit-code }}
+          SHOULD_FAIL: ${{ steps.solid.outputs.should-fail }}
+          JSON_FILE: ${{ steps.solid.outputs.json-file }}
+          MARKDOWN_FILE: ${{ steps.solid.outputs.markdown-file }}
+          SARIF_FILE: ${{ steps.solid.outputs.sarif-file }}
+        run: |
+          test "$STEP_OUTCOME" = failure
+          test "$EXIT_CODE" = 1
+          test "$SHOULD_FAIL" = true
+          test -s "$JSON_FILE"
+          test -s "$MARKDOWN_FILE"
+          test -s "$SARIF_FILE"
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const report = JSON.parse(fs.readFileSync(process.env.JSON_FILE, "utf8"));
+            if (!report.shouldFail || report.exitCode !== 1 || report.analysisStatus !== "complete") process.exit(1);
+            if (report.prepareContext !== undefined) throw new Error("Mechanical JSON must not contain source-bearing preparation context");
+            if (!report.findings.some((finding) => finding.ruleId === "SOLID-D01")) throw new Error("Expected D01 in retained JSON report");
+            const sarif = JSON.parse(fs.readFileSync(process.env.SARIF_FILE, "utf8"));
+            if (!sarif.runs?.[0]?.results?.some((finding) => finding.ruleId === "SOLID-D01")) throw new Error("Expected D01 in retained SARIF report");
+          '
+      - name: Retain reports after the threshold breach
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: solid-principles-check-threshold-reports
+          path: |
+            ${{ steps.solid.outputs.sarif-file }}
+            ${{ steps.solid.outputs.json-file }}
+            ${{ steps.solid.outputs.markdown-file }}
+          if-no-files-found: error
+          retention-days: 14
+
+  verify-pnpm-version-pinning:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Create consumer package with a conflicting pnpm pin
+        run: |
+          mkdir -p .pnpm-consumer-fixture
+          printf '{"name":"consumer-fixture","packageManager":"pnpm@9.15.9"}\n' > .pnpm-consumer-fixture/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.21.0
+          package_json_file: .pnpm-consumer-fixture/package.json
+          run_install: false
+      - name: Confirm the checker version wins
+        run: test "$(pnpm --version)" = '10.21.0'

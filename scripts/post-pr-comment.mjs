@@ -99,9 +99,9 @@ async function resolveAuthenticatedLogin(apiBase, token) {
   try {
     const { data } = await githubRequest(`${apiBase}/user`, token);
     return typeof data?.login === 'string' ? data.login : null;
-  } catch {
-    // Installation tokens (GITHUB_TOKEN) do not have /user access; bot matching handles them.
-    return null;
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) return null;
+    throw error;
   }
 }
 
@@ -132,16 +132,7 @@ export async function postOrUpdatePrComment({
     : `${marker}\n${body}`;
   const safeBody = clampCommentBody(scopedBody);
 
-  let existing;
-  try {
-    existing = await listAllIssueComments(apiBase, repo, prNumber, token);
-  } catch (error) {
-    if (error.status === 403) {
-      return { action: 'skipped-readonly', status: 403, message: error.message };
-    }
-    throw error;
-  }
-
+  const existing = await listAllIssueComments(apiBase, repo, prNumber, token);
   const authenticatedLogin = expectedLogin ?? await resolveAuthenticatedLogin(apiBase, token) ?? 'github-actions[bot]';
   const sticky = existing.find((c) => isOwnedStickyComment(c, authenticatedLogin, marker));
 
@@ -149,9 +140,9 @@ export async function postOrUpdatePrComment({
     return { action: 'skipped', reason: 'clean-pr' };
   }
 
+  const currentHead = await readPullRequestHead(apiBase, repo, prNumber, token);
+  if (currentHead !== expectedHead) return { action: 'skipped', reason: 'stale-head', expectedHead, currentHead };
   try {
-    const currentHead = await readPullRequestHead(apiBase, repo, prNumber, token);
-    if (currentHead !== expectedHead) return { action: 'skipped', reason: 'stale-head', expectedHead, currentHead };
     if (sticky) {
       const patchUrl = `${apiBase}/repos/${repo}/issues/comments/${sticky.id}`;
       await githubRequest(patchUrl, token, {
@@ -217,7 +208,7 @@ async function runCli() {
 
   if (outcome.action === 'skipped-readonly') {
     process.stdout.write(
-      '::warning::Could not post PR comment (HTTP 403 — expected for fork PRs with read-only GITHUB_TOKEN). Review the job summary or SARIF artifact instead.\n',
+      '::warning::Could not post the PR comment (HTTP 403 — the token may be read-only for a fork or lack comment permission). Review the job summary or SARIF artifact instead.\n',
     );
     return;
   }
