@@ -84,10 +84,11 @@ async function runActionStep(repoDir, overrides = {}) {
     const separator = line.indexOf('=');
     return [line.slice(0, separator), line.slice(separator + 1)];
   }));
-  const prepared = outputs.signals_file ? JSON.parse(await fs.readFile(outputs.signals_file, 'utf8')) : null;
+  const summary = outputs.markdown_file ? await fs.readFile(summaryFile, 'utf8') : null;
+  const markdown = outputs.markdown_file ? await fs.readFile(outputs.markdown_file, 'utf8') : null;
   const report = outputs.json_file ? JSON.parse(await fs.readFile(outputs.json_file, 'utf8').catch(() => 'null')) : null;
   await fs.rm(runnerTemp, { recursive: true, force: true });
-  return { ...result, outputs, report, prepared };
+  return { ...result, outputs, report, summary, markdown };
 }
 
 test('composite step compares normal push before..after and reports exit 0', async () => {
@@ -196,6 +197,8 @@ test('threshold failure preserves report outputs and exit 1', async () => {
     assert.equal(run.outputs.should_fail, 'true');
     assert.ok(run.outputs.json_file);
     assert.ok(run.report.summary.laws > 0);
+    assert.match(run.summary, /SOLID-D01/);
+    assert.equal(run.summary, run.markdown);
   } finally {
     await fs.rm(repo.dir, { recursive: true, force: true });
   }
@@ -239,7 +242,7 @@ test('unsupported, mixed and supported changes are reported without creating pre
       assert.equal(run.outputs.analysis_status, expected, run.stderr);
       assert.equal(run.outputs.exit_code, expected === 'unsupported' ? '2' : '0');
       assert.deepEqual(run.report.coverage.unsupportedCodeFiles.sort(), unsupported);
-      assert.equal(run.prepared, null);
+      assert.equal(run.report.prepareContext, undefined);
       assert.equal(run.outputs.signals_file, undefined);
     }
   } finally {

@@ -77,7 +77,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      security-events: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -119,7 +118,7 @@ jobs:
           test -s "$JSON_FILE"
           test -s "$MARKDOWN_FILE"
           test -s "$SARIF_FILE"
-          test -s "$GITHUB_STEP_SUMMARY"
+          grep -q SOLID-D01 "$MARKDOWN_FILE"
           node --input-type=module -e '
             import fs from "node:fs";
             const report = JSON.parse(fs.readFileSync(process.env.JSON_FILE, "utf8"));
@@ -129,11 +128,6 @@ jobs:
             const sarif = JSON.parse(fs.readFileSync(process.env.SARIF_FILE, "utf8"));
             if (!sarif.runs?.[0]?.results?.some((finding) => finding.ruleId === "SOLID-D01")) throw new Error("Expected D01 in retained SARIF report");
           '
-      - name: Upload SARIF after threshold failure
-        if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('threshold-report.sarif') != ''
-        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
-        with:
-          sarif_file: threshold-report.sarif
       - name: Retain reports after the threshold breach
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
