@@ -1,12 +1,13 @@
 # solid-principles-check
 
-**Catch architectural decay in pull requests before it compounds — without SOLID dogma, noisy false positives, or paying an LLM on every push.**
+**Keep your codebase clean PR by PR — catching real architectural decay without SOLID dogma or noisy false positives.**
 
-Drop it into GitHub Actions in 5 lines. It spots circular dependencies, broken contracts, god functions, bloated interfaces, and layer violations **in under a second**, ignores pre-existing debt, and stays silent on clean PRs.
+Drop it into GitHub Actions in 5 lines. It spots circular dependencies, broken substitution contracts, bloated interfaces, and tangled responsibilities, ignores pre-existing debt, and stays completely quiet on clean PRs.
 
-- **Zero config, advisory by default** — posts one tidy PR comment when something matters; never fails CI until you opt in.
+- **High signal, zero noise** — separates objective structural breaks from advisory design prompts, and skips the dogmatic stuff real engineers hate.
 - **Only blames your diff** — compares `base` vs `head` git snapshots, tracks renames, and celebrates when a PR *removes* old debt.
-- **No AI required** — runs deterministically for free in CI (single runtime dep: `typescript`). Optional 2-pass LLM review skips clean PRs at `$0`.
+- **Actionable advice, not vague warnings** — computes real caller-role splits for fat interfaces and links every finding to concrete before/after refactor examples.
+- **Works with or without AI** — deterministic analysis out of the box (zero API keys needed), plus an opt-in 2-pass LLM review where a fresh hostile verifier tries to disprove every finding before you see it.
 - **Framework-agnostic, 11 languages** — deep AST analysis for TypeScript & JavaScript, plus structural & import-graph checks for Python, Go, Rust, Swift, Java, C#, Kotlin, PHP, and Ruby.
 
 ---
@@ -202,12 +203,11 @@ Or suppress a single line inline with a required reason:
 
 ---
 
-## Speed & Dogfooding
+## Quality & Dogfooding
 
-Benchmarked on real TypeScript repos (Apple Silicon, Node 24):
-- **422 files:** ~300 ms · **1,077 files:** ~540 ms · **1,537 files:** ~680 ms
+Every false positive found while testing against real repositories becomes a permanent negative regression test in `tests/`.
 
-This repo runs `solid-principles-check` on itself in CI on every commit — enforcing 5 isolated architectural layers (`core`, `adapters`, `rules`, `reporters`, `review`) with **0 laws, 0 rules, and 0 signals** across all 25 rules.
+This repo also runs `solid-principles-check` on itself in CI on every commit — enforcing 5 isolated architectural layers (`core`, `adapters`, `rules`, `reporters`, `review`) with **0 laws, 0 rules, and 0 signals** across all 25 rules, with a single runtime dependency (`typescript`).
 
 Architecture notes & adapter guide: [`docs/SPEC.md`](docs/SPEC.md).
 
