@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 /**
  * Zero-dependency glob matcher supporting *, **, ?, and nested {a,b} brace expansion
  * with compiled RegExp memoization.
@@ -6,7 +8,8 @@
 const REGEX_CACHE = new Map();
 
 export function normalizePath(filePath) {
-  return String(filePath).replaceAll('\\', '/').replace(/^\.\//, '');
+  const value = String(filePath);
+  return (path.sep === '\\' ? value.replaceAll('\\', '/') : value).replace(/^\.\//, '');
 }
 
 function expandBraces(pattern) {
@@ -106,10 +109,11 @@ export function globToRegExp(pattern) {
 export function matchesAnyGlob(relPath, patterns = []) {
   if (!patterns || patterns.length === 0) return false;
   const normalized = normalizePath(relPath);
+  let matched = false;
   for (const pattern of patterns) {
-    if (globToRegExp(pattern).test(normalized)) {
-      return true;
-    }
+    const negated = pattern.startsWith('!');
+    const value = negated ? pattern.slice(1) : pattern;
+    if (value && globToRegExp(value).test(normalized)) matched = !negated;
   }
-  return false;
+  return matched;
 }

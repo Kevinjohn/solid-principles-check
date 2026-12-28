@@ -44,16 +44,19 @@ export async function listRepoFiles(rootDir, ignorePatterns = [], targetPrefix =
 
 async function filterExistingFiles(rootDir, relPaths) {
   const existing = [];
-  await Promise.all(
-    relPaths.map(async (relPath) => {
+  let cursor = 0;
+  async function worker() {
+    while (cursor < relPaths.length) {
+      const relPath = relPaths[cursor++];
       try {
         const st = await fs.lstat(path.join(rootDir, relPath));
         if (st.isFile()) existing.push(relPath);
-      } catch {
-        // Deleted in working tree while still in index.
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw new Error(`Failed to inspect worktree file ${relPath}: ${error.message}`);
       }
-    }),
-  );
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(32, relPaths.length) }, worker));
   existing.sort();
   return existing;
 }
@@ -150,10 +153,12 @@ function parseDiffSpec(diffSpec, gitRoot) {
     return { baseRef: base, headRef: 'HEAD', threeDot: true };
   }
   if (diffSpec.includes('...')) {
+    if ((diffSpec.match(/\.\.\./g) ?? []).length !== 1) throw new Error(`Invalid diff range "${diffSpec}". Expected one base...head range.`);
     const [base, head] = diffSpec.split('...');
     return { baseRef: validateRefName(base), headRef: validateRefName(head || 'HEAD'), threeDot: true };
   }
   if (diffSpec.includes('..')) {
+    if ((diffSpec.match(/\.\./g) ?? []).length !== 1) throw new Error(`Invalid diff range "${diffSpec}". Expected one base..head range.`);
     const [base, head] = diffSpec.split('..');
     return { baseRef: validateRefName(base), headRef: validateRefName(head || 'HEAD'), threeDot: false };
   }
@@ -330,6 +335,9 @@ export async function resolveScope({ repoRoot, diffSpec = null, scanAll = false,
 
   if (diffSpec && !gitRoot) {
     throw new Error(`--diff "${diffSpec}" requires a Git repository, but "${resolvedTarget}" is not inside a Git work tree.`);
+  }
+  if (!gitRoot && !scanAll) {
+    throw new Error(`"${resolvedTarget}" is not inside a Git repository. Pass --all to explicitly scan this directory.`);
   }
 
   const rawTargetRel = gitRoot ? normalizePath(path.relative(gitRoot, resolvedTarget)) : '';

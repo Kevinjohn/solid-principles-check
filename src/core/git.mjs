@@ -62,18 +62,20 @@ export function verifyCommitRef(gitRoot, ref) {
 }
 
 export function resolveAutoBaseRef(gitRoot) {
-  const head = verifyCommitRef(gitRoot, 'HEAD');
-  const candidates = ['origin/main', 'origin/master', 'main', 'master', 'HEAD~1'];
+  const upstream = runGit(gitRoot, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], { allowFailure: true });
+  const defaultBranch = runGit(gitRoot, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], { allowFailure: true });
+  const candidates = [upstream?.trim(), defaultBranch?.trim(), 'origin/main', 'origin/master', 'main', 'master'].filter(Boolean);
+  const seen = new Set();
   for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
     const resolved = runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`], {
       allowFailure: true,
     });
-    if (resolved && resolved.trim() !== head) {
-      return candidate;
-    }
+    if (resolved) return candidate;
   }
   throw new Error(
-    'Could not auto-detect a base branch (tried origin/main, origin/master, main, master, HEAD~1). Pass --diff <base>..HEAD explicitly.',
+    'Could not auto-detect an upstream or default base branch. Pass --diff <base>..HEAD explicitly.',
   );
 }
 
@@ -115,6 +117,21 @@ export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPr
   return files;
 }
 
+function treeBlobsAtRef(gitRoot, commitRef, targetPrefix = '') {
+  const args = ['ls-tree', '-r', '-z', commitRef];
+  if (targetPrefix) args.push('--', targetPrefix.replace(/\/$/, ''));
+  const out = runGit(gitRoot, args, { allowFailure: false });
+  const blobs = new Map();
+  for (const record of out.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab < 0) continue;
+    const [mode, type, oid] = record.slice(0, tab).split(' ');
+    const file = normalizePath(record.slice(tab + 1));
+    if (type === 'blob' && mode.startsWith('100')) blobs.set(file, oid);
+  }
+  return blobs;
+}
+
 /**
  * Reads many files at a git commit in ONE `git cat-file --batch` invocation,
  * skipping binary files (NUL byte) and blobs exceeding maxFileBytes.
@@ -123,54 +140,56 @@ export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes =
   const sources = new Map();
   let skippedLarge = 0;
   let skippedBinary = 0;
+  const skippedLargeFiles = [];
+  const skippedBinaryFiles = [];
 
   if (!commitRef || relPaths.length === 0) {
     return { sources, skippedLarge, skippedBinary };
   }
 
   const safeRef = validateRefName(commitRef);
-  const input = `${relPaths.map((p) => `${safeRef}:${normalizePath(p)}`).join('\n')}\n`;
-  const buf = runGit(gitRoot, ['cat-file', '--batch'], {
-    allowFailure: false,
-    input,
-    encoding: null,
-  });
-
-  let offset = 0;
-  for (let i = 0; i < relPaths.length; i += 1) {
-    if (offset >= buf.length) {
-      throw new Error(`Unexpected end of git cat-file --batch stream at file ${relPaths[i]}.`);
+  const blobs = treeBlobsAtRef(gitRoot, safeRef);
+  const entries = relPaths.map((file) => [file, blobs.get(normalizePath(file))]).filter(([, oid]) => oid);
+  const batchBytes = 16 * 1024 * 1024;
+  let batch = [];
+  let estimated = 0;
+  const consume = (items) => {
+    if (!items.length) return;
+    const check = runGit(gitRoot, ['cat-file', '--batch-check'], { input: `${items.map(([, oid]) => oid).join('\n')}\n` });
+    const sizes = check.trim().split('\n').map((line) => Number(line.split(' ').at(-1)));
+    const eligible = [];
+    items.forEach((item, index) => {
+      const size = sizes[index];
+      if (!Number.isFinite(size) || size < 0) throw new Error(`Invalid git cat-file size response for ${item[0]}.`);
+      if (size > maxFileBytes) { skippedLarge += 1; skippedLargeFiles.push(item[0]); }
+      else eligible.push(item);
+    });
+    if (!eligible.length) return;
+    const raw = runGit(gitRoot, ['cat-file', '--batch'], { input: `${eligible.map(([, oid]) => oid).join('\n')}\n`, encoding: null });
+    let offset = 0;
+    for (const [file, oid] of eligible) {
+      const nl = raw.indexOf(0x0a, offset);
+      if (nl < 0) throw new Error(`Malformed git cat-file --batch header for ${file}.`);
+      const header = raw.subarray(offset, nl).toString('utf8');
+      offset = nl + 1;
+      const [returnedOid, type, sizeText] = header.split(' ');
+      const size = Number(sizeText);
+      if (returnedOid !== oid || type !== 'blob' || !Number.isFinite(size) || size > maxFileBytes || offset + size > raw.length) {
+        throw new Error(`Invalid git cat-file object response for ${file}.`);
+      }
+      const content = raw.subarray(offset, offset + size);
+      offset += size + 1;
+      if (content.includes(0)) { skippedBinary += 1; skippedBinaryFiles.push(file); }
+      else sources.set(file, content.toString('utf8'));
     }
-    const nl = buf.indexOf(0x0a, offset);
-    if (nl === -1) {
-      throw new Error(`Malformed git cat-file --batch header for ${relPaths[i]}.`);
-    }
-    const header = buf.subarray(offset, nl).toString('utf8');
-    offset = nl + 1;
-
-    if (header.endsWith(' missing')) {
-      continue;
-    }
-
-    const parts = header.split(' ');
-    const size = Number(parts[parts.length - 1]);
-    if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) {
-      throw new Error(`Invalid git cat-file object header "${header}" for ${relPaths[i]}.`);
-    }
-
-    const contentBuf = buf.subarray(offset, offset + size);
-    offset += size + 1;
-
-    if (size > maxFileBytes) {
-      skippedLarge += 1;
-      continue;
-    }
-    if (contentBuf.includes(0)) {
-      skippedBinary += 1;
-      continue;
-    }
-    sources.set(relPaths[i], contentBuf.toString('utf8'));
+  };
+  for (const entry of entries) {
+    const estimate = maxFileBytes + 1;
+    if (batch.length && estimated + estimate > batchBytes) { consume(batch); batch = []; estimated = 0; }
+    batch.push(entry);
+    estimated += estimate;
   }
+  consume(batch);
 
-  return { sources, skippedLarge, skippedBinary };
+  return { sources, skippedLarge, skippedBinary, skippedLargeFiles, skippedBinaryFiles };
 }

@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import test from 'node:test';
+import { mergeConfig } from '../src/core/config.mjs';
+import { loadSnapshots } from '../src/core/snapshots.mjs';
+import { listFilesAtRef, readFilesAtRefBatch } from '../src/core/diff.mjs';
+
+const registry = { canAnalyzeFile: (file) => /\.(?:[cm]?[jt]sx?)$/i.test(file) };
+
+async function fixture(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-snapshot-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.email', 'snapshot@example.invalid');
+  git('config', 'user.name', 'Snapshot Test');
+  return { root, git };
+}
+
+test('loadSnapshots reads policy and source from selected refs, independent of dirty local config', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.mkdir(path.join(root, 'src'), { recursive: true });
+  await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ rules: { 'SOLID-S01': 'off' }, ignore: ['src/skip.ts'] }));
+  await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
+  await fs.writeFile(path.join(root, 'tsconfig.custom.json'), '{"compilerOptions":{"strict":true}}\n');
+  await fs.writeFile(path.join(root, 'jsconfig.json'), '{"compilerOptions":{"checkJs":true}}\n');
+  await fs.writeFile(path.join(root, 'src', 'keep.ts'), 'export const x = 1;\n');
+  await fs.writeFile(path.join(root, 'src', 'skip.ts'), 'export const ignored = 1;\n');
+  git('add', '.'); git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  await fs.writeFile(path.join(root, 'src', 'keep.ts'), 'export const x = 2;\n');
+  git('add', '.'); git('commit', '-qm', 'head');
+  const head = git('rev-parse', 'HEAD');
+  await fs.writeFile(path.join(root, 'solid.config.json'), '{invalid local json');
+  await fs.writeFile(path.join(root, 'src', 'keep.ts'), 'export const dirty = true;\n');
+
+  const result = await loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${head}`, registry });
+  assert.equal(result.head.config.rules['SOLID-S01'], 'off');
+  assert.equal(result.head.configPath, 'solid.config.json');
+  assert.equal(result.head.sources.get('src/keep.ts'), 'export const x = 2;\n');
+  assert.equal(result.base.sources.get('src/keep.ts'), 'export const x = 1;\n');
+  assert.equal(result.head.sources.get('package.json'), '{"type":"module"}\n');
+  assert.equal(result.head.sources.get('tsconfig.custom.json'), '{"compilerOptions":{"strict":true}}\n');
+  assert.equal(result.base.sources.get('jsconfig.json'), '{"compilerOptions":{"checkJs":true}}\n');
+  assert.equal(result.head.sources.has('src/skip.ts'), false);
+  assert.ok(result.head.omissions.some((item) => item.file === 'src/skip.ts' && item.reason === 'ignored-by-policy' && !item.required));
+  await assert.rejects(loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${head}..HEAD`, registry }), /Invalid diff range/);
+});
+
+test('missing snapshot config uses defaults and explicit config and failOn overrides apply to both sides', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.writeFile(path.join(root, 'sample.ts'), 'export const value = 1;\n');
+  git('add', '.'); git('commit', '-qm', 'without policy');
+  const base = git('rev-parse', 'HEAD');
+  await fs.writeFile(path.join(root, 'sample.ts'), 'export const value = 2;\n');
+  git('add', '.'); git('commit', '-qm', 'changed');
+  const head = git('rev-parse', 'HEAD');
+  await fs.writeFile(path.join(root, 'custom.json'), JSON.stringify({ failOn: 'warning', ignore: ['sample.ts'] }));
+  const defaultResult = await loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${head}`, failOnOverride: 'error', registry });
+  assert.equal(defaultResult.head.config.failOn, 'error');
+  assert.equal(defaultResult.base.config.failOn, 'error');
+  assert.equal(defaultResult.head.configPath, null);
+  const customResult = await loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${head}`, configPath: 'custom.json', registry });
+  assert.equal(customResult.head.config.failOn, 'warning');
+  assert.equal(customResult.base.config.failOn, 'warning');
+  assert.equal(customResult.head.sources.has('sample.ts'), false);
+  assert.equal(customResult.base.sources.has('sample.ts'), false);
+});
+
+test('loadSnapshots keeps deleted paths and uses repository scope for a nested target', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });
+  await fs.writeFile(path.join(root, 'packages', 'app', 'gone.ts'), 'export const gone = true;\n');
+  await fs.writeFile(path.join(root, 'outside.ts'), 'export const outside = true;\n');
+  git('add', '.'); git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  await fs.rm(path.join(root, 'packages', 'app', 'gone.ts'));
+  git('add', '-A'); git('commit', '-qm', 'delete');
+  const head = git('rev-parse', 'HEAD');
+  const result = await loadSnapshots({ resolvedRoot: path.join(root, 'packages', 'app'), diffSpec: `${base}..${head}`, registry });
+  assert.equal(result.scope.rootForFiles, await fs.realpath(root));
+  assert.equal(result.scope.targetPrefix, 'packages/app/');
+  assert.ok(result.scope.deletedFiles.includes('packages/app/gone.ts'));
+  assert.ok(result.head.files.includes('outside.ts'), 'root policy and dependency context remain available');
+});
+
+test('nested package layer config is scoped and default dependency ignores are effective', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });
+  await fs.mkdir(path.join(root, 'node_modules', 'dep'), { recursive: true });
+  await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ layers: [{ name: 'infra', include: ['infra/**'] }] }));
+  await fs.writeFile(path.join(root, 'packages', 'app', 'solid.config.json'), JSON.stringify({ layers: [{ name: 'domain', include: ['src/**'], disallowTypes: ['infra'] }] }));
+  await fs.writeFile(path.join(root, 'packages', 'app', 'src.ts'), 'export const ok = true;\n');
+  await fs.writeFile(path.join(root, 'node_modules', 'dep', 'index.js'), 'module.exports = {};\n');
+  git('add', '.'); git('commit', '-qm', 'head');
+  const result = await loadSnapshots({ resolvedRoot: root, diffSpec: null, scanAll: true, registry });
+  assert.ok(result.head.config.layers.some((layer) => layer.scopeRoot === 'packages/app' && layer.include[0] === 'src/**' && layer.disallowTypes.includes('infra')));
+  assert.equal(result.head.sources.has('node_modules/dep/index.js'), false);
+  assert.ok(result.head.omissions.some((item) => item.file === 'node_modules/dep/index.js' && item.reason === 'ignored-by-policy'));
+});
+
+test('config rejects unknown layer properties and retains validated departure expiry', () => {
+  assert.throws(() => mergeConfig({ layers: [{ name: 'x', include: ['src/**'], disalow: ['y'] }] }), /unknown key/);
+  assert.throws(() => mergeConfig({ layers: [{ name: 'all', include: ['src/**'] }, { name: 'domain', include: ['src/domain/**'] }] }), /overlap/);
+  const config = mergeConfig({ departures: [{ id: 'one', rule: 'SOLID-S01', path: 'src/**', reason: 'known debt', owner: 'team', expiresAt: '2027-01-01T00:00:00Z' }] });
+  assert.equal(config.departures[0].expiresAt, '2027-01-01T00:00:00Z');
+  assert.equal(config.departures[0].owner, 'team');
+});
+
+test('ignore exceptions can include a legitimate default-excluded build source but never dependencies', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.mkdir(path.join(root, 'build'), { recursive: true });
+  await fs.mkdir(path.join(root, 'node_modules', 'dep'), { recursive: true });
+  await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ ignore: ['!build/owned.ts'] }));
+  await fs.writeFile(path.join(root, 'build', 'owned.ts'), 'export const owned = true;\n');
+  await fs.writeFile(path.join(root, 'node_modules', 'dep', 'index.js'), 'module.exports = {};\n');
+  git('add', '.'); git('commit', '-qm', 'head');
+  const result = await loadSnapshots({ resolvedRoot: root, diffSpec: null, scanAll: true, registry });
+  assert.equal(result.head.sources.has('build/owned.ts'), true);
+  assert.equal(result.head.sources.has('node_modules/dep/index.js'), false);
+  assert.throws(() => mergeConfig({ ignore: ['src/[ab].ts'] }), /unsupported ignore glob/);
+  assert.throws(() => mergeConfig({ ignore: ['!node_modules/**'] }), /cannot be re-included/);
+});
+
+test('Git snapshot reads preserve unusual POSIX path identities without shifting blobs', async (t) => {
+  const { root, git } = await fixture(t);
+  const names = ['quote".ts', 'tab\t.ts', 'line\nbreak.ts', 'literal\\slash.ts', 'normal.ts'];
+  for (const [index, name] of names.entries()) {
+    await fs.writeFile(path.join(root, name), `export const value${index} = ${index};\n`);
+  }
+  git('add', '-A'); git('commit', '-qm', 'unusual names');
+  const commit = git('rev-parse', 'HEAD');
+  const files = listFilesAtRef(root, commit);
+  assert.deepEqual(new Set(files), new Set(names));
+  const result = readFilesAtRefBatch(root, commit, names);
+  for (const [index, name] of names.entries()) assert.equal(result.sources.get(name), `export const value${index} = ${index};\n`);
+});
+
+test('required large and binary source omissions retain path, reason, and required status', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.writeFile(path.join(root, 'too-large.ts'), `export const value = "${'x'.repeat(2 * 1024 * 1024)}";\n`);
+  await fs.writeFile(path.join(root, 'binary.ts'), Buffer.from([0x65, 0x78, 0x70, 0, 0x72]));
+  git('add', '-A'); git('commit', '-qm', 'large and binary');
+  const result = await loadSnapshots({ resolvedRoot: root, diffSpec: 'HEAD', registry });
+  assert.ok(result.head.omissions.some((item) => item.file === 'too-large.ts' && item.reason === 'large-file' && item.required === true));
+  assert.ok(result.head.omissions.some((item) => item.file === 'binary.ts' && item.reason === 'binary-file' && item.required === true));
+  assert.equal(result.head.skippedLarge, 1);
+  assert.equal(result.head.skippedBinary, 1);
+});
