@@ -329,6 +329,7 @@ export function renderRulesMarkdown() {
     '- **Signal (`note`):** Advisory architectural prompt designed to focus human or Layer 2 AI review. **Signals never fail CI.**',
     '',
     'Run `solid-principles-check explain <RULE-ID>` in your terminal at any time to view any rule offline.',
+    'Executable project examples for all 25 rules are covered in `tests/project_examples.test.mjs`; each asserts its exact finding identity and matched controls.',
     '',
     '---',
   ];
