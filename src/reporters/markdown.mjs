@@ -20,9 +20,13 @@ function sanitizeText(value) {
 function formatCodeSpan(value) {
   const safe = String(value ?? '')
     .replace(/[\x00-\x1f\x7f]/g, '')
-    .replaceAll('|', '\\|')
-    .replaceAll('`', "'");
-  return `\`${safe}\``;
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('|', '&#124;');
+  const delimiter = '`'.repeat(Math.max(1, ...[...safe.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  const padding = safe.startsWith('`') || safe.endsWith('`') ? ' ' : '';
+  return `${delimiter}${padding}${safe}${padding}${delimiter}`;
 }
 
 function formatRuleLink(ruleId) {
@@ -35,13 +39,13 @@ function formatLocation(finding) {
 
 function renderFindingsTable(items) {
   const rows = [
-    '| Rule | Principle | Location | Finding |',
-    '| :--- | :---: | :--- | :--- |',
+    '| Rule | Tier | Principle | Location | Finding |',
+    '| :--- | :---: | :---: | :--- | :--- |',
   ];
   for (const f of items) {
     const llmTag = f.source === 'llm' ? (f.verdict === 'verified' ? ' _(AI verified)_' : ' _(AI note)_') : '';
     rows.push(
-      `| ${formatRuleLink(f.ruleId)} | **${sanitizeText(f.principle)}** | ${formatLocation(f)} | ${sanitizeText(f.message)}${llmTag} |`,
+      `| ${formatRuleLink(f.ruleId)} | ${sanitizeText(f.tier ?? 'unknown')} | **${sanitizeText(f.principle)}** | ${formatLocation(f)} | ${sanitizeText(f.message)}${llmTag} |`,
     );
   }
   return rows.join('\n');
@@ -86,7 +90,8 @@ function appendDismissedSignals(lines, dismissedSignals) {
   for (const d of dismissedSignals) {
     if (!d || typeof d !== 'object') continue;
     const loc = d.file ? ` ${formatCodeSpan(`${d.file}:${d.line ?? 1}`)}` : '';
-    rows.push(`- ${formatRuleLink(d.ruleId ?? 'SOLID-S01')}${loc} — ${sanitizeText(d.reason)}`);
+    const rule = d.ruleId ? formatRuleLink(d.ruleId) : formatCodeSpan('unknown rule');
+    rows.push(`- ${rule}${loc} — ${sanitizeText(d.reason)}`);
   }
   if (rows.length === 0) return;
   lines.push('<details>');
@@ -125,15 +130,25 @@ export function formatMarkdownReport(result) {
 
   const scopeLabel =
     result.mode === 'diff'
-      ? `Scoped to **${result.changedFiles.length}** changed file(s) (${formatCodeSpan(`${result.diff?.baseRef ?? 'base'}..${result.diff?.headRef ?? 'HEAD'}`)}).`
-      : `Full scan across **${result.analyzedFiles ?? result.discoveredFiles ?? 0}** analyzed file(s).`;
+      ? `Scoped to **${result.changedFiles.length}** changed file(s)${result.targetPrefix ? ` within ${formatCodeSpan(result.targetPrefix)}` : ''} (${formatCodeSpan(`${result.diff?.baseRef ?? 'base'}..${result.diff?.headRef ?? 'HEAD'}`)}).`
+      : `Full scan${result.targetPrefix ? ` within ${formatCodeSpan(result.targetPrefix)}` : ''} across **${result.analyzedFiles ?? result.discoveredFiles ?? 0}** analyzed file(s).`;
 
   const resolvedPart = summary.resolved > 0 ? ` · **Resolved:** ${summary.resolved}` : '';
   lines.push(scopeLabel);
+  if (result.diff?.requestedBaseRef || result.diff?.effectiveBaseRef) {
+    lines.push(`Comparison requested ${formatCodeSpan(result.diff.requestedBaseRef ?? result.diff.baseRef ?? 'unknown')} and used ${formatCodeSpan(result.diff.effectiveBaseRef ?? result.diff.baseRef ?? 'unknown')}.`);
+  }
+  if (result.analysisStatus && result.analysisStatus !== 'complete') {
+    lines.push(`**Analysis status:** ${sanitizeText(result.analysisStatus)} · **Exit:** ${result.exitCode ?? 2}. Coverage is incomplete or unsupported.`);
+    for (const omission of result.coverage?.omissions ?? []) lines.push(`- Coverage omission: ${formatCodeSpan(omission.file ?? '(project)')} — ${sanitizeText(omission.reason ?? 'unspecified')}`);
+    for (const file of result.coverage?.unsupportedCodeFiles ?? []) lines.push(`- Unsupported code: ${formatCodeSpan(file)}`);
+  }
+  if (result.filters) lines.push(`Display filters are active. Showing ${result.filters.shownCount} of ${result.filters.totalMatching} matching findings. ${result.filters.hiddenBlockers ?? 0} blocking finding(s) are hidden from this view.`);
   lines.push('');
   lines.push(
     `**Laws:** ${summary.laws} · **Rules:** ${summary.rules} · **Review Signals:** ${summary.signals} · **Departures:** ${summary.suppressed}${resolvedPart} · **Mode:** ${formatCodeSpan(`fail-on=${result.failOn}`)}`,
   );
+  lines.push(`**Threshold:** ${result.shouldFail ? 'breached' : 'within policy'} · **Analysis:** ${sanitizeText(result.analysisStatus ?? 'unknown')} · **Exit:** ${result.exitCode ?? (result.shouldFail ? 1 : 0)}`);
   lines.push('');
 
   if (hardFindings.length === 0 && signals.length === 0) {

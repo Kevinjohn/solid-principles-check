@@ -72,17 +72,6 @@ function formatRulesTable() {
 
 async function handleInit(targetDir, force) {
   const dest = path.resolve(targetDir, 'solid.config.json');
-  if (!force) {
-    try {
-      await fs.access(dest);
-      process.stderr.write(`solid.config.json already exists at ${dest}. Pass --force to overwrite.\n`);
-      process.exitCode = 2;
-      return;
-    } catch {
-      // Does not exist yet; proceed.
-    }
-  }
-
   const starter = {
     ignore: ['dist/**', 'build/**', 'coverage/**', '**/*.generated.*'],
     failOn: 'none',
@@ -90,7 +79,25 @@ async function handleInit(targetDir, force) {
     layers: [],
     departures: [],
   };
-  await fs.writeFile(dest, `${JSON.stringify(starter, null, 2)}\n`, 'utf8');
+  if (force) {
+    await fs.writeFile(dest, `${JSON.stringify(starter, null, 2)}\n`, 'utf8');
+  } else {
+    try {
+      const handle = await fs.open(dest, 'wx');
+      try {
+        await handle.writeFile(`${JSON.stringify(starter, null, 2)}\n`, 'utf8');
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      if (error.code === 'EEXIST') {
+        process.stderr.write(`solid.config.json already exists at ${dest}. Pass --force to overwrite.\n`);
+        process.exitCode = 2;
+        return;
+      }
+      throw error;
+    }
+  }
   process.stdout.write(`Created ${dest}\n`);
 }
 
@@ -109,22 +116,56 @@ function handleExplain(ruleArg) {
   process.stdout.write(formatted);
 }
 
-async function writeReports(result, rawResult, primaryFormat, values) {
-  const primaryOutput = formatReport(primaryFormat, result);
+async function writeReports(viewResult, machineResult, primaryFormat, values, { writeStdout = true, color = undefined, prepareResult = machineResult, writeSideFiles = true } = {}) {
+  const primaryResult = primaryFormat === 'json' || primaryFormat === 'sarif' ? machineResult : viewResult;
+  const primaryOutput = formatReport(primaryFormat, primaryResult, { color });
   if (values.out) {
     await writeOutput(values.out, primaryOutput);
-  } else {
+  } else if (writeStdout) {
     process.stdout.write(primaryOutput);
   }
 
-  if (values['sarif-out']) await writeOutput(values['sarif-out'], formatReport('sarif', result));
-  if (values['markdown-out']) await writeOutput(values['markdown-out'], formatReport('markdown', result));
-  if (values['json-out']) await writeOutput(values['json-out'], formatReport('json', result));
-  if (values['prepare-out']) await writeOutput(values['prepare-out'], formatReport('json', rawResult));
+  if (writeSideFiles) {
+    if (values['sarif-out']) await writeOutput(values['sarif-out'], formatReport('sarif', machineResult));
+    if (values['markdown-out']) await writeOutput(values['markdown-out'], formatReport('markdown', viewResult));
+    if (values['json-out']) await writeOutput(values['json-out'], formatReport('json', machineResult));
+    if (values['prepare-out']) await writeOutput(values['prepare-out'], formatReport('json', prepareResult));
+  }
+}
+
+const COMMAND_OPTIONS = {
+  check: new Set(['target', 'diff', 'all', 'config', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'help']),
+  review: new Set(['target', 'diff', 'all', 'config', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'provider', 'model', 'api-key', 'base-url', 'force-llm', 'allow-missing-key', 'help']),
+  prepare: new Set(['target', 'diff', 'all', 'config', 'fail-on', 'help']),
+  init: new Set(['target', 'force', 'help']),
+  explain: new Set(['help']),
+  rules: new Set(['help']),
+};
+
+function validateCommandOptions(command, values, explicitOptions = new Set()) {
+  const allowed = COMMAND_OPTIONS[command];
+  if (!allowed) return true;
+  const relevant = {
+    target: values.target !== process.cwd(), diff: values.diff !== undefined, all: values.all,
+    config: values.config !== undefined, format: values.format !== 'terminal', out: values.out !== undefined,
+    'sarif-out': values['sarif-out'] !== undefined, 'markdown-out': values['markdown-out'] !== undefined,
+    'json-out': values['json-out'] !== undefined, 'prepare-out': values['prepare-out'] !== undefined,
+    'fail-on': values['fail-on'] !== undefined, tier: values.tier !== undefined, principle: values.principle !== undefined,
+    top: values.top !== undefined, provider: values.provider !== 'auto', model: values.model !== undefined,
+    'api-key': values['api-key'] !== undefined, 'base-url': values['base-url'] !== undefined,
+    'force-llm': values['force-llm'], 'allow-missing-key': values['allow-missing-key'], force: values.force,
+  };
+  const invalid = Object.entries(relevant).find(([name, present]) => (present || explicitOptions.has(name)) && !allowed.has(name));
+  if (invalid) {
+    process.stderr.write(`Option --${invalid[0]} is not valid for the ${command} command.\n`);
+    process.exitCode = 2;
+    return false;
+  }
+  return true;
 }
 
 function parseCliArgs() {
-  return parseArgs({
+  const parsed = parseArgs({
     allowPositionals: true,
     options: {
       target: { type: 'string', default: process.cwd() },
@@ -151,9 +192,12 @@ function parseCliArgs() {
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
+  parsed.explicitOptions = new Set(process.argv.slice(2).flatMap((arg) => arg.startsWith('--') ? [arg.slice(2).split('=')[0]] : []));
+  return parsed;
 }
 
-async function runAnalysisCommand(command, values) {
+async function runAnalysisCommand(command, values, explicitOptions) {
+  if (!validateCommandOptions(command, values, explicitOptions)) return;
   if (values.all && values.diff) {
     process.stderr.write('Cannot combine --all with --diff. Choose one scope.\n');
     process.exitCode = 2;
@@ -171,32 +215,87 @@ async function runAnalysisCommand(command, values) {
     includePrepareContext: isPrepare || Boolean(values['prepare-out']),
   };
 
-  const tiers = parseTierFilter(values.tier);
-  const principles = parsePrincipleFilter(values.principle);
-  const top = parseTopLimit(values.top);
+  let tiers;
+  let principles;
+  let top;
+  try {
+    tiers = parseTierFilter(values.tier);
+    principles = parsePrincipleFilter(values.principle);
+    top = parseTopLimit(values.top);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 2;
+    return;
+  }
 
-  const rawResult =
-    command === 'review'
-      ? await reviewSolid({
-          ...baseOptions,
+  let persistedMechanical;
+  const persistMechanical = async (mechanicalResult) => {
+    persistedMechanical = mechanicalResult;
+    const view = filterCheckResult(mechanicalResult, { tiers, principles, top });
+    await writeReports(view, mechanicalResult, primaryFormat, values, {
+      writeStdout: false,
+      color: values.out ? false : undefined,
+    });
+    return view;
+  };
+
+  let rawResult;
+  if (command === 'review') {
+    try {
+      rawResult = await reviewSolid({
+        ...baseOptions,
+        provider: values.provider,
+        model: values.model ?? null,
+        apiKey: values['api-key'] ?? null,
+        baseUrl: values['base-url'] ?? null,
+        forceLlm: values['force-llm'],
+        allowMissingKey: values['allow-missing-key'] || process.env.SOLID_LLM_ALLOW_MISSING_KEY === 'true',
+        onMechanicalResult: persistMechanical,
+      });
+    } catch (error) {
+      if (!persistedMechanical) throw error;
+      process.stderr.write(`Layer 2 review failed: ${error.message}\n`);
+      const failedReview = {
+        ...persistedMechanical,
+        llmReview: {
           provider: values.provider,
           model: values.model ?? null,
-          apiKey: values['api-key'] ?? null,
-          baseUrl: values['base-url'] ?? null,
-          forceLlm: values['force-llm'],
-          allowMissingKey: values['allow-missing-key'] || process.env.SOLID_LLM_ALLOW_MISSING_KEY === 'true',
-        })
-      : await checkSolid(baseOptions);
+          incomplete: true,
+          error: error.message,
+        },
+      };
+      if (!values.out) {
+        const view = filterCheckResult(failedReview, { tiers, principles, top });
+        const outputResult = primaryFormat === 'json' || primaryFormat === 'sarif' ? failedReview : view;
+        process.stdout.write(formatReport(primaryFormat, outputResult));
+      }
+      if (persistedMechanical.exitCode !== undefined && persistedMechanical.exitCode !== 0) process.exitCode = persistedMechanical.exitCode;
+      return;
+    }
+    // The requested reports were persisted while review was pending. Do not
+    // append a second, semantically changed report after provider completion.
+    if (rawResult.llmReview?.error) process.stderr.write(`Layer 2 review failed: ${rawResult.llmReview.error}\n`);
+    if (!values.out) {
+      const view = filterCheckResult(rawResult, { tiers, principles, top });
+      const outputResult = primaryFormat === 'json' || primaryFormat === 'sarif' ? rawResult : view;
+      process.stdout.write(formatReport(primaryFormat, outputResult));
+    }
+    if (rawResult.exitCode !== undefined && rawResult.exitCode !== 0) process.exitCode = rawResult.exitCode;
+    else if (rawResult.shouldFail) process.exitCode = 1;
+    return;
+  }
+  rawResult =
+      await checkSolid(baseOptions);
 
   const result = filterCheckResult(rawResult, { tiers, principles, top });
-  await writeReports(result, rawResult, primaryFormat, values);
-  if (!isPrepare && result.shouldFail) {
-    process.exitCode = 1;
-  }
+  const machineResult = rawResult;
+  await writeReports(result, machineResult, primaryFormat, values, { color: values.out ? false : undefined, prepareResult: rawResult });
+  if (!isPrepare && rawResult.exitCode !== undefined && rawResult.exitCode !== 0) process.exitCode = rawResult.exitCode;
+  else if (!isPrepare && rawResult.shouldFail) process.exitCode = 1;
 }
 
 async function main() {
-  const { positionals, values } = parseCliArgs();
+  const { positionals, values, explicitOptions } = parseCliArgs();
   const command = positionals[0] ?? 'check';
   const maxPositionals = command === 'explain' ? 2 : 1;
 
@@ -210,6 +309,8 @@ async function main() {
     process.stdout.write(HELP_TEXT);
     return;
   }
+  if (command === 'help') return;
+  if (!validateCommandOptions(command, values, explicitOptions)) return;
   if (command === 'rules') {
     process.stdout.write(formatRulesTable());
     return;
@@ -228,7 +329,7 @@ async function main() {
     return;
   }
 
-  await runAnalysisCommand(command, values);
+  await runAnalysisCommand(command, values, explicitOptions);
 }
 
 main().catch((error) => {

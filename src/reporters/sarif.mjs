@@ -7,7 +7,7 @@ const PKG_VERSION = (() => {
     const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
     return typeof pkg.version === 'string' ? pkg.version : '0.1.0';
   } catch {
-    return '0.1.0';
+    return 'unknown';
   }
 })();
 
@@ -41,10 +41,6 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
   }));
 
   const results = result.findings.map((finding) => {
-    const rawLine = Number(finding.line);
-    const startLine = Number.isFinite(rawLine) ? Math.max(1, Math.trunc(rawLine)) : 1;
-    const rawEnd = Number(finding.endLine);
-    const endLine = Number.isFinite(rawEnd) ? Math.max(startLine, Math.trunc(rawEnd)) : startLine;
     const textParts = [finding.message];
     if (finding.minimalRefactor) {
       textParts.push(`Suggestion: ${finding.minimalRefactor}`);
@@ -56,7 +52,7 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
       partialFingerprints: {
         'solidPrinciplesCheck/v1': finding.id,
       },
-      locations: [
+      locations: typeof finding.file === 'string' && finding.file.length > 0 && Number.isInteger(finding.line) && finding.line > 0 ? [
         {
           physicalLocation: {
             artifactLocation: {
@@ -64,12 +60,12 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
               uriBaseId: '%SRCROOT%',
             },
             region: {
-              startLine,
-              endLine,
+              startLine: finding.line,
+              ...(Number.isInteger(finding.endLine) && finding.endLine >= finding.line ? { endLine: finding.endLine } : {}),
             },
           },
         },
-      ],
+      ] : [],
       properties: {
         principle: finding.principle,
         tier: finding.tier,
@@ -100,6 +96,12 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
           },
         },
         results,
+        properties: {
+          analysisStatus: result.analysisStatus ?? 'unknown',
+          exitCode: result.exitCode ?? null,
+          shouldFail: result.shouldFail ?? null,
+          coverage: result.coverage ?? null,
+        },
       },
     ],
   };
