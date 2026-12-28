@@ -13,7 +13,14 @@ function normalizedRelative(fileName, currentDirectory) {
  * Creates a TypeScript project whose host can read only the supplied snapshot.
  * No compiler operation falls through to the checkout filesystem.
  */
-export function createSnapshotProject({ files = [], sources = new Map(), config, configPath, currentDirectory = '/snapshot' } = {}) {
+export function createSnapshotProject({
+  files = [],
+  sources = new Map(),
+  config,
+  configPath,
+  compilerOptionsOverride,
+  currentDirectory = '/snapshot',
+} = {}) {
   const root = path.resolve(currentDirectory);
   const sourceMap = sources instanceof Map ? sources : new Map(Object.entries(sources ?? {}));
   const normalizedSources = new Map();
@@ -96,7 +103,9 @@ export function createSnapshotProject({ files = [], sources = new Map(), config,
     skipLibCheck: true,
   };
   const diagnostics = [];
-  if (config && typeof config === 'object') {
+  if (compilerOptionsOverride) {
+    compilerOptions = { ...compilerOptionsOverride };
+  } else if (config && typeof config === 'object') {
     const parsed = ts.convertCompilerOptionsFromJson(config.compilerOptions ?? {}, root);
     compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
     diagnostics.push(...parsed.errors);
