@@ -21,7 +21,7 @@ function createSnapshotPathCodec(relativePaths) {
   return {
     marker,
     toHost: (value) => value.replaceAll('\\', marker),
-    toSpecifier: (value) => value.replaceAll(marker, marker + marker).replaceAll('\\', marker),
+    toSpecifier: (value) => value.replaceAll('\\', marker),
     fromHost: (value) => value.replaceAll(marker, '\\'),
   };
 }
@@ -166,7 +166,11 @@ export function createSnapshotProject({
   const absoluteRoots = fileNames.map((fileName) => path.resolve(root, pathCodec.toHost(fileName)));
   const resolver = resolverContext ?? buildResolverContext([...normalizedSources.keys()], normalizedSources);
   function resolveSnapshotModule(specifier, containingFile, usageMode, redirectedReference) {
-    const hostSpecifier = pathCodec.marker && (specifier.includes('\\') || specifier.includes(pathCodec.marker)) && /^\.\.?($|\/)|^\//.test(specifier)
+    const pathLikeSpecifier = /^\.\.?($|\/)|^\//.test(specifier);
+    if (pathCodec.marker && pathLikeSpecifier && specifier.includes(pathCodec.marker)) {
+      return { resolvedModule: undefined };
+    }
+    const hostSpecifier = pathCodec.marker && pathLikeSpecifier && specifier.includes('\\')
       ? pathCodec.toSpecifier(specifier)
       : specifier;
     const resolved = ts.resolveModuleName(hostSpecifier, containingFile, compilerOptions, host, undefined,

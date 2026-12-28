@@ -88,9 +88,11 @@ test('snapshot project keeps TypeScript resolution precedence and real config id
       sources: new Map([
         ['index.ts', 'export {}'],
         ['x\\y.ts', 'export {}'],
+        ['x\\\\y.ts', 'export {}'],
       ]),
     });
     assert.equal(escaped.resolveModule('index.ts', `./x${marker}y.js`), null);
+    assert.equal(escaped.resolveModule('index.ts', `./x${marker}${marker}y.js`), null);
   }
 
   const alias = createSnapshotProject({
