@@ -281,5 +281,5 @@ test('v0.4: CLI --tier, --principle, and --top filters preserve CI shouldFail an
 test('v0.4: docs/RULES.md is strictly synchronized with src/core/explain.mjs (zero drift)', async () => {
   const actual = await fs.readFile(path.join(REPO_ROOT, 'docs/RULES.md'), 'utf8');
   const expected = renderRulesMarkdown();
-  assert.equal(actual, expected, 'docs/RULES.md is out of sync — run `npm run docs:rules`');
+  assert.equal(actual, expected, 'docs/RULES.md is out of sync — run `pnpm run docs:rules`');
 });

@@ -1,4 +1,4 @@
-<!-- Generated from src/core/explain.mjs via `npm run docs:rules`. Do not edit by hand. -->
+<!-- Generated from src/core/explain.mjs via `pnpm run docs:rules`. Do not edit by hand. -->
 # SOLID Principles Check: Rule Reference
 
 Every rule in `solid-principles-check` belongs to one of three severity tiers:
@@ -510,7 +510,7 @@ export function calculateExpiry(now: Date, sessionTtlMs: number) {
 ### SOLID-D06
 **Hidden Module-Level Mutable Singleton State** · Tier: `signal` · Severity: `note`
 
-Module mutates top-level singleton state inside exported functions, creating implicit global coupling.
+Module mutates top-level singleton state inside functions, creating implicit global coupling.
 
 - **Why it hurts:** Mutating top-level module variables (`let` bindings) or top-level mutable collections (`Map`/`Set`) inside module functions creates hidden global state that leaks between tests and concurrent requests.
 - **Minimal refactor:** Encapsulate state inside an instantiated class/factory or pass an explicit state/store dependency.

@@ -319,7 +319,7 @@ const PRINCIPLE_SECTIONS = Object.freeze([
  */
 export function renderRulesMarkdown() {
   const lines = [
-    '<!-- Generated from src/core/explain.mjs via `npm run docs:rules`. Do not edit by hand. -->',
+    '<!-- Generated from src/core/explain.mjs via `pnpm run docs:rules`. Do not edit by hand. -->',
     '# SOLID Principles Check: Rule Reference',
     '',
     'Every rule in `solid-principles-check` belongs to one of three severity tiers:',
