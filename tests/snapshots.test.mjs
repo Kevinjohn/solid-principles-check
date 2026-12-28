@@ -7,6 +7,7 @@ import test from 'node:test';
 import { mergeConfig } from '../src/core/config.mjs';
 import { loadSnapshots } from '../src/core/snapshots.mjs';
 import { listFilesAtRef, readFilesAtRefBatch } from '../src/core/diff.mjs';
+import { resolveAutoBaseRef } from '../src/core/git.mjs';
 
 const registry = { canAnalyzeFile: (file) => /\.(?:[cm]?[jt]sx?)$/i.test(file) };
 
@@ -154,4 +155,14 @@ test('required large and binary source omissions retain path, reason, and requir
   assert.ok(result.head.omissions.some((item) => item.file === 'binary.ts' && item.reason === 'binary-file' && item.required === true));
   assert.equal(result.head.skippedLarge, 1);
   assert.equal(result.head.skippedBinary, 1);
+});
+
+test('auto base honors a custom remote default branch even when it equals HEAD', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.writeFile(path.join(root, 'sample.ts'), 'export const value = true;\n');
+  git('add', '.'); git('commit', '-qm', 'default branch tip');
+  const head = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/trunk', head);
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  assert.equal(resolveAutoBaseRef(root), 'origin/trunk');
 });
