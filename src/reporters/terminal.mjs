@@ -20,8 +20,7 @@ function tierBadge(finding, color) {
     : finding.tier === 'rule'
       ? paint('1;33', '[RULE]', color)
       : paint('1;36', '[SIGNAL]', color);
-  if (finding.source !== 'llm') return base;
-  return `${base} ${paint('1;35', finding.verdict === 'verified' ? '[REVIEW:verified]' : '[REVIEW:note]', color)}`;
+  return base;
 }
 
 function orderedFindings(findings) {
@@ -62,28 +61,6 @@ function appendCoverage(lines, result) {
   }
   for (const file of unsupported) lines.push(`  - Unsupported code: ${file}`);
   for (const file of nonCode) lines.push(`  - Non-code change: ${file}`);
-}
-
-function appendReview(lines, llmReview, color) {
-  if (!llmReview) return;
-  const failed = llmReview.failedShards ?? [];
-  const clipped = llmReview.truncatedFiles ?? [];
-  const omissions = llmReview.omissions ?? [];
-  const omitted = [...new Set([...(llmReview.omittedFiles ?? []), ...omissions.map(item => item.file)])];
-  const incomplete = llmReview.incomplete || failed.length > 0 || clipped.length > 0 || omitted.length > 0;
-  const status = llmReview.skipped ? `skipped (${llmReview.reason ?? 'not requested'})` : incomplete ? 'incomplete' : 'complete';
-  const label = llmReview.model ? `${llmReview.provider}/${llmReview.model}` : llmReview.provider ?? 'review';
-  const shardPart = llmReview.shards > 1 ? `, ${llmReview.shards} shards` : '';
-  const costPart = llmReview.skipped ? ' — $0' : '';
-  lines.push(paint('1', `LLM review (${label}): ${status}${costPart}`, color));
-  for (const item of omissions) lines.push('  - Omitted ' + item.file + ' at ' + (item.stage ?? 'source') + ': ' + item.reason);
-  if (llmReview.skipped) return;
-  lines.push(`  ${llmReview.passes ?? 0} pass(es)${shardPart}, ${llmReview.verifiedCount ?? 0} verified, ${llmReview.disprovedCount ?? 0} disproved; ${failed.length} failed shard(s), ${clipped.length} clipped file(s), ${omitted.length} omitted file(s).`);
-  if (clipped.length) lines.push(`  Warning: ${clipped.length} file(s) omitted due to context budget.`);
-  if (failed.length) lines.push(`  Partial review: ${failed.length} shard(s) failed (${failed.map((shard) => shard?.name ?? 'unknown').join(', ')}).`);
-  for (const shard of failed) lines.push(`  - Failed shard ${shard?.name ?? 'unknown'}: ${shard?.reason ?? shard?.error ?? 'review failed'}`);
-  for (const file of clipped) lines.push(`  - Clipped from review context: ${file}`);
-  for (const file of llmReview.omittedFiles ?? []) lines.push(`  - Omitted from review context: ${file}`);
 }
 
 function formatOutcome(result) {
@@ -145,6 +122,5 @@ export function formatTerminalReport(result, options = {}) {
     lines.push('', `Suppressed by departures (${result.suppressed.length}):`);
     for (const item of result.suppressed) lines.push(`  - ${item.ruleId} ${formatLocation(item)} — ${item.departure?.reason ?? 'documented departure'}`);
   }
-  appendReview(lines, result.llmReview, color);
   return `${lines.join('\n')}\n`;
 }

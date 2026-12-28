@@ -3,7 +3,7 @@ import { ruleDocUrl } from '../core/explain.mjs';
 
 export const STICKY_COMMENT_MARKER = '<!-- solid-principles-check -->';
 const MAX_MARKDOWN_CHARS = 60000;
-const FOOTER_RESERVE = 700;
+const FOOTER_RESERVE = 4600;
 
 function sanitizeText(value) {
   return String(value ?? '')
@@ -67,8 +67,7 @@ function findingBlock(finding, result, { resolved = false } = {}) {
   const side = resolved ? 'base' : 'head';
   const delta = finding.delta === 'reactivated' ? ' · reactivated after an exception ended' :
     finding.delta === 'worsened' ? ' · worsened' : '';
-  const reviewTag = finding.source === 'llm' ? (finding.verdict === 'verified' ? ' _(AI verified)_' : ' _(AI note)_') : '';
-  const title = `#### ${formatRuleLink(finding.ruleId)} · ${sanitizeText(finding.tier ?? 'unknown')} · ${sanitizeText(finding.principle ?? '?')} · ${formatLocation(finding, result, side)}${delta}${reviewTag}`;
+  const title = `#### ${formatRuleLink(finding.ruleId)} · ${sanitizeText(finding.tier ?? 'unknown')} · ${sanitizeText(finding.principle ?? '?')} · ${formatLocation(finding, result, side)}${delta}`;
   const lines = [title, '', sanitizeText(resolved ? `Previously reported finding resolved: ${finding.message}` : finding.message)];
   if (finding.cause?.files?.length) {
     lines.push(`- Triggering change (${sanitizeText(finding.cause.kind ?? 'change')}): ${finding.cause.files.map(formatCodeSpan).join(', ')}`);
@@ -119,22 +118,6 @@ function impactBlock(impact, result) {
   return `- ${formatRuleLink(impact.ruleId)} · ${sanitizeText(impact.change ?? 'changed')} · ${formatLocation(impact, result)} — ${sanitizeText(impact.message ?? impact.symbol ?? 'policy changed')}`;
 }
 
-function reviewNotices(llmReview) {
-  if (!llmReview) return [];
-  const blocks = [];
-  if (llmReview.skipped && llmReview.reason) blocks.push('- Review skipped — ' + formatCodeSpan(llmReview.reason));
-  for (const shard of llmReview.failedShards ?? []) {
-    if (!shard || typeof shard !== 'object') continue;
-    blocks.push(`- Failed review shard ${formatCodeSpan(shard.name ?? 'unknown')}: ${sanitizeText(shard.reason ?? shard.error ?? 'review failed')}`);
-  }
-  for (const file of llmReview.truncatedFiles ?? []) blocks.push(`- Clipped from review context: ${formatCodeSpan(file)}`);
-  for (const omission of llmReview.omissions ?? []) {
-    blocks.push('- Omitted ' + formatCodeSpan(omission.file ?? '(group)') + ' — ' + sanitizeText(omission.reason) + ' (' + sanitizeText(omission.stage ?? 'source') + ')');
-  }
-  for (const file of llmReview.omittedFiles ?? []) blocks.push(`- Omitted from review context: ${formatCodeSpan(file)}`);
-  return blocks;
-}
-
 function outcomeText(result) {
   if (result.filters) {
     return `No claim about overall cleanliness follows from this filtered view. Showing ${result.filters.shownCount ?? result.findings.length} of ${result.filters.totalMatching ?? result.findings.length} matching findings. ${result.filters.hiddenBlockers ?? 0} blocking finding(s) are hidden.`;
@@ -148,7 +131,7 @@ function outcomeText(result) {
 function appendReportReferences(result) {
   const urls = result.reportUrls ?? {};
   const entries = Object.entries(urls).filter(([name, value]) => {
-    if (!['json', 'sarif', 'review'].includes(name) || typeof value !== 'string') return false;
+    if (!['json', 'sarif'].includes(name) || typeof value !== 'string' || value.length > 2000) return false;
     try { return new URL(value).protocol === 'https:'; } catch { return false; }
   });
   return entries.map(([name, rawUrl]) => {
@@ -189,7 +172,7 @@ export function formatMarkdownReport(result) {
     '',
   ].filter(Boolean).join('\n');
 
-  const counters = { active: 0, resolved: 0, policy: 0, coverage: 0, suppressed: 0, review: 0 };
+  const counters = { active: 0, resolved: 0, policy: 0, coverage: 0, suppressed: 0 };
   const blocks = [];
   let length = header.length;
   const append = (block, kind, countIfSkipped = true) => {
@@ -228,25 +211,6 @@ export function formatMarkdownReport(result) {
       : formatCodeSpan('unknown rule');
     append(`- ${rule} · suppressed · ${formatLocation(item, result)} — ${sanitizeText(item.departure?.reason ?? 'documented departure')}`, 'suppressed');
   }
-  if (result.llmReview) {
-    const llm = result.llmReview;
-    const status = llm.incomplete || llm.failedShards?.length || llm.truncatedFiles?.length || llm.omittedFiles?.length ? 'incomplete' : llm.skipped ? 'skipped' : 'complete';
-    const omittedFiles = new Set([...(llm.omittedFiles ?? []), ...(llm.omissions ?? []).map(item => item.file)]);
-    const shards = llm.shards > 1 ? ` across ${llm.shards} subsystem shards` : '';
-    append(`### Layer 2 AI review\n\nStatus: ${status}; ${llm.passes ?? 0} pass(es)${shards}, ${llm.verifiedCount ?? 0} verified, ${llm.disprovedCount ?? 0} disproved; ${llm.failedShards?.length ?? 0} failed shard(s), ${llm.truncatedFiles?.length ?? 0} clipped file(s), ${omittedFiles.size} omitted file(s).`, 'review');
-    if (llm.truncatedFiles?.length) append(`> **Note:** ${llm.truncatedFiles.length} file(s) exceeded the Layer 2 context budget and were not sent to the LLM.`, 'review');
-    if (llm.failedShards?.length) {
-      const names = llm.failedShards.filter((shard) => shard && typeof shard === 'object').map((shard) => formatCodeSpan(shard.name ?? 'unknown')).join(', ');
-      append(`> **Warning:** ${llm.failedShards.length} Layer 2 subsystem shard(s) failed (${names || 'unknown'}); AI review results are partial.`, 'review');
-    }
-    for (const block of reviewNotices(llm)) append(block, 'review');
-    const dismissals = (llm.dismissedSignals ?? []).filter(item => item && typeof item === 'object');
-    if (dismissals.length) append(`Dismissed / Disproved Signals (${dismissals.length})`, 'review', false);
-    for (const dismissed of dismissals) {
-      append(`- ${dismissed.ruleId ? formatRuleLink(dismissed.ruleId) : formatCodeSpan('unknown rule')}${dismissed.file ? ` ${formatCodeSpan(`${dismissed.file}:${dismissed.line ?? 1}`)}` : ''} — ${sanitizeText(dismissed.reason ?? 'disproved')}`, 'review');
-    }
-  }
-
   const omittedTotal = Object.values(counters).reduce((sum, value) => sum + value, 0);
   let footer = '';
   if (omittedTotal) {

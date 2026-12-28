@@ -70,8 +70,6 @@ export function formatSarifReport(result, options = {}) {
       properties: {
         principle: finding.principle,
         tier: finding.tier,
-        source: finding.source ?? 'mechanical',
-        verdict: finding.verdict ?? 'mechanical',
         delta: finding.delta,
         symbol: finding.symbol,
       },
@@ -104,7 +102,6 @@ export function formatSarifReport(result, options = {}) {
           coverage: result.coverage ?? null,
           comparison: result.diff ?? null,
           policyImpacts: result.policyImpacts ?? [],
-          reviewIncomplete: result.llmReview?.incomplete ?? null,
         },
       },
     ],
