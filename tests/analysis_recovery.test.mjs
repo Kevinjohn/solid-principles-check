@@ -340,3 +340,25 @@ test('invalid selected compiler config and missing declared alias make analysis 
   assert.deepEqual(missingAlias.coverage.omissions.filter(({ reason }) => reason === 'unresolved-local-import')
     .map(({ file, specifier }) => [file, specifier]), [['src/main.ts', '@local/missing']]);
 });
+
+test('declared required contracts remain enforceable whether declarations are context or included files', async () => {
+  const sources = {
+    'src/contracts/port.d.ts': 'export interface Port { write(): void; }',
+    'src/adapter.ts': `import type { Port } from './contracts/port.js';
+export class Adapter implements Port {
+  write() { throw new Error('Unsupported'); }
+}`,
+  };
+  const expectedLaw = [['Adapter.write', 'law', 'src/contracts/port.d.ts']];
+  for (const includeDeclaration of [false, true]) {
+    const result = await scan(includeDeclaration ? {
+      ...sources,
+      'solid.config.json': JSON.stringify({ ignore: ['!src/contracts/port.d.ts'] }),
+    } : sources);
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.coverage.head.analyzed.includes('src/contracts/port.d.ts'), includeDeclaration);
+    assert.deepEqual(result.findings.filter(({ ruleId }) => ruleId === 'SOLID-L01')
+      .map(({ symbol, tier, metrics }) => [symbol, tier, metrics?.contractFile]), expectedLaw);
+    assert.deepEqual(result.suppressed, []);
+  }
+});
