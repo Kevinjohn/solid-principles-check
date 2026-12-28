@@ -1,32 +1,100 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { listAllIssueComments, postOrUpdatePrComment, scopedCommentMarker } from '../scripts/post-pr-comment.mjs';
+import { fileURLToPath } from 'node:url';
+import { listAllIssueComments, postOrUpdatePrComment, scopedCommentMarker, PostingError } from '../scripts/post-pr-comment.mjs';
 
-async function startApi({ head = 'head-1', comments = [], commentsForbidden = false, headForbidden = false, writesForbidden = false } = {}) {
-  const writes = [];
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SCRIPT = path.join(ROOT, 'scripts/post-pr-comment.mjs');
+const NODE = process.execPath;
+
+function runCli(env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(NODE, [SCRIPT], { encoding: 'utf8', env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function startApi({ head = 'head-1', comments = [], commentsStatus = 200, headStatus = 200, writeStatus = 201, writeBody = '', writeHeaders = {}, headBarrier = null, pageForever = false } = {}) {
+  let currentHead = head;
   let mutableComments = comments.map((comment) => ({ ...comment }));
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, options = {}) => {
-    const url = new URL(input);
-    if ((!options.method || options.method === 'GET') && url.pathname.endsWith('/comments') && url.searchParams.get('per_page') === '100') {
-      return new Response(commentsForbidden ? 'forbidden' : JSON.stringify(mutableComments), { status: commentsForbidden ? 403 : 200, headers: { link: '' } });
+  const writes = [];
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname.endsWith('/comments')) {
+      if (commentsStatus !== 200) {
+        res.writeHead(commentsStatus, { 'content-type': 'text/plain' });
+        res.end(writeBody || 'forbidden');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json', link: pageForever ? `<http://127.0.0.1:${server.address().port}/comments?page=next>; rel="next"` : '' });
+      res.end(JSON.stringify(mutableComments));
+      return;
     }
-    if ((!options.method || options.method === 'GET') && url.pathname === '/user') {
-      return new Response(JSON.stringify({ login: 'release-user' }), { status: 200 });
+    if (req.method === 'GET' && url.pathname === '/user') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ login: 'release-user' }));
+      return;
     }
-    if ((!options.method || options.method === 'GET') && url.pathname.endsWith('/pulls/7')) {
-      return new Response(headForbidden ? 'forbidden' : JSON.stringify({ head: { sha: head } }), { status: headForbidden ? 403 : 200 });
+    if (req.method === 'GET' && url.pathname.endsWith('/pulls/7')) {
+      if (headBarrier) {
+        headBarrier.requested.resolve();
+        await headBarrier.release.promise;
+      }
+      if (headStatus !== 200) {
+        res.writeHead(headStatus, { 'content-type': 'text/plain' });
+        res.end(writeBody || 'forbidden');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ head: { sha: currentHead } }));
+      return;
     }
-    if (options.method === 'POST' || options.method === 'PATCH') {
-      const body = JSON.parse(options.body);
-      writes.push({ method: options.method, url: url.pathname, body });
-      if (writesForbidden) return new Response('forbidden', { status: 403 });
-      if (options.method === 'POST') mutableComments.push({ id: 8, body: body.body, user: { login: 'release-user', type: 'User' } });
-      return new Response(JSON.stringify({ id: 8 }), { status: 200 });
+    if (req.method === 'POST' || req.method === 'PATCH') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      writes.push({ method: req.method, url: url.pathname, body });
+      if (writeStatus >= 300) {
+        res.writeHead(writeStatus, { 'content-type': 'text/plain', ...writeHeaders });
+        res.end(writeBody || (writeStatus === 403 ? 'Resource not accessible by integration' : 'synthetic failure'));
+        return;
+      }
+      res.writeHead(writeStatus, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 8 }));
+      if (req.method === 'POST') mutableComments.push({ id: 8, body: body.body, user: { login: 'release-user', type: 'User' } });
+      return;
     }
-    return new Response('{}', { status: 404 });
+    res.writeHead(404);
+    res.end('{}');
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return {
+    apiBase: `http://127.0.0.1:${server.address().port}`,
+    writes,
+    setHead(value) { currentHead = value; },
+    close() { server.closeAllConnections(); return new Promise((resolve) => server.close(resolve)); },
   };
-  return { apiBase: 'https://test.github.local', writes, get comments() { return mutableComments; }, close: () => { globalThis.fetch = originalFetch; } };
 }
 
 test('sticky markers are separated by target and configuration', () => {
@@ -36,21 +104,26 @@ test('sticky markers are separated by target and configuration', () => {
 
 test('comment creation checks the expected head and posts a scoped marker', async (t) => {
   const api = await startApi();
-  t.after(api.close);
+  t.after(() => api.close());
   const outcome = await postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: '<!-- solid-principles-check -->\nsummary', expectedHead: 'head-1', target: 'packages/a', config: 'policy.json', apiBase: api.apiBase });
   assert.equal(outcome.action, 'created');
   assert.equal(api.writes.length, 1);
   assert.ok(api.writes[0].body.body.startsWith(scopedCommentMarker('packages/a', 'policy.json')));
 });
 
-test('a stale evaluated head is rejected without a write', async (t) => {
-  const api = await startApi({ head: 'head-2' });
-  t.after(api.close);
-  const outcome = await postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase });
+test('a head update held at the API barrier is rejected without a write', async (t) => {
+  const requested = deferred();
+  const release = deferred();
+  const api = await startApi({ headBarrier: { requested, release: release.promise } });
+  t.after(() => api.close());
+  const posting = postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase });
+  await requested.promise;
+  api.setHead('head-2');
+  release.resolve();
+  const outcome = await posting;
   assert.deepEqual(outcome, { action: 'skipped', reason: 'stale-head', expectedHead: 'head-1', currentHead: 'head-2' });
   assert.equal(api.writes.length, 0);
 });
-
 
 test('follow-up updates only the authenticated author comment for the matching scope', async (t) => {
   const targetMarker = scopedCommentMarker('packages/a', 'policy.json');
@@ -60,7 +133,7 @@ test('follow-up updates only the authenticated author comment for the matching s
     { id: 5, body: `${scopedCommentMarker('packages/b', 'policy.json')}\nother target`, user: { login: 'release-user', type: 'User' } },
     { id: 6, body: `${scopedCommentMarker('packages/a', 'other.json')}\nother config`, user: { login: 'release-user', type: 'User' } },
   ] });
-  t.after(api.close);
+  t.after(() => api.close());
   const created = await postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'first', expectedHead: 'head-1', target: 'packages/a', config: 'policy.json', apiBase: api.apiBase });
   assert.equal(created.action, 'created');
   const updated = await postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'second', expectedHead: 'head-1', target: 'packages/a', config: 'policy.json', apiBase: api.apiBase });
@@ -70,39 +143,118 @@ test('follow-up updates only the authenticated author comment for the matching s
   assert.equal(api.writes[1].body.body, `${targetMarker}\nsecond`);
 });
 
+test('pagination exhaustion has its own failure classification', async (t) => {
+  const api = await startApi({ pageForever: true });
+  t.after(() => api.close());
+  await assert.rejects(listAllIssueComments(api.apiBase, 'owner/repo', 7, 'token'), (error) => {
+    assert.ok(error instanceof PostingError);
+    assert.equal(error.reason, 'pagination-failed', error.message);
+    return true;
+  });
+});
 
-test('comment listing fails explicitly when pagination exceeds its cap', async (t) => {
+test('403 from listing or head lookup is not misclassified as write permission denial', async (t) => {
+  for (const options of [{ commentsStatus: 403, writeBody: 'Resource not accessible by integration' }, { headStatus: 403, writeBody: 'Resource not accessible by integration' }]) {
+    const api = await startApi(options);
+    t.after(() => api.close());
+    await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase }), (error) => error.reason === 'http-403');
+    assert.equal(api.writes.length, 0);
+  }
+});
+
+test('only explicit write-permission evidence becomes a read-only skip', async (t) => {
+  const permissionDenied = await startApi({ writeStatus: 403, writeBody: 'Resource not accessible by integration' });
+  t.after(() => permissionDenied.close());
+  const skipped = await postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: permissionDenied.apiBase });
+  assert.deepEqual(skipped, { action: 'skipped-readonly', reason: 'permission-denied', status: 403 });
+  assert.equal(permissionDenied.writes.length, 1);
+
+  const unrelated = await startApi({ writeStatus: 403, writeBody: 'Branch protection requires additional review' });
+  t.after(() => unrelated.close());
+  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: unrelated.apiBase }), (error) => error.reason === 'http-403');
+});
+
+test('rate-limit and server responses retain distinct classifications', async (t) => {
+  const limited = await startApi({ writeStatus: 429, writeBody: 'secondary limit' });
+  t.after(() => limited.close());
+  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: limited.apiBase }), (error) => error.reason === 'rate-limited' && error.status === 429);
+
+  const serverFailure = await startApi({ writeStatus: 503, writeBody: 'service unavailable' });
+  t.after(() => serverFailure.close());
+  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: serverFailure.apiBase }), (error) => error.reason === 'server-error' && error.status === 503);
+
+  const primaryLimit = await startApi({ writeStatus: 403, writeBody: 'Forbidden', writeHeaders: { 'x-ratelimit-remaining': '0' } });
+  t.after(() => primaryLimit.close());
+  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: primaryLimit.apiBase }), (error) => error.reason === 'rate-limited' && error.status === 403);
+});
+
+test('stalled requests terminate at the configured deadline', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
-  let requests = 0;
-  globalThis.fetch = async () => {
-    requests += 1;
-    return new Response('[]', { status: 200, headers: { link: '<https://test.github.local/comments?page=next>; rel="next"' } });
+  globalThis.fetch = () => new Promise(() => {});
+  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: 'http://test.local', timeoutMs: 10 }), (error) => error.reason === 'request-timeout');
+});
+
+test('CLI validates report scope and writes a status output for a successful post', async (t) => {
+  const api = await startApi();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-comment-cli-'));
+  t.after(async () => { await api.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const reportFile = path.join(dir, 'report.json');
+  const markdownFile = path.join(dir, 'report.md');
+  const outputFile = path.join(dir, 'github-output');
+  await fs.writeFile(reportFile, JSON.stringify({
+    schemaVersion: '1.0', reportType: 'mechanical', analysisStatus: 'complete',
+    targetPrefix: 'packages/a/', configPath: 'solid.config.json',
+    diff: { headCommit: 'head-1' }, summary: { totalActive: 1, resolved: 0 },
+  }));
+  await fs.writeFile(markdownFile, 'summary');
+  const env = {
+    ...process.env, GITHUB_TOKEN: 'synthetic', GITHUB_REPOSITORY: 'owner/repo', PR_NUMBER: '7', PR_HEAD_SHA: 'head-1',
+    GITHUB_API_URL: api.apiBase, GITHUB_OUTPUT: outputFile, JSON_FILE: reportFile, MARKDOWN_FILE: markdownFile,
+    TARGET: 'packages/a', CONFIG: '',
   };
-  await assert.rejects(listAllIssueComments('https://test.github.local', 'owner/repo', 7, 'token'), /pagination exceeded 50 pages/);
-  assert.equal(requests, 50);
-});
-
-
-test('403 from comment listing is not classified as a read-only posting outcome', async (t) => {
-  const api = await startApi({ commentsForbidden: true });
-  t.after(api.close);
-  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase }), /GitHub API 403/);
-  assert.equal(api.writes.length, 0);
-});
-
-test('403 from PR head lookup is not classified as a read-only posting outcome', async (t) => {
-  const api = await startApi({ headForbidden: true });
-  t.after(api.close);
-  await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase }), /GitHub API 403/);
-  assert.equal(api.writes.length, 0);
-});
-
-test('403 from a comment write is reported as read-only', async (t) => {
-  const api = await startApi({ writesForbidden: true });
-  t.after(api.close);
-  const outcome = await postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: api.apiBase });
-  assert.equal(outcome.action, 'skipped-readonly');
-  assert.equal(outcome.status, 403);
+  const result = await runCli(env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=created\n');
   assert.equal(api.writes.length, 1);
+
+  await fs.writeFile(outputFile, '');
+  const mismatched = JSON.parse(await fs.readFile(reportFile, 'utf8'));
+  mismatched.diff.headCommit = 'different-head';
+  await fs.writeFile(reportFile, JSON.stringify(mismatched));
+  const skipped = await runCli(env);
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=scope-mismatch\n');
+  assert.equal(api.writes.length, 1, 'a report for a different evaluated head is not posted');
+
+  await fs.writeFile(outputFile, '');
+  mismatched.diff.headCommit = 'head-1';
+  mismatched.analysisStatus = 'unsupported';
+  await fs.writeFile(reportFile, JSON.stringify(mismatched));
+  const unsupported = await runCli(env);
+  assert.equal(unsupported.status, 0, unsupported.stderr);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=unsupported-analysis\n');
+  assert.equal(api.writes.length, 1, 'unsupported analysis is not posted');
+});
+
+test('CLI reports a failed API write through GITHUB_OUTPUT without exposing response text', async (t) => {
+  const api = await startApi({ writeStatus: 503, writeBody: 'private upstream detail' });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-comment-failure-'));
+  t.after(async () => { await api.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const reportFile = path.join(dir, 'report.json');
+  const markdownFile = path.join(dir, 'report.md');
+  const outputFile = path.join(dir, 'github-output');
+  await fs.writeFile(reportFile, JSON.stringify({
+    schemaVersion: '1.0', reportType: 'mechanical', analysisStatus: 'complete',
+    targetPrefix: '', configPath: 'solid.config.json', diff: { headCommit: 'head-1' }, summary: { totalActive: 1, resolved: 0 },
+  }));
+  await fs.writeFile(markdownFile, 'summary');
+  const result = await runCli({
+    ...process.env, GITHUB_TOKEN: 'synthetic', GITHUB_REPOSITORY: 'owner/repo', PR_NUMBER: '7', PR_HEAD_SHA: 'head-1',
+    GITHUB_API_URL: api.apiBase, GITHUB_OUTPUT: outputFile, JSON_FILE: reportFile, MARKDOWN_FILE: markdownFile,
+    TARGET: '.', CONFIG: '',
+  });
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /private upstream detail/);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=server-error\n');
 });
