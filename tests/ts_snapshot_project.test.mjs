@@ -38,6 +38,30 @@ test('snapshot project follows import and require export conditions and blocks p
   assert.equal(ir.files.find((file) => file.path === 'esm.mts').imports[1].resolvedPath, null);
 });
 
+test('snapshot project resolves nonstandard extended paths and workspace conditions by module mode', async () => {
+  const files = ['consumer.mts', 'consumer.cts'];
+  const sources = new Map([
+    ['tsconfig.json', '{"extends":"./configs/base.json"}'],
+    ['configs/base.json', '{"compilerOptions":{"baseUrl":"..","paths":{"@shared/*":["shared/*"]}}}'],
+    ['shared/value.ts', 'export const value = 1;'],
+    ['packages/conditional/package.json', JSON.stringify({
+      name: '@fixture/conditional',
+      exports: { '.': { import: './dist/esm.mjs', require: './dist/cjs.cjs' } },
+    })],
+    ['packages/conditional/src/esm.ts', 'export const mode = "esm";'],
+    ['packages/conditional/src/cjs.ts', 'export const mode = "cjs";'],
+    ['consumer.mts', "import { value } from '@shared/value'; import { mode } from '@fixture/conditional';"],
+    ['consumer.cts', "import shared = require('@fixture/conditional');"],
+  ]);
+  const project = createSnapshotProject({ files, sources });
+  const ir = await tsJsAdapter.analyze({ files, allRepoFiles: [...sources.keys()], sourceMap: sources, projectContext: project });
+  const esm = ir.files.find((file) => file.path === 'consumer.mts').imports;
+  const cjs = ir.files.find((file) => file.path === 'consumer.cts').imports;
+  assert.equal(esm[0].resolvedPath, 'shared/value.ts');
+  assert.equal(esm[1].resolvedPath, 'packages/conditional/src/esm.ts');
+  assert.equal(cjs[0].resolvedPath, 'packages/conditional/src/cjs.ts');
+});
+
 test('emitted dependency evidence follows normal elision and verbatim module syntax', async () => {
   const files = ['a.ts', 'b.ts'];
   const sources = new Map([
@@ -81,4 +105,36 @@ test('imports expose deferred loads, shadowed require calls, parse failures, and
   const minified = ir.files.find((file) => file.path === 'bundle.js');
   assert.equal(minified.isMinified, true);
   assert.deepEqual(minified.parseErrors, []);
+});
+
+test('whole type declarations cannot claim a later runtime load of the same specifier', async () => {
+  const sources = new Map([
+    ['a.ts', [
+      "import type { Port } from './b.js';",
+      "export type { Port } from './b.js';",
+      "import { run } from './b.js';",
+      'export const start = () => run(null as Port | null);',
+    ].join('\n')],
+    ['b.ts', 'export interface Port {} export function run(input: Port | null) { return input; }'],
+  ]);
+  const files = [...sources.keys()];
+  const { files: [entry] } = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: sources });
+  assert.deepEqual(entry.imports.map(({ isTypeOnly, isEmitted, line }) => [isTypeOnly, isEmitted, line]),
+    [[true, false, 1], [true, false, 2], [false, true, 3]]);
+});
+
+test('repeated value declarations attribute emission to the runtime binding use', async () => {
+  const sources = new Map([
+    ['a.ts', [
+      "import { Port } from './b.js';",
+      "import { run } from './b.js';",
+      'export const start = () => run(null as Port | null);',
+    ].join('\n')],
+    ['b.ts', 'export interface Port {} export function run(input: Port | null) { return input; }'],
+  ]);
+  const files = [...sources.keys()];
+  const { files: [entry] } = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: sources });
+  assert.deepEqual(entry.imports.map(({ isTypeOnly, isEmitted, hasRuntimeUse, line }) =>
+    [isTypeOnly, isEmitted, hasRuntimeUse, line]),
+  [[true, false, false, 1], [false, true, true, 2]]);
 });

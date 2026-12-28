@@ -166,7 +166,29 @@ export function createSnapshotProject({ files = [], sources = new Map(), config,
     return normalizedSources.has(relPath) ? relPath : null;
   }
 
-  return { checker, program, compilerOptions, sourceFiles, emittedSpecifiers, diagnostics, resolveModule, currentDirectory: root };
+  function isCommonJsFile(fromRelPath) {
+    const relPath = normalizedRelative(fromRelPath, root);
+    const extension = path.extname(relPath).toLowerCase();
+    if (extension === '.cts' || extension === '.cjs') return true;
+    if (extension === '.mts' || extension === '.mjs') return false;
+    if (compilerOptions.module === ts.ModuleKind.CommonJS) return true;
+    if (compilerOptions.module !== ts.ModuleKind.NodeNext && compilerOptions.module !== ts.ModuleKind.Node16) return false;
+    let directory = path.posix.dirname(relPath);
+    while (true) {
+      const packageText = normalizedSources.get(path.posix.join(directory, 'package.json'));
+      if (packageText) {
+        try {
+          return JSON.parse(packageText).type !== 'module';
+        } catch {
+          return true;
+        }
+      }
+      if (directory === '.' || directory === '') return true;
+      directory = path.posix.dirname(directory);
+    }
+  }
+
+  return { checker, program, compilerOptions, sourceFiles, sources: normalizedSources, files: fileNames, emittedSpecifiers, diagnostics, resolveModule, isCommonJsFile, currentDirectory: root };
 }
 
 function normalizeConfigPath(configPath, root) {

@@ -134,16 +134,16 @@ function parseTsConfigPaths(sourceMap) {
   return entries;
 }
 
-function extractPackageImportTarget(val) {
+function extractPackageImportTarget(val, isRequire = false) {
   if (typeof val === 'string') return [val];
+  if (Array.isArray(val)) return val.flatMap((item) => extractPackageImportTarget(item, isRequire));
   if (val && typeof val === 'object') {
-    const out = [];
-    for (const key of ['import', 'node', 'default', 'require', 'types']) {
-      if (key in val) {
-        out.push(...extractPackageImportTarget(val[key]));
-      }
+    const keys = isRequire
+      ? ['require', 'node', 'default', 'import', 'types']
+      : ['import', 'node', 'default', 'require', 'types'];
+    for (const key of keys) {
+      if (key in val) return extractPackageImportTarget(val[key], isRequire);
     }
-    return out;
   }
   return [];
 }
@@ -167,22 +167,20 @@ function probeWorkspaceSourceTarget(pkgDir, rawTarget, repoFileSet) {
 function buildWorkspaceExportsMap(pkg) {
   const exportsMap = {};
   if (typeof pkg.exports === 'string') {
-    exportsMap['.'] = [pkg.exports];
+    exportsMap['.'] = pkg.exports;
   } else if (pkg.exports && typeof pkg.exports === 'object') {
     const keys = Object.keys(pkg.exports);
     if (keys.length > 0 && keys.every((k) => !k.startsWith('.'))) {
-      const targets = extractPackageImportTarget(pkg.exports);
-      if (targets.length > 0) exportsMap['.'] = targets;
+      exportsMap['.'] = pkg.exports;
     } else {
       for (const [sub, val] of Object.entries(pkg.exports)) {
-        if (sub.startsWith('.')) exportsMap[sub] = extractPackageImportTarget(val);
+        if (sub.startsWith('.')) exportsMap[sub] = val;
       }
     }
   }
-  const fallbackEntries = [pkg.source, pkg.module, pkg.main, 'src/index.ts', 'src/index.js', 'index.ts', 'index.js'].filter(
-    Boolean,
-  );
-  if (!exportsMap['.']) exportsMap['.'] = fallbackEntries;
+  if (!exportsMap['.'] && !pkg.exports) {
+    exportsMap['.'] = [pkg.source, pkg.module, pkg.main, 'src/index.ts', 'src/index.js', 'index.ts', 'index.js'].filter(Boolean);
+  }
   return exportsMap;
 }
 
@@ -205,13 +203,11 @@ function parsePackageMetadata(sourceMap, repoFileSet) {
 
     if (pkg.imports && typeof pkg.imports === 'object') {
       for (const [pattern, rawTarget] of Object.entries(pkg.imports)) {
-        const targets = extractPackageImportTarget(rawTarget);
-        if (targets.length === 0) continue;
         pkgImports.push({
           pkgDir: pkgDir ? `${pkgDir}/` : '',
           baseDir: pkgDir,
           pattern,
-          targets,
+          rawTarget,
         });
       }
     }
@@ -226,24 +222,19 @@ function parsePackageMetadata(sourceMap, repoFileSet) {
   return { pkgImports, workspacePackages, repoFileSet };
 }
 
-function resolveWorkspaceImport(specifier, ctx) {
+function resolveWorkspaceImport(specifier, ctx, fromRelPath) {
+  const isRequire = ctx.snapshotProject?.isCommonJsFile(fromRelPath) ?? /\.(?:cjs|cts)$/i.test(fromRelPath);
   for (const pkg of ctx.workspacePackages) {
     if (specifier !== pkg.name && !specifier.startsWith(`${pkg.name}/`)) continue;
     const subKey = specifier === pkg.name ? '.' : `./${specifier.slice(pkg.name.length + 1)}`;
     for (const [pattern, targets] of Object.entries(pkg.exportsMap)) {
       const wildcard = matchWildcardPattern(pattern, subKey);
       if (wildcard === null) continue;
-      for (const target of targets) {
+      for (const target of extractPackageImportTarget(targets, isRequire)) {
         const replaced = target.includes('*') ? target.replace('*', wildcard) : target;
         const hit = probeWorkspaceSourceTarget(pkg.pkgDir, replaced, ctx.repoFileSet);
         if (hit) return hit;
       }
-    }
-    if (subKey !== '.') {
-      const directHit = probeWorkspaceSourceTarget(pkg.pkgDir, subKey.slice(2), ctx.repoFileSet);
-      if (directHit) return directHit;
-      const srcHit = probeWorkspaceSourceTarget(pkg.pkgDir, `src/${subKey.slice(2)}`, ctx.repoFileSet);
-      if (srcHit) return srcHit;
     }
   }
   return null;
@@ -271,9 +262,11 @@ export function resolveImportSpecifier(fromRelPath, specifier, ctx, usageNode = 
   if (ctx.snapshotProject) {
     const snapshotTarget = ctx.snapshotProject.resolveModule(fromRelPath, specifier, usageNode);
     if (snapshotTarget) return snapshotTarget;
-    // TypeScript does not resolve package `imports` for every JS/TS module mode.
-    // Falling back only to a declared `#` mapping preserves snapshot-local evidence.
-    if (!specifier.startsWith('#')) return null;
+    const isRelative = specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../') || specifier.startsWith('/');
+    // Keep compiler resolution authoritative for relative paths. For package-local
+    // aliases and workspace packages, retain declared snapshot mappings when the
+    // package is not physically installed under node_modules.
+    if (isRelative) return null;
   }
   const normalizedFrom = normalizePath(fromRelPath);
 
@@ -288,7 +281,8 @@ export function resolveImportSpecifier(fromRelPath, specifier, ctx, usageNode = 
       if (entry.pkgDir && !normalizedFrom.startsWith(entry.pkgDir)) continue;
       const wildcard = matchWildcardPattern(entry.pattern, specifier);
       if (wildcard === null) continue;
-      for (const target of entry.targets) {
+      const isRequire = ctx.snapshotProject?.isCommonJsFile(fromRelPath) ?? /\.(?:cjs|cts)$/i.test(fromRelPath);
+      for (const target of extractPackageImportTarget(entry.rawTarget, isRequire)) {
         const replaced = target.includes('*') ? target.replace('*', wildcard) : target;
         const joined = entry.baseDir ? path.posix.join(entry.baseDir, replaced) : replaced;
         const hit = probeCandidate(joined, ctx.repoFileSet);
@@ -310,5 +304,5 @@ export function resolveImportSpecifier(fromRelPath, specifier, ctx, usageNode = 
     }
   }
 
-  return resolveWorkspaceImport(specifier, ctx);
+  return resolveWorkspaceImport(specifier, ctx, normalizedFrom);
 }
