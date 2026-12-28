@@ -59,6 +59,9 @@ export class Incompatible implements Values {
   });
   const l02 = report.findings.filter((finding) => finding.ruleId === 'SOLID-L02');
   assert.deepEqual(l02.map((finding) => [finding.symbol, finding.tier]), [['Incompatible.read', 'law']]);
+  assert.equal(l02[0].metrics.diagnosticCode, 2416);
+  assert.equal(typeof l02[0].metrics.diagnosticStart, 'number');
+  assert.equal(l02[0].metrics.contractFile, 'contracts.ts');
 });
 
 test('L04 preserves inequality and accepts optional capabilities on wide contracts', async () => {

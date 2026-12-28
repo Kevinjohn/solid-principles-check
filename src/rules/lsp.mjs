@@ -105,14 +105,14 @@ export const lspContractBypassRule = Object.freeze({
               endLine: method.endLine,
               symbol: `${cls.name}.${method.name}`,
               message: confirmedIncompatibility
-                ? `"${cls.name}.${method.name}" suppresses TypeScript diagnostic TS${incompatibleContract.diagnosticCode ?? 2416} for an incompatible contract signature (${method.contractBypass}).`
+                ? `"${cls.name}.${method.name}" suppresses TypeScript diagnostic TS${incompatibleContract.diagnosticCode} for an incompatible contract signature (${method.contractBypass}).`
                 : `"${cls.name}.${method.name}" uses a contract type-check bypass without a confirmed incompatible signature (${method.contractBypass}).`,
               whyItHurts:
                 'Silencing type-checker diagnostics on an override hides incompatible parameter or return contracts that break substitutability.',
               minimalRefactor:
                 'Align the override signature and return type with the base contract, or adjust the abstraction cleanly.',
               ...(confirmedIncompatibility
-                ? { metrics: { diagnosticCode: incompatibleContract.diagnosticCode ?? 2416, contractSignature: incompatibleContract.typeText, contractFile: incompatibleContract.file, contractLine: incompatibleContract.line } }
+                ? { metrics: { diagnosticCode: incompatibleContract.diagnosticCode, diagnosticStart: incompatibleContract.diagnosticStart, diagnosticLength: incompatibleContract.diagnosticLength, contractSignature: incompatibleContract.typeText, contractFile: incompatibleContract.file, contractLine: incompatibleContract.line } }
                 : {}),
             }),
           );

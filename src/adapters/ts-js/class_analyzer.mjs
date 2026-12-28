@@ -12,6 +12,7 @@ import {
   unwrapTypeName,
 } from './ast_utils.mjs';
 import { analyzeMethodBody, extractParamSpecs } from './body_analyzer.mjs';
+import { createSnapshotProject } from './project.mjs';
 
 const PARAM_PROP_MODIFIERS = new Set([
   ts.SyntaxKind.PrivateKeyword,
@@ -293,6 +294,78 @@ function extractContractEvidence(node, ctx) {
     }
     return null;
   };
+  const diagnosticCache = new Map();
+  const getSuppressedContractDiagnostic = (memberNode) => {
+    if (diagnosticCache.has(memberNode)) return diagnosticCache.get(memberNode);
+    const projectContext = ctx.projectContext;
+    const result = { code: null, start: null, length: null };
+    if (!projectContext?.sources || !memberNode?.name || !memberNode.body) {
+      diagnosticCache.set(memberNode, result);
+      return result;
+    }
+    const nameStart = memberNode.name.getStart(ctx.sourceFile);
+    const directive = ctx.allComments.find((comment) =>
+      comment.pos >= memberNode.getFullStart() && comment.end <= nameStart && /^\s*\/\/\s*@ts-(?:expect-error|ignore)\b/u.test(comment.text),
+    );
+    if (!directive) {
+      diagnosticCache.set(memberNode, result);
+      return result;
+    }
+    const sourcePath = snapshotPathFor(ctx.sourceFile);
+    const originalText = projectContext.sources.get(sourcePath);
+    if (typeof originalText !== 'string' || originalText.slice(directive.pos, directive.end) !== directive.text) {
+      diagnosticCache.set(memberNode, result);
+      return result;
+    }
+    const masked = [...directive.text].map((character) => character === '\n' || character === '\r' ? character : ' ').join('');
+    const sources = new Map(projectContext.sources);
+    sources.set(sourcePath, `${originalText.slice(0, directive.pos)}${masked}${originalText.slice(directive.end)}`);
+    try {
+      const replay = createSnapshotProject({
+        files: projectContext.files,
+        sources,
+        config: { compilerOptions: projectContext.compilerOptions },
+        currentDirectory: projectContext.currentDirectory,
+      });
+      const replaySource = replay.sourceFiles.get(sourcePath);
+      for (const diagnostic of replay.program.getSemanticDiagnostics(replaySource)) {
+        if (diagnostic.code !== 2416 || diagnostic.file?.fileName !== replaySource?.fileName || diagnostic.start == null) continue;
+        if (diagnostic.start < memberNode.getStart(ctx.sourceFile) || diagnostic.start > memberNode.getEnd()) continue;
+        result.code = diagnostic.code;
+        result.start = diagnostic.start;
+        result.length = diagnostic.length ?? null;
+        break;
+      }
+    } catch {
+      // Failed isolated replay cannot confirm a contract diagnostic.
+    }
+    diagnosticCache.set(memberNode, result);
+    return result;
+  };
+  const hasCompleteHeritage = (declaration, visited = new Set(), depth = 0) => {
+    if (!declaration || depth > 32) return false;
+    const sourceFile = declaration.getSourceFile?.();
+    const sourcePath = snapshotPathFor(sourceFile);
+    if (!sourcePath) return false;
+    const key = `${sourcePath}:${declaration.name?.getText?.() ?? declaration.pos}`;
+    if (visited.has(key)) return false;
+    visited.add(key);
+    for (const heritageType of declaration.heritageClauses?.flatMap((clause) => clause.types) ?? []) {
+      let inheritedType;
+      try {
+        inheritedType = checker.getTypeAtLocation(heritageType);
+      } catch {
+        return false;
+      }
+      const flags = inheritedType?.flags ?? 0;
+      if (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return false;
+      const inheritedSymbol = inheritedType?.aliasSymbol ?? inheritedType?.getSymbol?.();
+      const inheritedDecl = inheritedSymbol?.declarations?.[0];
+      if (!inheritedDecl || !snapshotPathFor(inheritedDecl.getSourceFile?.())) return false;
+      if ((ts.isInterfaceDeclaration(inheritedDecl) || ts.isClassDeclaration(inheritedDecl)) && !hasCompleteHeritage(inheritedDecl, new Set(visited), depth + 1)) return false;
+    }
+    return true;
+  };
   const heritage = node.heritageClauses?.flatMap((clause) => clause.types) ?? [];
   const targets = [];
   for (const typeNode of heritage) {
@@ -309,7 +382,7 @@ function extractContractEvidence(node, ctx) {
     const targetDecl = symbol?.declarations?.[0];
     const targetFile = targetDecl?.getSourceFile?.();
     const targetPath = snapshotPathFor(targetFile);
-    const targetAvailable = Boolean(targetPath);
+    const targetAvailable = Boolean(targetPath && hasCompleteHeritage(targetDecl));
     const members = [];
     if (!unresolved && targetAvailable && type) {
       for (const member of checker.getPropertiesOfType(type)) {
@@ -336,19 +409,8 @@ function extractContractEvidence(node, ctx) {
           ? explicitText
           : null;
         const ownDeclaration = node.members.find((candidate) => candidate.name?.getText(ctx.sourceFile) === member.getName());
-        let incompatible = false;
-        if (ownDeclaration?.name && checker.isTypeAssignableTo) {
-          const ownSymbol = checker.getSymbolAtLocation(ownDeclaration.name);
-          if (ownSymbol) {
-            try {
-              const ownType = checker.getTypeOfSymbolAtLocation(ownSymbol, ownDeclaration);
-              const baseType = checker.getTypeOfSymbolAtLocation(member, declaration);
-              incompatible = !checker.isTypeAssignableTo(ownType, baseType);
-            } catch {
-              incompatible = false;
-            }
-          }
-        }
+        const diagnostic = ownDeclaration ? getSuppressedContractDiagnostic(ownDeclaration) : { code: null, start: null, length: null };
+        const incompatible = diagnostic.code === 2416;
         members.push({
           name: member.getName(),
           optional: Boolean(member.flags & ts.SymbolFlags.Optional),
@@ -357,7 +419,9 @@ function extractContractEvidence(node, ctx) {
           typeText,
           effect,
           incompatible,
-          diagnosticCode: incompatible ? 2416 : null,
+          diagnosticCode: diagnostic.code,
+          diagnosticStart: diagnostic.start,
+          diagnosticLength: diagnostic.length,
         });
       }
     }
