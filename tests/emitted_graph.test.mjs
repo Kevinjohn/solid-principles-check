@@ -223,3 +223,27 @@ test('local emitted loads use the runtime file beside a declaration, while types
     });
   }
 });
+
+test('only sources with candidate runtime loads request emit evidence', async () => {
+  const sources = {
+    'values.ts': 'export const value = 42; export type V = number;',
+    'types.ts': "import type { V } from './values.js'; export type Reading = V;",
+    'use.ts': "import { value } from './values.js'; export const live = value;",
+    'broken.ts': 'export const broken = ;',
+  };
+  const files = Object.keys(sources);
+  const project = createSnapshotProject({ files, sources });
+  const emitted = [];
+  const projectContext = {
+    ...project,
+    emittedSpecifiersFor(file) {
+      emitted.push(file);
+      return project.emittedSpecifiersFor(file);
+    },
+  };
+  const ir = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: new Map(Object.entries(sources)), projectContext });
+  assert.deepEqual(emitted, ['use.ts']);
+  assert.equal(ir.byPath.get('use.ts').imports[0].isEmitted, true);
+  assert.equal(ir.byPath.get('types.ts').imports[0].isTypeOnly, true);
+  assert.ok(ir.byPath.get('broken.ts').parseErrors.length > 0);
+});

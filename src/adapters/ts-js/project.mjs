@@ -191,13 +191,11 @@ export function createSnapshotProject({
   };
   const program = ts.createProgram({ rootNames: absoluteRoots, options: compilerOptions, host: programHost });
   const checker = program.getTypeChecker();
-  const emittedSpecifiers = new Map();
-  for (const relPath of fileNames) {
+  // The parsed program covers every source. Only files with a possible runtime
+  // load need a second compiler pass to distinguish retained and erased imports.
+  function emittedSpecifiersFor(relPath) {
     const fileName = path.resolve(root, pathCodec.toHost(relPath));
-    if (program.getSourceFile(fileName)?.isDeclarationFile) {
-      emittedSpecifiers.set(relPath, new Map());
-      continue;
-    }
+    if (program.getSourceFile(fileName)?.isDeclarationFile) return new Map();
     const sourceText = normalizedSources.get(relPath);
     const output = ts.transpileModule(sourceText, {
       fileName,
@@ -218,8 +216,8 @@ export function createSnapshotProject({
       ts.forEachChild(node, visit);
     };
     visit(emittedFile);
-    emittedSpecifiers.set(relPath, emitted);
     diagnostics.push(...(output.diagnostics ?? []));
+    return emitted;
   }
   const sourceFiles = new Map();
   for (const sourceFile of program.getSourceFiles()) {
@@ -263,7 +261,7 @@ export function createSnapshotProject({
     }
   }
 
-  return { checker, program, compilerOptions, sourceFiles, sources: normalizedSources, files: fileNames, partitioned, emittedSpecifiers, diagnostics, projectDiagnostics, resolveModule, isCommonJsFile, currentDirectory: root };
+  return { checker, program, compilerOptions, sourceFiles, sources: normalizedSources, files: fileNames, partitioned, emittedSpecifiersFor, diagnostics, projectDiagnostics, resolveModule, isCommonJsFile, currentDirectory: root };
 }
 
 function normalizeConfigPath(configPath, root) {

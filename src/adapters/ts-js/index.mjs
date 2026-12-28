@@ -227,7 +227,6 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
   const importedBindingSet = new Set();
   const ambientImportCouplings = [];
   const pending = [];
-  const emittedBySpecifier = projectContext?.emittedSpecifiers?.get(relPath);
 
   function isTypePosition(identifier) {
     for (let parent = identifier.parent; parent && parent !== sourceFile; parent = parent.parent) {
@@ -350,6 +349,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
       (!entry.isTypeOnly && (entry.flags.isReExport || entry.bindings.length === 0)));
   }
 
+  const emittedBySpecifier = candidates.size ? projectContext?.emittedSpecifiersFor?.(relPath) : null;
   const retained = new Set();
   for (const [specifier, candidatesForSpecifier] of candidates) {
     const emittedCount = emittedBySpecifier?.get(specifier) ?? 0;
