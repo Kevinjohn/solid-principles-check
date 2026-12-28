@@ -28,6 +28,14 @@ function mergeFieldMemberReads(targetMap, readsObj) {
   }
 }
 
+function recordFieldConsumer(state, name, bodyInfo) {
+  mergeFieldMemberReads(state.fieldMemberReads, bodyInfo.thisFieldMemberReads);
+  for (const [field, accesses] of Object.entries(bodyInfo.thisFieldMemberAccesses ?? {})) {
+    if (!state.fieldConsumers.has(field)) state.fieldConsumers.set(field, []);
+    state.fieldConsumers.get(field).push({ name, accesses });
+  }
+}
+
 function recordConstructorFieldAssignments(bodyNode, paramSpecs, fieldTypes, sourceFile) {
   const paramTypeByName = new Map(paramSpecs.filter((p) => p.typeName).map((p) => [p.name, p.typeName]));
   if (paramTypeByName.size === 0 || !bodyNode) return;
@@ -90,11 +98,13 @@ function buildFunctionEntry({
     isMethod: true,
     isConstructor,
     isTypeGuard,
+    branchFlags: bodyInfo.branchFlags,
     booleanParamCount: paramSpecs.filter((p) => p.isBoolean).length,
     positionalParamCount: paramSpecs.filter((p) => !p.isDestructured).length,
     params: paramSpecs.map((spec, idx) => ({
       ...spec,
       memberReads: bodyInfo.paramSummaries[idx]?.memberReads ?? [],
+      memberAccesses: bodyInfo.paramSummaries[idx]?.memberAccesses ?? [],
       isForwarded: bodyInfo.paramSummaries[idx]?.isForwarded ?? false,
     })),
     instanceofChecks: bodyInfo.instanceofChecks,
@@ -108,6 +118,7 @@ function buildFunctionEntry({
 function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard, isAbstractMethod, state, ctx }) {
   const { sourceFile, sourceText, allComments, importedBindingSet, importByBinding, functions, switches, ambientCouplings } = ctx;
   const { className, classIsExported, methods, classInstantiations, classImportsUsed } = state;
+  if (bodyNode) ctx.executionOwners?.set(fnNodeForGuard, `${className}.${name}`);
 
   const isStatic = Boolean(member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword));
   const isPrivate = isMemberPrivate(member, sourceFile);
@@ -120,7 +131,7 @@ function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard,
   for (const inst of bodyInfo.instantiations) classInstantiations.push({ ...inst, inMethod: name });
   for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: `${className}.${name}` });
   for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.${name}` });
-  mergeFieldMemberReads(state.fieldMemberReads, bodyInfo.thisFieldMemberReads);
+  recordFieldConsumer(state, name, bodyInfo);
 
   methods.push({
     name,
@@ -139,6 +150,8 @@ function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard,
     importedUsed: bodyInfo.importedUsed,
     throwsNotImplemented: isThrowingNotImplemented(bodyNode),
     isEmptyNoop: !isAbstractMethod && isEmptyNoopBody(bodyNode),
+    isDocumentedNoop: ts.getJSDocCommentsAndTags(member).some((doc) =>
+      /\b(?:intentional(?:ly)? (?:empty|no[- ]?op)|discard(?:s|ing)? (?:all |every )?(?:events?|messages?|records?|writes?))\b/i.test(doc.getText(sourceFile))),
     contractBypass: hasContractBypass(member, bodyNode, sourceFile, sourceText, allComments),
   });
 
@@ -162,6 +175,7 @@ function analyzeConstructorMember(member, state, ctx) {
   if (!member.body) return;
   const { sourceFile, importedBindingSet, importByBinding, functions, switches, ambientCouplings } = ctx;
   const { className, classIsExported, fields, classInstantiations, classImportsUsed } = state;
+  ctx.executionOwners?.set(member, `${className}.constructor`);
 
   state.constructorParamCount = member.parameters.length;
   for (const param of member.parameters) {
@@ -175,7 +189,7 @@ function analyzeConstructorMember(member, state, ctx) {
   const paramSpecs = extractParamSpecs(member.parameters, sourceFile);
   recordConstructorFieldAssignments(member.body, paramSpecs, state.fieldTypes, sourceFile);
   const bodyInfo = analyzeMethodBody(member.body, sourceFile, paramSpecs, importedBindingSet, importByBinding);
-  mergeFieldMemberReads(state.fieldMemberReads, bodyInfo.thisFieldMemberReads);
+  recordFieldConsumer(state, 'constructor', bodyInfo);
   for (const impId of bodyInfo.importedUsed) classImportsUsed.add(impId);
   for (const inst of bodyInfo.instantiations) classInstantiations.push({ ...inst, inMethod: 'constructor' });
   for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: `${className}.constructor` });
@@ -239,12 +253,12 @@ function analyzeStaticBlockMember(member, state, ctx) {
   for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.static` });
 }
 
-function buildTypedFieldUsages(fieldTypes, fieldMemberReads) {
+function buildTypedFieldUsages(fieldTypes, fieldMemberReads, fieldConsumers) {
   const usages = [];
   for (const [field, typeName] of fieldTypes.entries()) {
     const reads = fieldMemberReads.get(field);
     if (reads && reads.size > 0) {
-      usages.push({ field, typeName, memberReads: [...reads] });
+      usages.push({ field, typeName, memberReads: [...reads], consumers: fieldConsumers.get(field) });
     }
   }
   return usages;
@@ -269,6 +283,96 @@ function recordAbstractClassInterface({ node, className, extendsName, implements
   });
 }
 
+function extractContractEvidence(node, ctx) {
+  const checker = ctx.checker;
+  if (!checker) return null;
+  const snapshotPathFor = (sourceFile) => {
+    if (!sourceFile || !ctx.snapshotSourceFiles) return null;
+    for (const [relativePath, candidate] of ctx.snapshotSourceFiles) {
+      if (candidate === sourceFile) return relativePath;
+    }
+    return null;
+  };
+  const heritage = node.heritageClauses?.flatMap((clause) => clause.types) ?? [];
+  const targets = [];
+  for (const typeNode of heritage) {
+    let type;
+    try {
+      type = checker.getTypeAtLocation(typeNode);
+    } catch {
+      targets.push({ name: typeNode.getText(ctx.sourceFile), resolved: false, members: [] });
+      continue;
+    }
+    const flags = type?.flags ?? 0;
+    const unresolved = (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) !== 0;
+    const symbol = type?.aliasSymbol ?? type?.getSymbol?.();
+    const targetDecl = symbol?.declarations?.[0];
+    const targetFile = targetDecl?.getSourceFile?.();
+    const targetPath = snapshotPathFor(targetFile);
+    const targetAvailable = Boolean(targetPath);
+    const members = [];
+    if (!unresolved && targetAvailable && type) {
+      for (const member of checker.getPropertiesOfType(type)) {
+        const declaration = member.valueDeclaration ?? member.declarations?.[0];
+        if (!declaration || declaration.name?.getText?.() === 'constructor') continue;
+        if (declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.PrivateKeyword) || (declaration.name && ts.isPrivateIdentifier(declaration.name))) continue;
+        const source = declaration.getSourceFile?.();
+        const relativePath = snapshotPathFor(source);
+        let typeText = '';
+        try {
+          const memberType = checker.getTypeOfSymbolAtLocation(member, declaration);
+          typeText = checker.typeToString(memberType, declaration, ts.TypeFormatFlags.NoTruncation);
+        } catch {
+          typeText = '';
+        }
+        const tags = member.getJsDocTags?.() ?? [];
+        const explicitText = tags
+          .filter((tag) => tag.name === 'remarks' || tag.name === 'throws')
+          .map((tag) => typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((part) => part.text).join(''))
+          .join(' ')
+          .trim();
+        const positiveEffectText = explicitText.replace(/\b(?:must|should|is required to|are required to)\s+(?:not|never)\s+/giu, '');
+        const effect = /\b(?:must|should|required|requires)\b[\s\S]*\b(?:write|save|persist|send|emit|notify|update|delete|create|return|throw|reject|close|flush|commit|publish|record|mutate|release|acquire)\b/iu.test(positiveEffectText)
+          ? explicitText
+          : null;
+        const ownDeclaration = node.members.find((candidate) => candidate.name?.getText(ctx.sourceFile) === member.getName());
+        let incompatible = false;
+        if (ownDeclaration?.name && checker.isTypeAssignableTo) {
+          const ownSymbol = checker.getSymbolAtLocation(ownDeclaration.name);
+          if (ownSymbol) {
+            try {
+              const ownType = checker.getTypeOfSymbolAtLocation(ownSymbol, ownDeclaration);
+              const baseType = checker.getTypeOfSymbolAtLocation(member, declaration);
+              incompatible = !checker.isTypeAssignableTo(ownType, baseType);
+            } catch {
+              incompatible = false;
+            }
+          }
+        }
+        members.push({
+          name: member.getName(),
+          optional: Boolean(member.flags & ts.SymbolFlags.Optional),
+          file: relativePath,
+          line: getLineNumber(source, declaration.getStart(source)),
+          typeText,
+          effect,
+          incompatible,
+          diagnosticCode: incompatible ? 2416 : null,
+        });
+      }
+    }
+    targets.push({
+      name: typeNode.getText(ctx.sourceFile),
+      kind: targetDecl && (ts.isInterfaceDeclaration(targetDecl) ? 'interface' : ts.isClassDeclaration(targetDecl) ? 'class' : 'type'),
+      file: targetPath,
+      line: targetDecl && getLineNumber(targetDecl.getSourceFile(), targetDecl.getStart()),
+      resolved: !unresolved && Boolean(symbol) && targetAvailable,
+      members,
+    });
+  }
+  return { complete: targets.every((target) => target.resolved), targets };
+}
+
 export function analyzeClassNode(node, ctx, fallbackName = '<default>', explicitExported = false) {
   const { sourceFile, sourceText, importByBinding, classes, exportedNames } = ctx;
   const className = node.name ? node.name.text : fallbackName;
@@ -283,6 +387,7 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>', explicit
     fields: [],
     fieldTypes: new Map(),
     fieldMemberReads: new Map(),
+    fieldConsumers: new Map(),
     methods: [],
     classInstantiations: [],
     classImportsUsed: new Set(),
@@ -332,9 +437,10 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>', explicit
     implementsNames,
     usesVolatileImport,
     fields: [...new Set(state.fields)],
-    typedFieldUsages: buildTypedFieldUsages(state.fieldTypes, state.fieldMemberReads),
+    typedFieldUsages: buildTypedFieldUsages(state.fieldTypes, state.fieldMemberReads, state.fieldConsumers),
     methods: state.methods,
     instantiations: state.classInstantiations,
+    contractEvidence: extractContractEvidence(node, ctx),
   });
 
   if (isAbstract) {

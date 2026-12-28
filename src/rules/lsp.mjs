@@ -15,12 +15,11 @@ function getClassContractTargets(cls) {
 
 function classifyMethodContractConfidence(cls, method, contractInfo) {
   if (method.isPrivate) return 'none';
-  if (method.hasOverrideKeyword) return 'confirmed';
-  if (contractInfo.knownMembers.has(method.name)) return 'confirmed';
+  if (contractInfo.membersByName?.has(method.name) || contractInfo.knownMembers.has(method.name)) return 'confirmed';
   if (contractInfo.totalTargets > 0 && contractInfo.resolvedCount === contractInfo.totalTargets) {
     return 'none';
   }
-  if (contractInfo.totalTargets > 0) {
+  if (contractInfo.totalTargets > 0 || method.hasOverrideKeyword) {
     return 'uncertain';
   }
   return 'none';
@@ -36,8 +35,7 @@ export const lspRefusedBequestRule = Object.freeze({
       if (file.isTest || file.isGenerated) continue;
 
       for (const cls of file.classes) {
-        if (cls.isAbstract) continue;
-        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR);
+        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR, cls.contractEvidence);
 
         for (const method of cls.methods) {
           if (method.isAbstract || method.isStatic) continue;
@@ -45,6 +43,8 @@ export const lspRefusedBequestRule = Object.freeze({
 
           const confidence = classifyMethodContractConfidence(cls, method, contractInfo);
           if (confidence === 'none') continue;
+          const contractMembers = contractInfo.membersByName?.get(method.name) ?? [];
+          if (contractMembers.length > 0 && contractMembers.every((member) => member.optional)) continue;
 
           const contract = cls.extendsName || cls.implementsNames.join(', ') || 'base contract';
           findings.push(
@@ -60,6 +60,9 @@ export const lspRefusedBequestRule = Object.freeze({
                 'Callers holding the base type or interface cannot safely substitute this subtype without hitting runtime crashes.',
               minimalRefactor:
                 'Split the capability into a narrower interface (ISP) or stop inheriting from a base type whose contract this class cannot honor.',
+              ...(contractMembers.length > 0
+                ? { metrics: { contractFile: contractMembers[0].file, contractLine: contractMembers[0].line, contractOptional: contractMembers[0].optional } }
+                : {}),
             }),
           );
         }
@@ -80,8 +83,7 @@ export const lspContractBypassRule = Object.freeze({
       if (file.isTest || file.isGenerated) continue;
 
       for (const cls of file.classes) {
-        if (cls.isAbstract) continue;
-        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR);
+        const contractInfo = resolveContractMembers(file, getClassContractTargets(cls), headIR, cls.contractEvidence);
 
         for (const method of cls.methods) {
           if (method.isAbstract || method.isStatic) continue;
@@ -89,20 +91,29 @@ export const lspContractBypassRule = Object.freeze({
 
           const confidence = classifyMethodContractConfidence(cls, method, contractInfo);
           if (confidence === 'none') continue;
+          const contractEvidence = contractInfo.membersByName?.get(method.name) ?? [];
+          const incompatibleContract = contractEvidence.find((member) => member.incompatible === true);
+          const confirmedIncompatibility = Boolean(incompatibleContract);
+          if (confidence === 'confirmed' && !confirmedIncompatibility) continue;
 
           findings.push(
             createFinding({
               ruleId: 'SOLID-L02',
-              tierOverride: confidence === 'confirmed' ? 'law' : 'signal',
+              tierOverride: confirmedIncompatibility ? 'law' : 'signal',
               file: file.path,
               line: method.line,
               endLine: method.endLine,
               symbol: `${cls.name}.${method.name}`,
-              message: `"${cls.name}.${method.name}" bypasses contract type checking (${method.contractBypass}).`,
+              message: confirmedIncompatibility
+                ? `"${cls.name}.${method.name}" suppresses TypeScript diagnostic TS${incompatibleContract.diagnosticCode ?? 2416} for an incompatible contract signature (${method.contractBypass}).`
+                : `"${cls.name}.${method.name}" uses a contract type-check bypass without a confirmed incompatible signature (${method.contractBypass}).`,
               whyItHurts:
                 'Silencing type-checker diagnostics on an override hides incompatible parameter or return contracts that break substitutability.',
               minimalRefactor:
                 'Align the override signature and return type with the base contract, or adjust the abstraction cleanly.',
+              ...(confirmedIncompatibility
+                ? { metrics: { diagnosticCode: incompatibleContract.diagnosticCode ?? 2416, contractSignature: incompatibleContract.typeText, contractFile: incompatibleContract.file, contractLine: incompatibleContract.line } }
+                : {}),
             }),
           );
         }
@@ -181,7 +192,6 @@ export const lspCapabilitySniffingRule = Object.freeze({
           // interface (e.g. `MarkableAuthenticator { mark?() }`) is idiomatic TypeScript, not an LSP sniff.
           if (
             resolved?.kind === 'interface' &&
-            resolved.decl.methods.length <= 2 &&
             resolved.decl.optionalMethods?.includes(sniff.memberName)
           ) {
             continue;
@@ -201,10 +211,9 @@ export const lspCapabilitySniffingRule = Object.freeze({
           if (seen.has(key)) continue;
           seen.add(key);
 
-          const exprDesc =
-            sniff.kind === 'in-operator'
-              ? `'${sniff.memberName}' in ${sniff.paramName}`
-              : `typeof ${sniff.paramName}.${sniff.memberName} === 'function'`;
+          const exprDesc = sniff.kind === 'in-operator'
+            ? `'${sniff.memberName}' in ${sniff.paramName}`
+            : `typeof ${sniff.paramName}.${sniff.memberName} ${sniff.operator ?? '==='} 'function'`;
 
           findings.push(
             createFinding({
@@ -238,10 +247,10 @@ export const lspSilentNoopOverrideRule = Object.freeze({
       if (file.isTest || file.isGenerated) continue;
 
       for (const cls of file.classes) {
-        if (cls.isAbstract || !cls.extendsName) continue;
+        if (!cls.extendsName) continue;
         if (isNoopClassName(cls.name)) continue;
 
-        const contractInfo = resolveContractMembers(file, [cls.extendsName], headIR);
+        const contractInfo = resolveContractMembers(file, [cls.extendsName], headIR, cls.contractEvidence);
 
         for (const method of cls.methods) {
           if (method.isStatic || method.isAbstract || method.isPrivate) continue;

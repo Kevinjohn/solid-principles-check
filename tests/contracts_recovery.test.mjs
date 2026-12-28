@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { checkSolid } from '../src/index.mjs';
+
+async function checkFixture(files) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-contracts-'));
+  try {
+    for (const [file, text] of Object.entries(files)) {
+      const target = path.join(root, file);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, text);
+    }
+    return await checkSolid({ repoRoot: root, scanAll: true });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+test('L01 requires a resolved required method and unconditional refusal, including abstract concrete methods', async () => {
+  const report = await checkFixture({
+    'contracts.ts': `
+export interface RequiredPort { run(ok: boolean): string; optional?(): void }
+export abstract class AbstractPort implements RequiredPort {
+  run(ok: boolean): string {
+    console.log('audit one'); console.log('audit two'); console.log('audit three');
+    console.log('audit four'); console.log('audit five');
+    throw new Error('Unsupported');
+  }
+  optional() { if (Math.random()) throw new Error('Unsupported'); }
+}
+export abstract class AbstractOnly implements RequiredPort { abstract run(ok: boolean): string; }
+export class ConditionalPort implements RequiredPort {
+  run(ok: boolean): string { if (ok) return 'ok'; throw new Error('Unsupported'); }
+  optional() {}
+}
+` ,
+  });
+  const l01 = report.findings.filter((finding) => finding.ruleId === 'SOLID-L01');
+  assert.deepEqual(l01.map((finding) => finding.symbol), ['AbstractPort.run']);
+  assert.equal(l01[0].tier, 'law');
+});
+
+test('L02 only makes a suppressed incompatible contract diagnostic a law', async () => {
+  const report = await checkFixture({
+    'contracts.ts': `
+export interface Values { read(value: string): number; }
+export class Compatible implements Values {
+  // @ts-expect-error vendor workaround, contract remains compatible
+  read(value: string): number { return value.length; }
+}
+export class Incompatible implements Values {
+  // @ts-expect-error intentionally isolated contract break
+  read(value: number): number { return value; }
+}
+`,
+  });
+  const l02 = report.findings.filter((finding) => finding.ruleId === 'SOLID-L02');
+  assert.deepEqual(l02.map((finding) => [finding.symbol, finding.tier]), [['Incompatible.read', 'law']]);
+});
+
+test('L04 preserves inequality and accepts optional capabilities on wide contracts', async () => {
+  const report = await checkFixture({
+    'contracts.ts': `
+export interface WidePort {
+  run(): void; stop(): void; flush?(): void;
+}
+export function use(port: WidePort) {
+  if (typeof port.flush !== 'function') return;
+  if (typeof port.run !== 'function') return;
+}
+`,
+  });
+  const l04 = report.findings.filter((finding) => finding.ruleId === 'SOLID-L04');
+  assert.deepEqual(l04.map((finding) => finding.message.includes('!==')) , [true]);
+});
+
+test('I01 uses explicit required effects and leaves documented sinks nonblocking', async () => {
+  const report = await checkFixture({
+    'contracts.ts': `
+export interface Writer {
+  /** @remarks Must persist the record to storage. */
+  write(record: string): void;
+  /** @remarks Must not write to storage. */
+  inspect(record: string): void;
+}
+export class EmptyWriter implements Writer {
+  write(_record: string): void {}
+  inspect(_record: string): void {}
+}
+`,
+  });
+  const i01 = report.findings.filter((finding) => finding.ruleId === 'SOLID-I01');
+  assert.deepEqual(i01.map((finding) => finding.symbol), ['EmptyWriter.write']);
+  assert.match(i01[0].message, /persist the record/u);
+});

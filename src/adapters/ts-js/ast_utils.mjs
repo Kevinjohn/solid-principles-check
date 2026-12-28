@@ -3,7 +3,7 @@ import ts from 'typescript';
 
 const NOT_IMPLEMENTED_CLASS_RE = /^(?:NotImplementedError|UnsupportedOperationError|NotSupportedError|UnimplementedError)$/i;
 const NOT_IMPLEMENTED_MSG_RE =
-  /\b(?:not\s+implemented|unimplemented|not\s+supported|unsupported\s+operation|method\s+not\s+implemented|must\s+be\s+implemented)\b/i;
+  /\b(?:not\s+implemented|unimplemented|not\s+supported|unsupported(?:\s+operation)?|method\s+not\s+implemented|must\s+be\s+implemented)\b/i;
 const DIRECTIVE_SUPPRESSION_LINE_RE = /^\s*\/\/\s*@ts-(?:expect-error|ignore)\b/;
 const UNWRAP_UTILITY_TYPES = new Set(['Readonly', 'Partial', 'Required', 'NonNullable', 'Awaited']);
 

@@ -155,17 +155,49 @@ function collectInheritedMembers(hit, headIR, knownMembers, visited, depth) {
   }
 }
 
-export function resolveContractMembers(fileIR, targetNames, headIR) {
+export function resolveContractMembers(fileIR, targetNames, headIR, contractEvidence = null) {
   const knownMembers = new Set();
+  const membersByName = new Map();
   const visited = new Set();
   let resolvedCount = 0;
+
+  if (contractEvidence?.targets) {
+    for (const target of contractEvidence.targets) {
+      if (target.resolved) resolvedCount += 1;
+      for (const member of target.members ?? []) {
+        knownMembers.add(member.name);
+        if (!membersByName.has(member.name)) membersByName.set(member.name, []);
+        membersByName.get(member.name).push(member);
+      }
+    }
+  }
 
   for (const name of targetNames) {
     const hit = resolveSymbolInScope(fileIR, name, headIR);
     if (!hit) continue;
-    resolvedCount += 1;
+    if (!contractEvidence?.targets?.some((target) => target.name === name && target.resolved)) resolvedCount += 1;
     collectInheritedMembers(hit, headIR, knownMembers, visited, 0);
+    for (const member of hit.decl.methods ?? []) {
+      const memberName = typeof member === 'string' ? member : member.name;
+      if (!membersByName.has(memberName)) membersByName.set(memberName, []);
+      if (!membersByName.get(memberName).some((item) => item.file === hit.file.path && item.line === member.line)) {
+        membersByName.get(memberName).push({ name: memberName, optional: Boolean(member.optional), file: hit.file.path, line: member.line, typeText: member.typeText ?? '', effect: member.effect ?? null });
+      }
+    }
+    for (const member of hit.decl.properties ?? []) {
+      const memberName = typeof member === 'string' ? member : member.name;
+      if (!membersByName.has(memberName)) membersByName.set(memberName, []);
+      if (!membersByName.get(memberName).some((item) => item.file === hit.file.path && item.line === member.line)) {
+        membersByName.get(memberName).push({ name: memberName, optional: Boolean(member.optional), file: hit.file.path, line: member.line, typeText: member.typeText ?? '', effect: member.effect ?? null });
+      }
+    }
   }
 
-  return { knownMembers, resolvedCount, totalTargets: targetNames.length };
+  return {
+    knownMembers,
+    membersByName,
+    resolvedCount,
+    totalTargets: contractEvidence?.targets?.length ?? targetNames.length,
+    complete: contractEvidence ? contractEvidence.complete : resolvedCount === targetNames.length,
+  };
 }
