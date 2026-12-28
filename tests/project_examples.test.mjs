@@ -11,53 +11,63 @@ const cases = {
   'SOLID-S01': {
     file: 'src/order_manager.ts',
     bad: `export class OrderManager {\n  private email = ''; private invoiceTotal = 0; private passwordHash = ''; private taxRate = 0.2;\n  setEmail(value) { ${pad('a', 40)} this.email = value; return this.email + a0; }\n  formatReceipt() { return this.email + ' receipt'; }\n  resetPassword(value) { ${pad('b', 40)} this.passwordHash = value; return this.passwordHash + b0; }\n  verifyPassword() { return Boolean(this.passwordHash); }\n  addCharge(value) { ${pad('c', 40)} this.invoiceTotal += value; return this.invoiceTotal + c0; }\n  computeTax() { ${pad('d', 40)} return this.invoiceTotal * this.taxRate + d0; }\n}`,
-    clean: `export class OrderManager {\n  private db;\n  saveOrder(o) { ${pad('x', 30)} return this.db.insert(o) + x0; }\n  updateOrder(o) { ${pad('y', 30)} return this.db.update(o) + y0; }\n  loadOrder(id) { ${pad('z', 30)} return this.db.get(id) + z0; }\n  deleteOrder(id) { ${pad('q', 30)} return this.db.delete(id) + q0; }\n}`,
+    clean: `export class ContactProfile { private email = ''; setEmail(value) { this.email = value; return this.email + 0; } formatReceipt() { return this.email + ' receipt'; } }\nexport class PasswordManager { private passwordHash = ''; resetPassword(value) { this.passwordHash = value; return this.passwordHash + 0; } verifyPassword() { return Boolean(this.passwordHash); } }\nexport class InvoiceManager { private invoiceTotal = 0; private taxRate = 0.2; addCharge(value) { this.invoiceTotal += value; return this.invoiceTotal + 0; } computeTax() { return this.invoiceTotal * this.taxRate + 0; } }`,
   },
   'SOLID-S02': {
     file: 'src/domain/report.ts',
     bad: `import { PrismaClient } from '@prisma/client';\nimport { S3Client } from '@aws-sdk/client-s3';\nimport { send } from '@sendgrid/mail';\nconst db = new PrismaClient();\nconst storage = new S3Client({});\nexport async function publish(id: string) { const row = await db.item.findUnique({ where: { id } }); await storage.send(row); return send(row); }`,
-    clean: `import { PrismaClient } from '@prisma/client';\nconst db = new PrismaClient();\nexport async function load(id: string) { return db.item.findUnique({ where: { id } }); }`,
+    clean: `export async function publish(id, { db, storage, mailer }) { const row = await db.item.findUnique({ where: { id } }); await storage.send(row); return mailer.send(row); }`,
   },
   'SOLID-S03': {
     file: 'src/service.ts', history: true,
     base: `export const existing = 1;\n${pad('b', 280)}`,
     bad: `export const existing = 1;\n${Array.from({ length: 1100 }, (_, i) => `export const head${i} = ${i};`).join('\n')}`,
-    clean: `export const existing = 1;\n${pad('h', 280)}`,
+    clean: `export const existing = 1;\nexport * from './service_parts/part0.js';\nexport * from './service_parts/part1.js';\nexport * from './service_parts/part2.js';\nexport * from './service_parts/part3.js';`,
+    cleanFiles: Object.fromEntries(Array.from({ length: 4 }, (_, part) => [
+      `src/service_parts/part${part}.ts`, Array.from({ length: 275 }, (_, index) => {
+        const name = part * 275 + index;
+        return `export const head${name} = ${name};`;
+      }).join('\n'),
+    ])),
   },
   'SOLID-S04': {
     file: 'src/sync.ts',
     bad: `export function syncAccount(input) {\n${Array.from({ length: 14 }, (_, i) => `if (input.step === ${i}) { input.count += ${i}; }`).join('\n')}\n${Array.from({ length: 80 }, (_, i) => `const phase${i} = input.count + ${i};`).join('\n')}\nreturn input.count;\n}`,
-    clean: `export function syncAccount(input) {\nreturn validateAndPersist(input);\n}\nfunction validateAndPersist(input) { return input.count; }`,
+    clean: `const stepIncrements = new Map(${JSON.stringify(Array.from({ length: 14 }, (_, step) => [step, step]))});\nexport function syncAccount(input) {\n  if (stepIncrements.has(input.step)) input.count += stepIncrements.get(input.step);\n  return input.count;\n}`,
   },
   'SOLID-S05': {
     file: 'src/checkout.ts',
     bad: `export class CheckoutService { constructor(cart, tax, promo, shipping, billing, fraud, audit, mailer) {} }`,
-    clean: `export class CheckoutService { constructor(pricing, fulfillment) {} }`,
+    clean: `export class CheckoutService { constructor({ cart, tax, promo, shipping, billing, fraud, audit, mailer }) { Object.assign(this, { cart, tax, promo, shipping, billing, fraud, audit, mailer }); } }`,
   },
   'SOLID-S06': {
     file: 'src/helpers.ts',
     bad: `import { parse } from 'date-fns';\nimport { createHash, createHmac } from 'node:crypto';\nexport function formatInvoiceDate(d) { return parse(d); }\nexport function parseInvoiceDate(d) { return parse(d); }\nexport function validateInvoiceDate(d) { return Boolean(parse(d)); }\nexport function verifyWebhookHmac(sig) { return createHmac('sha256', sig); }\nexport function rotateWebhookSecret(s) { return createHash('sha256').update(s); }\nexport function hashWebhook(s) { return createHash('sha1').update(s); }\n${pad('p', 160)}`,
-    clean: `export function formatInvoiceDate(d) { return new Date(d).toISOString(); }\nexport function parseInvoiceDate(d) { return new Date(d); }\nexport function validateInvoiceDate(d) { return Boolean(d); }`,
+    clean: `export { formatInvoiceDate, parseInvoiceDate, validateInvoiceDate } from './date_helpers.js';\nexport { verifyWebhookHmac, rotateWebhookSecret, hashWebhook } from './webhook_helpers.js';`,
+    cleanFiles: {
+      'src/date_helpers.ts': `import { parse } from 'date-fns';\nexport function formatInvoiceDate(d) { return parse(d); }\nexport function parseInvoiceDate(d) { return parse(d); }\nexport function validateInvoiceDate(d) { return Boolean(parse(d)); }`,
+      'src/webhook_helpers.ts': `import { createHash, createHmac } from 'node:crypto';\nexport function verifyWebhookHmac(sig) { return createHmac('sha256', sig); }\nexport function rotateWebhookSecret(s) { return createHash('sha256').update(s); }\nexport function hashWebhook(s) { return createHash('sha1').update(s); }`,
+    },
   },
   'SOLID-O01': {
     file: 'src/channel.ts',
     bad: `export function deliver(channel, value) {\nswitch (channel) { case 'email': return email(value); case 'sms': return sms(value); case 'push': return push(value); case 'webhook': return webhook(value); case 'fax': return fax(value); default: return null; }\n}`,
-    clean: `const handlers = { email, sms, push, webhook, fax };\nexport function deliver(channel, value) { return handlers[channel](value); }`,
+    clean: `const handlers = { email, sms, push, webhook, fax };\nexport function deliver(channel, value) { return handlers[channel] ? handlers[channel](value) : null; }`,
   },
   'SOLID-O02': {
     file: 'src/area.ts',
     bad: `export function area(shape) {\nif (shape instanceof Circle) return Math.PI * shape.radius ** 2;\nif (shape instanceof Rectangle) return shape.width * shape.height;\nreturn 0;\n}`,
-    clean: `export function area(shape) { return shape.area(); }`,
+    clean: `export function area(shape) { return typeof shape?.area === 'function' ? shape.area() : 0; }`,
   },
   'SOLID-O03': {
     file: 'src/domain/storage_service.ts',
     bad: `import pg from 'pg';\nimport { S3Client } from '@aws-sdk/client-s3';\nexport function store(provider, value) {\nswitch (provider) { case 'pg': return pg.query(value); case 's3': return S3Client.send(value); default: return null; }\n}`,
-    clean: `export function store(storagePort, value) { return storagePort.put(value); }`,
+    clean: `export function store(provider, value, storagePort) {\nif (provider === 'pg' || provider === 's3') return storagePort.put(value);\nreturn null;\n}`,
   },
   'SOLID-L01': {
     file: 'src/storage.ts',
     bad: `export abstract class Store { abstract read(id: string): string; abstract write(id: string, value: string): void; }\nexport class ReadOnlyStore extends Store { read(id: string) { return id; } write() { throw new Error('Not implemented'); } }`,
-    clean: `export abstract class ReadableStore { abstract read(id: string): string; }\nexport class MemoryStore extends ReadableStore { read(id: string) { return id; } }`,
+    clean: `export abstract class ReadableStore { abstract read(id: string): string; }\nexport class ReadOnlyStore extends ReadableStore { read(id: string) { return id; } write(id: string, value: string) { throw new Error('Not implemented'); } }`,
   },
   'SOLID-L02': {
     file: 'src/cache.ts',
@@ -77,12 +87,12 @@ const cases = {
   'SOLID-L05': {
     file: 'src/exporter.ts',
     bad: `export class BaseExporter { constructor(private auditSink) {} writeAuditLog() { this.auditSink.write(); } }\nexport class PreviewExporter extends BaseExporter { writeAuditLog() {} }`,
-    clean: `export class Exporter { constructor(private auditSink) {} writeAuditLog() { return this.auditSink.write(); } }`,
+    clean: `export class BaseExporter { constructor(private auditSink) {} writeAuditLog() { return this.auditSink.write(); } }\nexport class PreviewExporter extends BaseExporter {}`,
   },
   'SOLID-I01': {
     file: 'src/notification.ts',
     bad: `export interface NotificationChannel {\n/**\n * @remarks Must send the requested email.\n */\nsendEmail(): Promise<void>;\n/**\n * @remarks Must send the requested SMS.\n */\nsendSms(): Promise<void>;\nsendWebhook(): Promise<void>;\n}\nexport class WebhookOnlyChannel implements NotificationChannel {\nsendEmail() {}\nsendSms() {}\nsendWebhook() { return post(); }\n}`,
-    clean: `export interface WebhookSender { sendWebhook(): Promise<void>; }\nexport class WebhookOnlyChannel implements WebhookSender { sendWebhook() { return post(); } }`,
+    clean: `export interface WebhookSender { sendWebhook(): Promise<void>; }\nexport class WebhookOnlyChannel implements WebhookSender { sendEmail() {} sendSms() {} sendWebhook() { return post(); } }`,
   },
   'SOLID-I02': {
     file: 'src/greeting.ts',
@@ -102,7 +112,7 @@ const cases = {
   'SOLID-I05': {
     file: 'src/export_users.ts',
     bad: `export function exportUsers(orgId: string, includeDeleted: boolean, maskEmails: boolean, dryRun: boolean) { if (includeDeleted) { if (maskEmails) return !dryRun; } return false; }`,
-    clean: `export function exportUsers(orgId: string, options: { includeDeleted?: boolean; maskEmails?: boolean; dryRun?: boolean } = {}) { return Boolean(orgId && options); }`,
+    clean: `export function exportUsers(orgId: string, options: { includeDeleted?: boolean; maskEmails?: boolean; dryRun?: boolean } = {}) { if (options.includeDeleted) { if (options.maskEmails) return !options.dryRun; } return false; }`,
   },
   'SOLID-D01': {
     file: 'src/auth.ts',
@@ -126,7 +136,7 @@ const cases = {
     file: 'src/core/registry.ts',
     files: { ...Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`src/consumer${i}.ts`, `import { registry } from './core/registry.js'; export const item${i} = registry;`])), 'src/reporters/markdown.ts': `import { format } from './format.js'; import { escape } from './escape.js'; import { render } from './render.js'; export const renderMarkdown = () => format(escape(render()));`, 'src/reporters/format.ts': `export const format = (x) => x;`, 'src/reporters/escape.ts': `export const escape = (x) => x;`, 'src/reporters/render.ts': `export const render = () => 'md';` },
     bad: `import { renderMarkdown } from '../reporters/markdown.js'; export const registry = { renderMarkdown };`,
-    clean: `export const registry = { rules: [] };`,
+    clean: `export const registry = { rules: [], renderMarkdown: () => 'md' };`,
   },
   'SOLID-D05': {
     file: 'src/domain/session.ts',
@@ -347,7 +357,11 @@ for (const [ruleId, fixture] of Object.entries(cases)) {
       `near miss unexpectedly produced ${ruleId}: ${JSON.stringify(nearMiss.findings)}`);
     assert.equal(nearMiss.analysisStatus, 'complete');
     assert.equal(nearMiss.exitCode, 0, `near miss should clear the configured ${gate} threshold`);
-    const corrected = await scan({ ...fixture, content: fixture.clean }, gate);
+    const corrected = await scan({
+      ...fixture,
+      content: fixture.clean,
+      files: { ...fixture.files, ...fixture.cleanFiles },
+    }, gate);
     assert.equal(corrected.findings.some((finding) => finding.ruleId === ruleId && finding.file === fixture.file), false,
       `correction retained ${ruleId}: ${JSON.stringify(corrected.findings)}`);
     assert.equal(corrected.analysisStatus, 'complete');

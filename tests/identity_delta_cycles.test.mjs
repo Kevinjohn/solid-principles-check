@@ -37,7 +37,7 @@ function cycles(report) {
   return report.findings.filter((item) => item.ruleId === 'SOLID-D01');
 }
 
-test('F082 merge of two cycles keeps both old witnesses and reports the merged cycle', async (t) => {
+test('Merging two cycles keeps both old witnesses and reports the merged cycle', async (t) => {
   const f = fixture(t, {
     'a.ts': 'import "./b";', 'b.ts': 'import "./a";',
     'c.ts': 'import "./d";', 'd.ts': 'import "./c";',
@@ -50,7 +50,7 @@ test('F082 merge of two cycles keeps both old witnesses and reports the merged c
   assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
 });
 
-test('F082 splitting a component into two surviving cycles keeps both active', async (t) => {
+test('Splitting a component into two surviving cycles keeps both active', async (t) => {
   const f = fixture(t, {
     'a.ts': 'import "./b";', 'b.ts': 'import "./c";',
     'c.ts': 'import "./d";', 'd.ts': 'import "./a";',
@@ -63,7 +63,7 @@ test('F082 splitting a component into two surviving cycles keeps both active', a
   assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 2);
 });
 
-test('F082 pure rename preserves the directed cycle identity', async (t) => {
+test('A pure rename preserves the directed cycle identity', async (t) => {
   const f = fixture(t, { 'a.ts': 'import "./b";', 'b.ts': 'import "./a";' });
   f.git('mv', 'a.ts', 'z.ts');
   f.put('b.ts', 'import "./z";');
@@ -74,7 +74,7 @@ test('F082 pure rename preserves the directed cycle identity', async (t) => {
   assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
 });
 
-test('F083 D04 rename and removal preserve exactly the removed target across reversed import order', async (t) => {
+test('D04 rename and removal preserve exactly the removed target across reversed import order', async (t) => {
   for (const order of [['a', 'b'], ['b', 'a']]) {
     const files = {};
     for (let index = 0; index < 5; index += 1) files[`src/consumer${index}.ts`] = 'import {run} from "./service"; export const value=run()';
@@ -93,7 +93,7 @@ test('F083 D04 rename and removal preserve exactly the removed target across rev
   }
 });
 
-test('F083 S05 module identity survives line-only and path-only changes', async (t) => {
+test('S05 module identity survives line-only and path-only changes', async (t) => {
   const config = JSON.stringify({ thresholds: { moduleMaxLocalImports: 1, constructorMaxParams: 1 } });
   const f = fixture(t, {
     'solid.config.json': config,
