@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import ts from 'typescript';
 import { loadConfig, mergeConfig, parseConfigJson } from './config.mjs';
 import { listFilesAtRef, readFilesAtRefBatch, resolveScope } from './diff.mjs';
 import { getGitRoot } from './git.mjs';
@@ -7,10 +8,6 @@ import { matchesAnyGlob, normalizePath } from './glob.mjs';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const META_FILE = /^(?:solid\.config\.json|package\.json|(?:ts|js)config(?:\.[^/]+)?\.json)$/i;
-
-function eligible(file, registry) {
-  return META_FILE.test(path.posix.basename(file)) || registry.canAnalyzeFile(file);
-}
 
 function prefixedConfig(config, root) {
   const prefix = root ? `${root.replace(/\/$/, '')}/` : '';
@@ -22,6 +19,7 @@ function prefixedConfig(config, root) {
     layers: config.layers.map((layer) => ({
       ...layer,
       scopeRoot: root || layer.scopeRoot || '',
+      origin: prefix + 'solid.config.json',
     })),
   };
 }
@@ -114,34 +112,40 @@ function filteredScope(scope, config, candidateFiles) {
   };
 }
 
-function referencedLocalConfigPaths(files, sources) {
-  const known = new Set(files);
-  const selected = new Set();
-  const queue = files.filter((file) => /^(?:ts|js)config(?:\.[^/]+)?\.json$/i.test(path.posix.basename(file)));
-  const visited = new Set();
-  while (queue.length) {
-    const configFile = queue.shift();
-    if (visited.has(configFile)) continue;
-    visited.add(configFile);
-    const source = sources.get(configFile);
-    if (source === undefined) continue;
-    let parsed;
-    try { parsed = JSON.parse(source); } catch { continue; }
-    const values = Array.isArray(parsed.extends) ? parsed.extends : [parsed.extends];
-    for (const value of values) {
-      if (typeof value !== 'string' || (!value.startsWith('./') && !value.startsWith('../'))) continue;
-      let candidate = normalizePath(path.posix.normalize(path.posix.join(path.posix.dirname(configFile), value)));
-      if (candidate.startsWith('../') || candidate === '..' || candidate.startsWith('/')) continue;
-      if (!path.posix.extname(candidate)) candidate += '.json';
-      if (!known.has(candidate)) {
-        selected.add(candidate);
+// TypeScript accepts comments, trailing commas, and arrays of base configs.
+// Follow only local names present in this snapshot, one frontier per read.
+async function readExtendedConfigs(scope, commit, files, sources, omissions) {
+  let frontier = [...sources.keys()].filter(file => /^(?:ts|js)config(?:\.[^/]+)?\.json$/i.test(path.posix.basename(file)));
+  const visited = new Set(frontier);
+  while (frontier.length) {
+    const next = new Set();
+    for (const file of frontier) {
+      if (!sources.has(file)) continue;
+      const parsed = ts.parseConfigFileTextToJson(file, sources.get(file));
+      if (parsed.error || !parsed.config || typeof parsed.config !== 'object') {
+        omissions.push({file, stage: 'project-config', reason: 'invalid-project-config', required: true});
         continue;
       }
-      selected.add(candidate);
-      queue.push(candidate);
+      for (const base of [parsed.config.extends].flat()) {
+        if (typeof base !== 'string' || !/^\.\.?\//.test(base)) continue;
+        const rel = path.posix.join(path.posix.dirname(file), base);
+        const target = files.has(rel) || rel.endsWith('.json') ? rel : rel + '.json';
+        if (visited.has(target)) continue;
+        visited.add(target);
+        if (!files.has(target)) {
+          omissions.push({file: target, stage: 'project-config', reason: 'extended-config-missing', required: true});
+        } else next.add(target);
+      }
+    }
+    frontier = [...next];
+    const missing = frontier.filter(file => !sources.has(file));
+    if (!missing.length) continue;
+    const loaded = await readSelectedPaths(scope, commit, missing);
+    for (const [file, text] of loaded.sources) sources.set(file, text);
+    for (const file of missing) {
+      if (!sources.has(file)) omissions.push({file, stage: 'read', reason: 'extended-config-source-missing', required: true});
     }
   }
-  return [...selected];
 }
 
 async function readSelectedPaths(scope, commit, files) {
@@ -164,7 +168,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride }) {
   const files = commit ? listFilesAtRef(scope.gitRoot, commit) : scope.allFiles;
   let rawSources = new Map();
   let omissions = [];
-  const rootConfigFile = files.includes('solid.config.json') ? ['solid.config.json'] : [];
+  const rootConfigFile = !configPath && files.includes('solid.config.json') ? ['solid.config.json'] : [];
   if (commit && rootConfigFile.length) {
     const loaded = readFilesAtRefBatch(scope.gitRoot, commit, rootConfigFile, MAX_FILE_BYTES);
     rawSources = loaded.sources;
@@ -177,8 +181,8 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride }) {
   const rootRaw = rawSources.get('solid.config.json');
   const rootConfig = rootRaw === undefined
     ? mergeConfig({}, failOnOverride === undefined ? {} : { failOn: failOnOverride })
-    : mergeConfig(parseConfigJson(rootRaw, 'solid.config.json'), failOnOverride === undefined ? {} : { failOn: failOnOverride });
-  const metadataFiles = files.filter((file) => META_FILE.test(path.posix.basename(file)) && file !== 'solid.config.json' && !matchesAnyGlob(file, rootConfig.ignore));
+    : mergeConfig({ ...parseConfigJson(rootRaw, 'solid.config.json'), layers: [] }, failOnOverride === undefined ? {} : { failOn: failOnOverride });
+  const metadataFiles = files.filter((file) => !(configPath && path.posix.basename(file) === 'solid.config.json') && META_FILE.test(path.posix.basename(file)) && file !== 'solid.config.json' && !matchesAnyGlob(file, rootConfig.ignore));
   if (commit && metadataFiles.length) {
     const loaded = readFilesAtRefBatch(scope.gitRoot, commit, metadataFiles, MAX_FILE_BYTES);
     for (const [file, source] of loaded.sources) rawSources.set(file, source);
@@ -199,7 +203,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride }) {
   omissions.push(...ignoredFiles.map((file) => ({ file, reason: 'ignored-by-policy', stage: 'selection' })));
   const includedFiles = new Set(ownScope.allFiles);
   const sources = new Map([...rawSources].filter(([file]) => includedFiles.has(file)));
-  const sourceCandidates = ownScope.allFiles.filter((file) => eligible(file, registry) && !sources.has(file));
+  const sourceCandidates = ownScope.allFiles.filter(file => registry.canAnalyzeFile(file) && !sources.has(file));
   const loadedSources = await readSelectedPaths(scope, commit, sourceCandidates);
   for (const [file, source] of loadedSources.sources) sources.set(file, source);
   for (const file of loadedSources.skippedLargeFiles ?? []) omissions.push({ file, reason: 'large-file', stage: 'read', required: true });
@@ -208,18 +212,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride }) {
   for (const file of sourceCandidates) {
     if (!sources.has(file) && !omissions.some((item) => item.file === file)) omissions.push({ file, reason: 'snapshot-source-missing', stage: 'read', required: true });
   }
-  const extendedFiles = referencedLocalConfigPaths(files, sources);
-  const missingExtended = extendedFiles.filter((file) => !files.includes(file));
-  const existingExtended = extendedFiles.filter((file) => files.includes(file) && !sources.has(file));
-  if (existingExtended.length) {
-    const extended = await readSelectedPaths(scope, commit, existingExtended);
-    for (const [file, source] of extended.sources) sources.set(file, source);
-    for (const file of extended.skippedLargeFiles ?? []) omissions.push({ file, reason: 'large-file', stage: 'read', required: true });
-    for (const file of extended.skippedBinaryFiles ?? []) omissions.push({ file, reason: 'binary-file', stage: 'read', required: true });
-    omissions.push(...(extended.omissions ?? []).map((item) => ({ ...item, required: true })));
-    for (const file of existingExtended) if (!sources.has(file)) omissions.push({ file, reason: 'extended-config-source-missing', stage: 'read', required: true });
-  }
-  for (const file of missingExtended) omissions.push({ file, reason: 'extended-config-missing', stage: 'project-config', required: true });
+  await readExtendedConfigs(scope, commit, includedFiles, sources, omissions);
   omissions = uniqueOmissions(omissions);
   return {
     snapshot: {
@@ -254,6 +247,7 @@ export async function loadSnapshots({ resolvedRoot, diffSpec, scanAll, configPat
   const canonicalExistingRoot = await fs.realpath(existingRoot);
   const targetRoot = path.join(canonicalExistingRoot, ...missingSegments);
   const gitRoot = getGitRoot(canonicalExistingRoot);
+  if (!gitRoot && missingSegments.length) throw new Error('Target does not exist: ' + requestedRoot);
   const analysisRoot = gitRoot ?? canonicalExistingRoot;
   const scope = await resolveScope({ repoRoot: analysisRoot, diffSpec, scanAll, ignorePatterns: [] });
   if (gitRoot) {

@@ -55,6 +55,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   departures: [],
 });
 
+for (const value of Object.values(DEFAULT_CONFIG)) {
+  if (value && typeof value === 'object') Object.freeze(value);
+}
+
 const VALID_FAIL_ON = new Set(['none', 'error', 'warning']);
 const VALID_TOP_KEYS = new Set(['ignore', 'failOn', 'rules', 'layers', 'thresholds', 'departures', '$schema']);
 const VALID_LAYER_KEYS = new Set(['name', 'include', 'disallow', 'disallowTypes', 'scopeRoot']);
@@ -147,6 +151,12 @@ function validateLayers(layers, knownLayerNames = []) {
   return normalized;
 }
 
+function isUtcTimestamp(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
 function validateDepartures(departures) {
   if (!Array.isArray(departures)) {
     throw new Error('solid.config.json: "departures" must be an array.');
@@ -169,13 +179,16 @@ function validateDepartures(departures) {
     if (typeof dep.reason !== 'string' || !dep.reason.trim()) {
       throw new Error(`solid.config.json: departures[${index}].reason must be a non-empty string.`);
     }
+    if (dep.id !== undefined && (typeof dep.id !== 'string' || !dep.id.trim())) {
+      throw new Error('Each explicit departure id must be a non-empty string.');
+    }
     const id = typeof dep.id === 'string' && dep.id.trim() ? dep.id.trim() : `DEP-${String(index + 1).padStart(2, '0')}`;
     if (ids.has(id)) throw new Error(`solid.config.json: duplicate departure id "${id}".`);
     ids.add(id);
     if (dep.symbol !== undefined && (typeof dep.symbol !== 'string' || !dep.symbol.trim())) {
       throw new Error(`solid.config.json: departures[${index}].symbol must be a non-empty string when provided.`);
     }
-    if (dep.expiresAt !== undefined && (typeof dep.expiresAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(dep.expiresAt) || !Number.isFinite(Date.parse(dep.expiresAt)))) {
+    if (dep.expiresAt !== undefined && !isUtcTimestamp(dep.expiresAt)) {
       throw new Error(`solid.config.json: departures[${index}].expiresAt must be a valid ISO UTC date string.`);
     }
     for (const key of Object.keys(dep)) {

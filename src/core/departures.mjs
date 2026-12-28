@@ -1,3 +1,4 @@
+import { RULE_CATALOG } from './ir.mjs';
 import { matchesAnyGlob } from './glob.mjs';
 
 const LINE_COMMENT_IGNORE_RE =
@@ -42,28 +43,12 @@ export function parseInlineIgnoresFromComments(comments) {
   const ignores = [];
   for (const comment of comments) {
     const parsed = parseCommentDirective(comment.text, comment.line);
-    if (parsed) ignores.push(parsed);
-  }
-  return ignores;
-}
-
-/**
- * Fallback line-anchored parser for generic/non-AST languages: only matches standalone comment lines
- * (cannot be triggered by string literals mid-line).
- */
-export function parseInlineIgnores(sourceText) {
-  const ignores = [];
-  const lines = sourceText.split(/\r?\n/);
-
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const trimmed = lines[idx].trim();
-    if (!trimmed.startsWith('//') && !trimmed.startsWith('#') && !trimmed.startsWith('/*')) {
-      continue;
+    if (parsed && (parsed.ruleId === '*' || Object.hasOwn(RULE_CATALOG, parsed.ruleId))) {
+      ignores.push({ ...parsed, endLine: parsed.line + comment.text.split(/\r?\n/).length - 1 });
+    } else if (/^(?:\/\/|\/\*\*?|#)\s*solid-ignore(?:-file)?\(/i.test(comment.text.trim())) {
+      ignores.push({ invalid: true, line: comment.line, reason: 'Expected a known rule ID or * and a non-empty reason.' });
     }
-    const parsed = parseCommentDirective(trimmed, idx + 1);
-    if (parsed) ignores.push(parsed);
   }
-
   return ignores;
 }
 
@@ -72,7 +57,6 @@ function matchInlineIgnore(finding, fileIR) {
     return null;
   }
 
-  const endLine = finding.endLine || finding.line;
   for (const directive of fileIR.inlineIgnores) {
     const ruleMatches = directive.ruleId === '*' || directive.ruleId === finding.ruleId;
     if (!ruleMatches) continue;
@@ -80,10 +64,7 @@ function matchInlineIgnore(finding, fileIR) {
     if (directive.fileWide) {
       return { type: 'inline-file', reason: directive.reason, line: directive.line };
     }
-    // Wildcard line-level ignores stay tightly anchored near the finding's start line
-    // so a single-line `solid-ignore(*)` never suppresses an entire class or file.
-    const maxLine = directive.ruleId === '*' ? finding.line + 1 : endLine;
-    if (directive.line >= finding.line - 2 && directive.line <= maxLine) {
+    if ((directive.endLine ?? directive.line) + 1 === finding.line) {
       return { type: 'inline', reason: directive.reason, line: directive.line };
     }
   }
@@ -100,6 +81,8 @@ function matchConfigDeparture(finding, departures) {
     return {
       type: 'config',
       id: dep.id,
+      owner: dep.owner,
+      expiresAt: dep.expiresAt,
       reason: dep.reason,
     };
   }

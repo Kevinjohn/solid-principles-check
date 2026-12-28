@@ -300,6 +300,25 @@ function isCachePopulation(node, candidate, owner) {
   });
 }
 
+function isCacheEviction(node, candidate, owner) {
+  if (candidate.kind !== 'mutable-map' || !ts.isCallExpression(node) ||
+      !ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'delete' ||
+      !owner.body || !ts.isBlock(owner.body)) return false;
+  const guard = node.parent.parent;
+  if (!ts.isIfStatement(guard) || guard.thenStatement !== node.parent ||
+      !ts.isBinaryExpression(guard.expression)) return false;
+  const {left, operatorToken, right} = guard.expression;
+  if (![ts.SyntaxKind.GreaterThanEqualsToken, ts.SyntaxKind.GreaterThanToken].includes(operatorToken.kind) ||
+      left.getText() !== candidate.name + '.size' || !ts.isNumericLiteral(right) ||
+      node.arguments[0]?.getText() !== candidate.name + '.keys().next().value') return false;
+  // A size guard alone does not establish a cache. Require a matching lookup,
+  // early hit return and population of the same key in the owning function.
+  return owner.body.statements.some(statement => ts.isExpressionStatement(statement) &&
+    ts.isCallExpression(statement.expression) &&
+    statement.expression.expression.getText() === candidate.name + '.set' &&
+    isCachePopulation(statement.expression, candidate, owner));
+}
+
 function localOwnerName(node, sourceFile) {
   if (node.name) return node.name.getText(sourceFile);
   if (ts.isVariableDeclaration(node.parent) || ts.isPropertyAssignment(node.parent)) {
@@ -328,7 +347,7 @@ export function detectMutableSingletons(sourceFile, checker) {
           ? checker.getSymbolAtLocation(target)?.valueDeclaration === candidate?.declaration
           : !nextShadowed.has(target.text);
         if (candidate && bindingMatches && (isPropertyWrite || candidate.kind !== 'object-binding') &&
-          !isCachePopulation(node, candidate, nextOwner)) {
+          !isCachePopulation(node, candidate, nextOwner) && !isCacheEviction(node, candidate, nextOwner)) {
           candidate.mutationSites.push({
             owner: localOwnerName(nextOwner, sourceFile),
             line: getLineNumber(sourceFile, node.getStart(sourceFile)),

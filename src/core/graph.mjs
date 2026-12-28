@@ -3,7 +3,7 @@
  * (O(V + E), zero JS recursion depth limits on large monorepos).
  */
 
-export function buildRuntimeGraph(ir, { skipTestsAndGenerated = true } = {}) {
+export function buildRuntimeGraph(ir, { skipTestsAndGenerated = true, eagerOnly = false } = {}) {
   const adjacency = new Map();
   const fanInSets = new Map();
   const edgeLineMap = new Map();
@@ -17,11 +17,11 @@ export function buildRuntimeGraph(ir, { skipTestsAndGenerated = true } = {}) {
   for (const file of ir.files) {
     if (skipTestsAndGenerated && (file.isTest || file.isGenerated)) continue;
     for (const imp of file.imports) {
-      if (imp.isTypeOnly || !imp.resolvedPath) continue;
+      if (imp.isTypeOnly || !imp.resolvedPath || (eagerOnly && imp.isDeferred)) continue;
       if (!adjacency.has(imp.resolvedPath)) continue;
       adjacency.get(file.path).add(imp.resolvedPath);
       fanInSets.get(imp.resolvedPath).add(file.path);
-      const edgeKey = `${file.path}->${imp.resolvedPath}`;
+      const edgeKey = JSON.stringify([file.path, imp.resolvedPath]);
       if (!edgeLineMap.has(edgeKey)) {
         edgeLineMap.set(edgeKey, imp.line);
       }
@@ -99,35 +99,27 @@ export function findCircularSCCs(adjacency) {
   return cycles;
 }
 
-export function buildEdgeSet(adjacency, reverseRenameMap = null) {
-  const edges = new Set();
-  for (const [from, neighbors] of adjacency.entries()) {
-    const mappedFrom = reverseRenameMap?.get(from) ?? from;
-    for (const to of neighbors) {
-      const mappedTo = reverseRenameMap?.get(to) ?? to;
-      edges.add(`${mappedFrom}->${mappedTo}`);
-    }
-  }
-  return edges;
-}
-
 export function findShortestCycleWitness(adjacency, startFrom, targetTo) {
+  if (!adjacency.get(startFrom)?.has(targetTo)) return [];
   if (startFrom === targetTo) return [startFrom, startFrom];
-  const queue = [[targetTo]];
-  const visited = new Set([targetTo]);
-
-  while (queue.length > 0) {
-    const trail = queue.shift();
-    const tail = trail[trail.length - 1];
-    for (const next of adjacency.get(tail) ?? []) {
+  const queue = [targetTo];
+  const parent = new Map([[targetTo, startFrom]]);
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const node = queue[cursor];
+    for (const next of adjacency.get(node) ?? []) {
       if (next === startFrom) {
-        return [startFrom, ...trail, startFrom];
+        const path = [startFrom];
+        for (let current = node; current !== startFrom; current = parent.get(current)) {
+          path.push(current);
+        }
+        path.push(startFrom);
+        return path.reverse();
       }
-      if (!visited.has(next)) {
-        visited.add(next);
-        queue.push([...trail, next]);
+      if (!parent.has(next)) {
+        parent.set(next, node);
+        queue.push(next);
       }
     }
   }
-  return [startFrom, targetTo];
+  return [];
 }

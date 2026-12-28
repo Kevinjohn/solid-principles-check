@@ -12,7 +12,8 @@ export function normalizePath(filePath) {
   return (path.sep === '\\' ? value.replaceAll('\\', '/') : value).replace(/^\.\//, '');
 }
 
-function expandBraces(pattern) {
+function expandBraces(pattern, level = 0) {
+  if (level > 32) throw new Error('Glob brace nesting exceeds 32 levels.');
   const open = pattern.indexOf('{');
   if (open === -1) return [pattern];
 
@@ -45,9 +46,12 @@ function expandBraces(pattern) {
   const prefix = pattern.slice(0, open);
   const suffix = pattern.slice(close + 1);
   const expanded = [];
+  const tails = expandBraces(suffix, level + 1);
   for (const part of parts) {
-    for (const tail of expandBraces(suffix)) {
-      for (const inner of expandBraces(part)) {
+    const alternatives = expandBraces(part, level + 1);
+    if (expanded.length + alternatives.length * tails.length > 1024) throw new Error('Glob has more than 1024 alternatives.');
+    for (const tail of tails) {
+      for (const inner of alternatives) {
         expanded.push(`${prefix}${inner}${tail}`);
       }
     }
@@ -102,6 +106,7 @@ export function globToRegExp(pattern) {
 
   const alternatives = expandBraces(normalized).map(compileSingleGlob);
   const compiled = new RegExp(`^(?:${alternatives.join('|')})$`);
+  if (REGEX_CACHE.size >= 512) REGEX_CACHE.delete(REGEX_CACHE.keys().next().value);
   REGEX_CACHE.set(normalized, compiled);
   return compiled;
 }

@@ -202,9 +202,11 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'Hidden Module-Level Mutable Singleton State',
-    shortDescription: 'Module mutates top-level singleton state inside exported functions, creating implicit global coupling.',
+    shortDescription: 'Module mutates top-level singleton state inside functions, creating implicit global coupling.',
   },
 });
+
+for (const rule of Object.values(RULE_CATALOG)) Object.freeze(rule);
 
 export function createFileIR(partial) {
   return {
@@ -243,7 +245,7 @@ export function createStructuralIR(files = []) {
 }
 
 export function computeFingerprint({ ruleId, file, symbol, detailKey }) {
-  return [ruleId, file, symbol ?? '', detailKey ?? ''].join('::');
+  return JSON.stringify([ruleId, file, symbol ?? null, detailKey ?? null]);
 }
 
 export function createFinding({

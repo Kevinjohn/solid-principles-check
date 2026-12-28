@@ -52,10 +52,12 @@ export class LegacyStub implements OldContract {
       'src/shrink_a.ts': `import { sb } from './shrink_b.js'; export const sa = () => sb();`,
       'src/shrink_b.ts': `import { sa } from './shrink_a.js'; import { sc } from './shrink_c.js'; export const sb = () => sa() + sc();`,
       'src/shrink_c.ts': `import { sa } from './shrink_a.js'; export const sc = () => sa();`,
-      // Correlated switches on `kind` (shotgun surgery when both expand)
+      // A shared named type and the same new variant link the two changes.
+      'src/events.ts': "export interface Event { kind: 'a' | 'b' | 'c' }",
       'src/formatter.ts': `
-export function formatKind(kind: string) {
-  switch (kind) {
+import type { Event } from './events.js';
+export function formatKind(event: Event) {
+  switch (event.kind) {
     case 'a': return 'A';
     case 'b': return 'B';
     default: return '?';
@@ -63,7 +65,8 @@ export function formatKind(kind: string) {
 }
 `,
       'src/parser.ts': `
-export function parseKind(event: { kind: string }) {
+import type { Event } from './events.js';
+export function parseKind(event: Event) {
   switch (event.kind) {
     case 'a': return 1;
     case 'b': return 2;
@@ -71,9 +74,9 @@ export function parseKind(event: { kind: string }) {
   }
 }
 `,
-      // Unrelated switches (`env` vs `theme`) -> MUST NOT trigger shotgun surgery
+      // Unrelated switches with identical parameter names -> MUST NOT trigger shotgun surgery
       'src/env_cfg.ts': `export function envName(env: string) { switch (env) { case 'a': return 1; default: return 0; } }`,
-      'src/theme_cfg.ts': `export function themeName(theme: string) { switch (theme) { case 'a': return 1; default: return 0; } }`,
+      'src/theme_cfg.ts': `export function themeName(env: string) { switch (env) { case 'a': return 1; default: return 0; } }`,
       // 499-line file (PR adds 1 line -> 500 lines, +0% growth -> MUST NOT trigger SOLID-S03!)
       'src/almost_big.ts': lines499,
       // Exported 10-method interface (PR grows it to 12 -> MUST surface as delta: 'worsened'!)
@@ -106,8 +109,9 @@ export class ReadOnlyCache implements Cache {
       'src/new_b.ts': `import { newA } from './new_a.js'; export const newB = () => newA();`,
       // 5. Expand correlated `kind` switches in formatter.ts + parser.ts (MUST trigger shotgun surgery!)
       'src/formatter.ts': `
-export function formatKind(kind: string) {
-  switch (kind) {
+import type { Event } from './events.js';
+export function formatKind(event: Event) {
+  switch (event.kind) {
     case 'a': return 'A';
     case 'b': return 'B';
     case 'c': return 'C';
@@ -116,7 +120,8 @@ export function formatKind(kind: string) {
 }
 `,
       'src/parser.ts': `
-export function parseKind(event: { kind: string }) {
+import type { Event } from './events.js';
+export function parseKind(event: Event) {
   switch (event.kind) {
     case 'a': return 1;
     case 'b': return 2;
@@ -127,7 +132,7 @@ export function parseKind(event: { kind: string }) {
 `,
       // 6. Expand unrelated `env` & `theme` switches (MUST NOT trigger shotgun surgery!)
       'src/env_cfg.ts': `export function envName(env: string) { switch (env) { case 'a': return 1; case 'b': return 2; default: return 0; } }`,
-      'src/theme_cfg.ts': `export function themeName(theme: string) { switch (theme) { case 'a': return 1; case 'b': return 2; default: return 0; } }`,
+      'src/theme_cfg.ts': `export function themeName(env: string) { switch (env) { case 'a': return 1; case 'b': return 2; default: return 0; } }`,
       // 7. Add 1 line to 499-line file (500 lines, +0% growth -> MUST NOT trigger S03!)
       'src/almost_big.ts': `${lines499}\nexport const x499 = 499;\n`,
       // 8. Worsen Wide interface from 10 -> 12 methods (MUST trigger delta: 'worsened'!)
@@ -168,7 +173,7 @@ export const calcTotal = (x: number) => query().length + x * 2;
       false,
       'Adding 1 line to 499-line file (+0%) must NOT trigger SOLID-S03',
     );
-    // Unrelated env/theme switches must stay silent
+    // Unrelated same-name switches must stay silent
     assert.equal(
       advisory.findings.some((f) => f.ruleId === 'SOLID-O01' && (f.file === 'src/env_cfg.ts' || f.file === 'src/theme_cfg.ts')),
       false,
