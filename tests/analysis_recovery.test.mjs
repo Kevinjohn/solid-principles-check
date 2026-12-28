@@ -320,3 +320,23 @@ test('inline departures only use real comments across template literal boundarie
   assert.deepEqual(findings.filter(({ ruleId }) => ruleId === 'SOLID-L01').map(({ symbol }) => symbol), ['TemplateText.run']);
   assert.deepEqual(suppressed.filter(({ ruleId }) => ruleId === 'SOLID-L01').map(({ symbol }) => symbol), ['RealComment.run']);
 });
+
+test('invalid selected compiler config and missing declared alias make analysis incomplete', async () => {
+  const malformed = await scan({
+    'tsconfig.json': '{"compilerOptions":{"module":"NodeNext"}}',
+    'app/tsconfig.json': '{"compilerOptions":{"module":"unknown"}}',
+    'app/main.ts': 'export const value = 1;',
+  });
+  assert.equal(malformed.exitCode, 2);
+  assert.equal(malformed.analysisStatus, 'incomplete');
+  assert.ok(malformed.coverage.omissions.some(({ file, stage, reason, required }) =>
+    file === 'app/tsconfig.json' && stage === 'project' && reason === 'invalid-compiler-config' && required));
+  const missingAlias = await scan({
+    'tsconfig.json': '{"compilerOptions":{"paths":{"@local/*":["./src/*"]}}}',
+    'src/main.ts': "import '@local/missing'; import 'optional-external'; export const value = 1;",
+  });
+  assert.equal(missingAlias.exitCode, 2);
+  assert.equal(missingAlias.analysisStatus, 'incomplete');
+  assert.deepEqual(missingAlias.coverage.omissions.filter(({ reason }) => reason === 'unresolved-local-import')
+    .map(({ file, specifier }) => [file, specifier]), [['src/main.ts', '@local/missing']]);
+});

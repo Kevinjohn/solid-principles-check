@@ -138,3 +138,64 @@ test('repeated value declarations attribute emission to the runtime binding use'
     [isTypeOnly, isEmitted, hasRuntimeUse, line]),
   [[true, false, false, 1], [false, true, true, 2]]);
 });
+
+test('nearest canonical configs give identical imports opposite runtime outcomes', async () => {
+  const sources = new Map([
+    ['tsconfig.base.json', '{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","verbatimModuleSyntax":true}}'],
+    ['tsconfig.json', '{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","verbatimModuleSyntax":false,"paths":{"@shared/*":["./shared/*"]}}}'],
+    ['nested/tsconfig.json', '{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","verbatimModuleSyntax":true}}'],
+    ['web/jsconfig.json', '{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","paths":{"@web/*":["./lib/*"]}}}'],
+    ['root.mts', "import { type Port } from './port.mjs'; export type { Port }; import { root } from '@shared/target'; export { root };"],
+    ['port.mts', 'export interface Port {}'],
+    ['nested/entry.mts', "import { type Port } from './port.mjs'; export type { Port }; import { root } from '@shared/target'; export { root };"],
+    ['nested/port.mts', 'export interface Port {}'],
+    ['web/index.js', "import { run } from '@web/job'; export const start = () => run();"],
+    ['web/lib/job.js', 'export function run() { return 1; }'],
+    ['shared/target.ts', 'export const root = 1;'],
+  ]);
+  const files = ['root.mts', 'nested/entry.mts', 'web/index.js'];
+  const { byPath, projectDiagnostics } = await tsJsAdapter.analyze({ files, allRepoFiles: [...sources.keys()], sourceMap: sources });
+  assert.equal(byPath.get('root.mts').imports[0].isTypeOnly, true);
+  assert.equal(byPath.get('nested/entry.mts').imports[0].isTypeOnly, false);
+  assert.equal(byPath.get('root.mts').imports[1].resolvedPath, 'shared/target.ts');
+  assert.equal(byPath.get('nested/entry.mts').imports[1].resolvedPath, null);
+  assert.equal(byPath.get('web/index.js').imports[0].resolvedPath, 'web/lib/job.js');
+  assert.deepEqual(projectDiagnostics, []);
+});
+
+test('project diagnostics identify malformed selected configs and omit unused configurations', async () => {
+  const sources = new Map([
+    ['tsconfig.json', '{"compilerOptions":{"module":"NodeNext"}}'],
+    ['jsconfig.json', '{invalid root fallback'],
+    ['unused/tsconfig.json', '{invalid unused config'],
+    ['nested/tsconfig.json', '{"compilerOptions":{"module": "unknown-module"'],
+    ['valid.ts', 'export const valid = 1;'],
+    ['nested/first.ts', 'export const first = 1;'],
+    ['nested/second.ts', 'export const second = 2;'],
+  ]);
+  const files = ['valid.ts', 'nested/first.ts', 'nested/second.ts'];
+  const { projectDiagnostics } = await tsJsAdapter.analyze({ files, allRepoFiles: [...sources.keys()], sourceMap: sources });
+  assert.ok(projectDiagnostics.length);
+  assert.deepEqual([...new Set(projectDiagnostics.map(({ file }) => file))], ['nested/tsconfig.json']);
+  assert.ok(projectDiagnostics.every(({ code, message }) => Number.isInteger(code) && message.length > 0));
+});
+
+test('only explicit local alias mappings identify required unresolved resolution', async () => {
+  const sources = new Map([
+    ['tsconfig.json', JSON.stringify({
+      compilerOptions: {
+        paths: { '@local/*': ['./src/*'], '@external/*': ['./node_modules/*'], '*': ['./fallback/*'] },
+      },
+    })],
+    ['src/main.ts', [
+      "import '@local/missing';",
+      "import '@external/missing';",
+      "import 'otherwise-missing';",
+      "import './relative-missing';",
+    ].join('\n')],
+  ]);
+  const files = ['src/main.ts'];
+  const { byPath } = await tsJsAdapter.analyze({ files, allRepoFiles: [...sources.keys()], sourceMap: sources });
+  assert.deepEqual(byPath.get('src/main.ts').imports.map(({ isLocalAlias, resolvedPath }) => [isLocalAlias, resolvedPath]),
+    [[true, null], [false, null], [false, null], [false, null]]);
+});

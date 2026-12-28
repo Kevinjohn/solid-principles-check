@@ -1,12 +1,27 @@
 import path from 'node:path';
 import ts from 'typescript';
+import { resolveProjectPathAlias } from './import_resolver.mjs';
 
+const INPUT_OR_EMIT_DIAGNOSTICS = new Set([18002, 18003, 5055]);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 
 function normalizedRelative(fileName, currentDirectory) {
   const absolute = path.resolve(currentDirectory, fileName);
   const relative = path.relative(currentDirectory, absolute).split(path.sep).join('/');
   return relative === '' ? '.' : relative;
+}
+
+export function selectSnapshotProjectFile(fileName, sources, currentDirectory = '/snapshot') {
+  const relative = normalizedRelative(fileName, currentDirectory);
+  let directory = path.posix.dirname(relative);
+  while (directory !== '.' && directory !== '..') {
+    for (const baseName of ['tsconfig.json', 'jsconfig.json']) {
+      const candidate = path.posix.join(directory, baseName);
+      if (sources.has(candidate)) return candidate;
+    }
+    directory = path.posix.dirname(directory);
+  }
+  return ['tsconfig.json', 'jsconfig.json'].find((name) => sources.has(name)) ?? null;
 }
 
 /**
@@ -19,6 +34,7 @@ export function createSnapshotProject({
   config,
   configPath,
   compilerOptionsOverride,
+  partitioned = false,
   currentDirectory = '/snapshot',
 } = {}) {
   const root = path.resolve(currentDirectory);
@@ -27,20 +43,12 @@ export function createSnapshotProject({
   for (const [fileName, text] of sourceMap) {
     normalizedSources.set(normalizedRelative(fileName, root), text);
   }
-  const fileNames = [...new Set([...files, ...normalizedSources.keys()])]
-    .map((fileName) => normalizedRelative(fileName, root))
+  const requested = files.map((fileName) => normalizedRelative(fileName, root));
+  const fileNames = [...new Set(partitioned ? requested : [...requested, ...normalizedSources.keys()])]
     .filter((fileName) => SOURCE_EXTENSIONS.has(path.extname(fileName).toLowerCase()) && normalizedSources.has(fileName));
   const absoluteFiles = new Map([...normalizedSources].map(([rel, text]) => [path.resolve(root, rel), text]));
-  if (!configPath && !config) {
-    const candidates = [...normalizedSources.keys()].filter((fileName) => /^(?:tsconfig|jsconfig)(?:\.[^/]+)?\.json$/i.test(path.posix.basename(fileName)));
-    const containing = candidates
-      .filter((candidate) => files.some((fileName) => {
-        const directory = path.posix.dirname(candidate);
-        const normalizedFile = normalizedRelative(fileName, root);
-        return directory === '.' || normalizedFile.startsWith(`${directory}/`);
-      }))
-      .sort((a, b) => path.posix.dirname(b).length - path.posix.dirname(a).length);
-    configPath = containing[0] ?? null;
+  if (!partitioned && !configPath && !config && requested.length) {
+    configPath = selectSnapshotProjectFile(requested[0], normalizedSources, root);
   }
 
   const host = {
@@ -103,40 +111,59 @@ export function createSnapshotProject({
     skipLibCheck: true,
   };
   const diagnostics = [];
+  const projectDiagnostics = [];
+  function recordConfigDiagnostics(errors, fallbackFile) {
+    diagnostics.push(...errors);
+    for (const error of errors) {
+      if (INPUT_OR_EMIT_DIAGNOSTICS.has(error.code)) continue;
+      projectDiagnostics.push({
+        file: error.file ? normalizedRelative(error.file.fileName, root) : fallbackFile,
+        code: error.code,
+        message: ts.flattenDiagnosticMessageText(error.messageText, '\n'),
+      });
+    }
+  }
   if (compilerOptionsOverride) {
     compilerOptions = { ...compilerOptionsOverride };
   } else if (config && typeof config === 'object') {
     const parsed = ts.convertCompilerOptionsFromJson(config.compilerOptions ?? {}, root);
     compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
-    diagnostics.push(...parsed.errors);
+    recordConfigDiagnostics(parsed.errors, configPath);
   } else if (configPath && normalizedSources.has(normalizeConfigPath(configPath, root))) {
     const relConfig = normalizeConfigPath(configPath, root);
     const parsedJson = ts.parseConfigFileTextToJson(relConfig, normalizedSources.get(relConfig));
-    if (parsedJson.error) diagnostics.push(parsedJson.error);
+    if (parsedJson.error) recordConfigDiagnostics([parsedJson.error], relConfig);
     if (parsedJson.config) {
       const parsed = ts.parseJsonConfigFileContent(parsedJson.config, host, path.dirname(path.resolve(root, relConfig)), undefined, path.resolve(root, relConfig));
       compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
-      diagnostics.push(...parsed.errors);
+      recordConfigDiagnostics(parsed.errors, relConfig);
     }
   }
 
   const absoluteRoots = fileNames.map((fileName) => path.resolve(root, fileName));
+  function resolveSnapshotModule(specifier, containingFile, usageMode, redirectedReference) {
+    const resolved = ts.resolveModuleName(specifier, containingFile, compilerOptions, host, undefined,
+      redirectedReference, usageMode);
+    if (resolved.resolvedModule && absoluteFiles.has(path.resolve(resolved.resolvedModule.resolvedFileName))) return resolved;
+    const target = /^\.\.?($|\/)|^[/#]/.test(specifier) ? null
+      : resolveProjectPathAlias(specifier, compilerOptions, root, normalizedSources);
+    if (!target) return { ...resolved, resolvedModule: undefined };
+    return { ...resolved, resolvedModule: { resolvedFileName: path.resolve(root, target), extension: path.extname(target) } };
+  }
   const programHost = {
     ...host,
-    resolveModuleNames(moduleNames, containingFile) {
-      return moduleNames.map((moduleName) => {
-        const resolved = ts.resolveModuleName(moduleName, containingFile, compilerOptions, host).resolvedModule;
-        if (!resolved) return undefined;
-        const resolvedPath = path.resolve(resolved.resolvedFileName);
-        return absoluteFiles.has(resolvedPath) ? resolved : undefined;
-      });
+    resolveModuleNameLiterals(moduleLiterals, containingFile, redirectedReference, options, containingSourceFile) {
+      return moduleLiterals.map((moduleLiteral) =>
+        resolveSnapshotModule(moduleLiteral.text, containingFile,
+          containingSourceFile && ts.getModeForUsageLocation(containingSourceFile, moduleLiteral, options),
+          redirectedReference));
     },
   };
   const program = ts.createProgram({ rootNames: absoluteRoots, options: compilerOptions, host: programHost });
   const checker = program.getTypeChecker();
   const emittedSpecifiers = new Map();
-  for (const [relPath, sourceText] of normalizedSources) {
-    if (!SOURCE_EXTENSIONS.has(path.extname(relPath).toLowerCase())) continue;
+  for (const relPath of fileNames) {
+    const sourceText = normalizedSources.get(relPath);
     const output = ts.transpileModule(sourceText, {
       fileName: path.resolve(root, relPath),
       compilerOptions: { ...compilerOptions, noEmit: false },
@@ -169,7 +196,7 @@ export function createSnapshotProject({
     const containingFile = path.resolve(root, normalizedRelative(fromRelPath, root));
     const sourceFile = sourceFiles.get(normalizedRelative(fromRelPath, root));
     const mode = sourceFile && usageNode ? ts.getModeForUsageLocation(sourceFile, usageNode, compilerOptions) : undefined;
-    const result = ts.resolveModuleName(specifier, containingFile, compilerOptions, host, undefined, undefined, mode).resolvedModule;
+    const result = resolveSnapshotModule(specifier, containingFile, mode).resolvedModule;
     if (!result) return null;
     const relPath = normalizedRelative(result.resolvedFileName, root);
     return normalizedSources.has(relPath) ? relPath : null;
@@ -197,7 +224,7 @@ export function createSnapshotProject({
     }
   }
 
-  return { checker, program, compilerOptions, sourceFiles, sources: normalizedSources, files: fileNames, emittedSpecifiers, diagnostics, resolveModule, isCommonJsFile, currentDirectory: root };
+  return { checker, program, compilerOptions, sourceFiles, sources: normalizedSources, files: fileNames, partitioned, emittedSpecifiers, diagnostics, projectDiagnostics, resolveModule, isCommonJsFile, currentDirectory: root };
 }
 
 function normalizeConfigPath(configPath, root) {

@@ -24,8 +24,8 @@ import {
 } from './ast_utils.mjs';
 import { analyzeMethodBody, extractInterfaceMembers, extractParamSpecs, registerBodyChecker } from './body_analyzer.mjs';
 import { analyzeClassNode } from './class_analyzer.mjs';
-import { buildResolverContext, resolveImportSpecifier } from './import_resolver.mjs';
-import { createSnapshotProject } from './project.mjs';
+import { buildResolverContext, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
+import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
 import { detectMutableSingletons } from './pattern_detectors.mjs';
 
 const TS_JS_EXTENSIONS = Object.freeze(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -291,6 +291,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
       isDeferred,
       hasRuntimeUse,
       isExternal,
+      isLocalAlias: isLocalProjectAlias(specifier, projectContext),
       concernBucket,
       line,
       bindings,
@@ -646,14 +647,30 @@ export const tsJsAdapter = Object.freeze({
   extensions: TS_JS_EXTENSIONS,
   isFallback: false,
   async analyze({ files, allRepoFiles, sourceMap, projectContext = null, config = null, configPath = null }) {
-    const snapshotProject = projectContext ?? createSnapshotProject({ files: allRepoFiles, sources: sourceMap, config, configPath });
-    const resolverCtx = { ...buildResolverContext(allRepoFiles, sourceMap), snapshotProject };
-    const fileIRs = [];
+    const sharedResolver = buildResolverContext(allRepoFiles, sourceMap);
+    const groups = new Map();
     for (const relPath of files) {
-      const sourceText = sourceMap.get(relPath);
-      if (typeof sourceText !== 'string') continue;
-      fileIRs.push(analyzeSingleFile(relPath, sourceText, resolverCtx, snapshotProject));
+      if (typeof sourceMap.get(relPath) !== 'string') continue;
+      const selectedConfig = projectContext || config ? configPath : configPath ?? selectSnapshotProjectFile(relPath, sourceMap);
+      if (!groups.has(selectedConfig)) groups.set(selectedConfig, []);
+      groups.get(selectedConfig).push(relPath);
     }
-    return createStructuralIR(fileIRs);
+    const projectDiagnostics = [];
+    const fileIRs = [];
+    for (const [selectedConfig, groupFiles] of groups) {
+      const snapshotProject = projectContext ?? createSnapshotProject({
+        files: groupFiles,
+        sources: sourceMap,
+        config,
+        configPath: selectedConfig,
+        partitioned: true,
+      });
+      const resolverCtx = { ...sharedResolver, snapshotProject };
+      projectDiagnostics.push(...(snapshotProject.projectDiagnostics ?? []));
+      for (const relPath of groupFiles) {
+        fileIRs.push(analyzeSingleFile(relPath, sourceMap.get(relPath), resolverCtx, snapshotProject));
+      }
+    }
+    return { ...createStructuralIR(fileIRs), projectDiagnostics };
   },
 });

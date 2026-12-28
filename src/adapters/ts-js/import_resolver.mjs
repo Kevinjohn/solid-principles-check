@@ -252,6 +252,38 @@ export function buildResolverContext(allRepoFiles, sourceMap) {
   };
 }
 
+function projectPathCandidates(specifier, compilerOptions, currentDirectory) {
+  const paths = compilerOptions.paths ?? {};
+  const literal = Object.hasOwn(paths, specifier) ? specifier : null;
+  const wildcard = Object.keys(paths)
+    .filter((pattern) => pattern.includes('*') && matchWildcardPattern(pattern, specifier) !== null)
+    .sort((a, b) => b.indexOf('*') - a.indexOf('*'))[0];
+  const pattern = literal ?? wildcard;
+  if (!pattern) return null;
+  const base = compilerOptions.baseUrl ?? compilerOptions.pathsBasePath ?? currentDirectory;
+  const substitution = matchWildcardPattern(pattern, specifier);
+  const candidates = paths[pattern].map((target) =>
+    normalizePath(path.relative(currentDirectory, path.resolve(base, target.replace('*', substitution)))));
+  return { pattern, candidates };
+}
+
+export function resolveProjectPathAlias(specifier, compilerOptions, currentDirectory, repoFileSet) {
+  const paths = projectPathCandidates(specifier, compilerOptions, currentDirectory);
+  for (const candidate of paths?.candidates ?? []) {
+    const found = probeCandidate(candidate, repoFileSet);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function isLocalProjectAlias(specifier, project) {
+  if (!project || /^(?:\.\.?($|\/)|[/#]|node:)/.test(specifier)) return false;
+  const { compilerOptions, currentDirectory } = project;
+  const paths = projectPathCandidates(specifier, compilerOptions, currentDirectory);
+  return Boolean(paths && paths.pattern !== '*' && paths.candidates.some((candidate) =>
+    candidate && !/(?:^|\/)(?:\.\.|node_modules)(?:$|\/)/.test(candidate)));
+}
+
 /**
  * Resolves relative imports (including `.` and `..`), package.json `#imports`,
  * `tsconfig.json` `paths` (following `extends`), and local monorepo workspace packages
@@ -291,6 +323,8 @@ export function resolveImportSpecifier(fromRelPath, specifier, ctx, usageNode = 
     }
     return null;
   }
+
+  if (ctx.snapshotProject) return resolveWorkspaceImport(specifier, ctx, normalizedFrom);
 
   for (const entry of ctx.tsPaths) {
     if (entry.configDir && !normalizedFrom.startsWith(entry.configDir)) continue;
