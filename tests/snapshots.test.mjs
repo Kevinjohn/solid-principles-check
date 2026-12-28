@@ -9,6 +9,7 @@ import { mergeConfig } from '../src/core/config.mjs';
 import { loadSnapshots } from '../src/core/snapshots.mjs';
 import { listFilesAtRef, readFilesAtRefBatch, resolveScope } from '../src/core/diff.mjs';
 import { getGitRoot, resolveAutoBaseRef } from '../src/core/git.mjs';
+import { checkSolid } from '../src/index.mjs';
 
 const registry = { canAnalyzeFile: (file) => /\.(?:[cm]?[jt]sx?)$/i.test(file) };
 const CLI = fileURLToPath(new URL('../bin/solid-principles-check.mjs', import.meta.url));
@@ -248,6 +249,21 @@ test('CLI retains exact finding location and failing exit for an unusual POSIX p
   assert.equal(result.status, 1, result.stderr);
   const report = JSON.parse(result.stdout);
   assert.ok(report.findings.some((finding) => finding.ruleId === 'SOLID-L01' && finding.file === file && finding.line === 3));
+});
+
+test('public API reports a literal POSIX backslash source as an incomplete required omission', async (t) => {
+  if (process.platform === 'win32') return t.skip('Windows filenames cannot contain a literal backslash.');
+  const { root, git } = await fixture(t);
+  const file = 'odd\\tail.ts';
+  await fs.writeFile(path.join(root, file), 'export const value = 1;\n');
+  git('add', '.'); git('commit', '-qm', 'literal backslash path');
+
+  const result = await checkSolid({ repoRoot: root, scanAll: true, failOn: 'none' });
+  assert.equal(result.analysisStatus, 'incomplete');
+  assert.equal(result.exitCode, 2);
+  assert.ok(result.coverage.omissions.some((item) =>
+    item.file === file && item.reason === 'posix-backslash-path-unsupported' && item.required === true));
+  assert.equal(result.coverage.head.analyzed.includes(file), false);
 });
 
 test('only an actual non-repository permits explicit full scan fallback', async (t) => {

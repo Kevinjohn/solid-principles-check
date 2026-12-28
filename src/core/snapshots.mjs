@@ -210,12 +210,22 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   const sourceIgnore = loadedConfig.config.ignore.filter(pattern => !['**/*.d.ts', '**/*.d.mts', '**/*.d.cts'].includes(pattern));
   const declarations = ignoredFiles.filter(file => /\.d\.[cm]?ts$/i.test(file) && !matchesAnyGlob(file, sourceIgnore));
   sourceCandidates.push(...declarations);
-  const loadedSources = await readSelectedPaths(scope, commit, sourceCandidates, treeBlobs);
+  // On POSIX, a backslash is a legal filename character but TypeScript treats
+  // it as a path separator. Keep the Git/worktree path intact and report an
+  // incomplete analysis instead of passing that ambiguous path to the host.
+  const unsupportedPosixPaths = process.platform === 'win32'
+    ? []
+    : sourceCandidates.filter(file => file.includes('\\'));
+  for (const file of unsupportedPosixPaths) {
+    omissions.push({ file, reason: 'posix-backslash-path-unsupported', stage: 'path', required: true });
+  }
+  const analyzableCandidates = sourceCandidates.filter(file => !unsupportedPosixPaths.includes(file));
+  const loadedSources = await readSelectedPaths(scope, commit, analyzableCandidates, treeBlobs);
   for (const [file, source] of loadedSources.sources) sources.set(file, source);
   for (const file of loadedSources.skippedLargeFiles ?? []) omissions.push({ file, reason: 'large-file', stage: 'read', required: true });
   for (const file of loadedSources.skippedBinaryFiles ?? []) omissions.push({ file, reason: 'binary-file', stage: 'read', required: true });
   omissions.push(...(loadedSources.omissions ?? []).map((item) => ({ ...item, required: true })));
-  for (const file of sourceCandidates) {
+  for (const file of analyzableCandidates) {
     if (!sources.has(file) && !omissions.some((item) => item.file === file)) omissions.push({ file, reason: 'snapshot-source-missing', stage: 'read', required: true });
   }
   await readExtendedConfigs(scope, commit, includedFiles, sources, omissions, treeBlobs);
