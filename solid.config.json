@@ -8,28 +8,44 @@
   "layers": [
     {
       "name": "core",
-      "include": ["src/core/**"],
-      "disallow": ["adapters", "rules", "reporters", "review"]
+      "include": [
+        "src/core/**"
+      ],
+      "disallow": [
+        "adapters",
+        "rules",
+        "reporters"
+      ]
     },
     {
       "name": "adapters",
-      "include": ["src/adapters/**"],
-      "disallow": ["rules", "reporters", "review"]
+      "include": [
+        "src/adapters/**"
+      ],
+      "disallow": [
+        "rules",
+        "reporters"
+      ]
     },
     {
       "name": "rules",
-      "include": ["src/rules/**"],
-      "disallow": ["adapters", "reporters", "review"]
+      "include": [
+        "src/rules/**"
+      ],
+      "disallow": [
+        "adapters",
+        "reporters"
+      ]
     },
     {
       "name": "reporters",
-      "include": ["src/reporters/**"],
-      "disallow": ["adapters", "rules", "review"]
-    },
-    {
-      "name": "review",
-      "include": ["src/review/**"],
-      "disallow": ["adapters", "rules", "reporters"]
+      "include": [
+        "src/reporters/**"
+      ],
+      "disallow": [
+        "adapters",
+        "rules"
+      ]
     }
   ]
 }

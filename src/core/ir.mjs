@@ -1,6 +1,6 @@
 /**
  * Canonical Structural IR and unified Finding schema shared by all language adapters,
- * mechanical rules, reporters, and the Layer 2 agent review skill.
+ * mechanical rules, reporters, and the portable agent review skill.
  */
 
 export const RULE_CATALOG = Object.freeze({

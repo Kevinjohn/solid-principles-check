@@ -1,7 +1,7 @@
 {
   "name": "solid-principles-check",
   "version": "0.5.0",
-  "description": "SOLID principles PR checker for TypeScript & JavaScript combining deterministic AST/graph analysis, SARIF/PR reporting, and optional hostile-verified Layer 2 AI review.",
+  "description": "Deterministic SOLID checks for TypeScript and JavaScript with Git comparisons, SARIF reports and a portable pull request review skill.",
   "type": "module",
   "license": "MIT",
   "engines": {
