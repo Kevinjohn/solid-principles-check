@@ -112,11 +112,11 @@ export function resolveProviderConfig({
   };
 }
 
-async function callAnthropic({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
+async function callAnthropic({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl, signal }) {
   const url = `${baseUrl || 'https://api.anthropic.com'}/v1/messages`;
   const res = await fetchImpl(url, {
     method: 'POST',
-    signal: AbortSignal.timeout(90_000),
+    signal: signal ?? AbortSignal.timeout(90_000),
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': apiKey,
@@ -146,6 +146,7 @@ async function sendOpenAiRequest({
   useCompletionTokens,
   includeTemperature,
   fetchImpl,
+  signal,
 }) {
   const payload = {
     model,
@@ -167,13 +168,13 @@ async function sendOpenAiRequest({
   }
   return fetchImpl(url, {
     method: 'POST',
-    signal: AbortSignal.timeout(90_000),
+    signal: signal ?? AbortSignal.timeout(90_000),
     headers,
     body: JSON.stringify(payload),
   });
 }
 
-async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
+async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user, maxTokens, fetchImpl, signal }) {
   const url = `${baseUrl || 'https://api.openai.com/v1'}/chat/completions`;
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -192,13 +193,15 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
     useCompletionTokens: isReasoningModel,
     includeTemperature: !isReasoningModel,
     fetchImpl,
+    signal,
   });
 
   if (res.status === 400) {
     const errText = await res.text();
     const wantsCompletionTokens = /max_completion_tokens/i.test(errText);
     const rejectsTemperature = /temperature/i.test(errText);
-    const shouldRetry = wantJsonFormat || wantsCompletionTokens || rejectsTemperature;
+    const rejectsJsonFormat = wantJsonFormat && /response_format|json_object|json mode/i.test(errText);
+    const shouldRetry = wantsCompletionTokens || rejectsTemperature || rejectsJsonFormat;
     if (!shouldRetry) {
       throw new Error(`OpenAI-compatible API 400: ${errText}`);
     }
@@ -213,6 +216,7 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
       useCompletionTokens: isReasoningModel || wantsCompletionTokens,
       includeTemperature: !isReasoningModel && !rejectsTemperature,
       fetchImpl,
+      signal,
     });
   }
 
@@ -221,12 +225,12 @@ async function callOpenAiStyle({ provider, model, apiKey, baseUrl, system, user,
   return data.choices?.[0]?.message?.content ?? '';
 }
 
-async function callGemini({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl }) {
+async function callGemini({ model, apiKey, baseUrl, system, user, maxTokens, fetchImpl, signal }) {
   const root = baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
   const url = `${root}/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetchImpl(url, {
     method: 'POST',
-    signal: AbortSignal.timeout(90_000),
+    signal: signal ?? AbortSignal.timeout(90_000),
     headers: {
       'Content-Type': 'application/json',
       'x-goog-api-key': apiKey,
@@ -256,17 +260,33 @@ async function invokeRawText(config, request, fetchImpl) {
   return callOpenAiStyle({ ...config, ...request, fetchImpl });
 }
 
+async function invokeWithTransientRetry(config, request, fetchImpl) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await invokeRawText(config, request, fetchImpl);
+    } catch (error) {
+      const transient = error instanceof Error && /\b(?:429|5\d\d)\b/.test(error.message);
+      if (!transient || attempt > 0 || request.signal?.aborted) throw error;
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { request.signal?.removeEventListener('abort', abort); resolve(); }, 100);
+        const abort = () => { clearTimeout(timer); reject(request.signal.reason ?? new Error('Review aborted')); };
+        request.signal?.addEventListener('abort', abort, { once: true });
+      });
+    }
+  }
+}
+
 export function createLlmClient(config, fetchImpl = fetch) {
   return {
     provider: config.provider,
     model: config.model,
-    async callJson({ system, user, maxTokens = 4096 }) {
-      const firstText = await invokeRawText(config, { system, user, maxTokens }, fetchImpl);
+    async callJson({ system, user, maxTokens = 4096, signal }) {
+      const firstText = await invokeWithTransientRetry(config, { system, user, maxTokens, signal }, fetchImpl);
       try {
         return extractJsonObject(firstText);
       } catch {
         const retryUser = `${user}\n\nIMPORTANT: Your previous response was not valid JSON. Return ONLY a single valid JSON object matching the requested schema, with no prose or markdown outside the JSON.`;
-        const secondText = await invokeRawText(config, { system, user: retryUser, maxTokens }, fetchImpl);
+        const secondText = await invokeWithTransientRetry(config, { system, user: retryUser, maxTokens, signal }, fetchImpl);
         return extractJsonObject(secondText);
       }
     },

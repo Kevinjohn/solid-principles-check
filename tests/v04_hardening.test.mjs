@@ -92,6 +92,7 @@ test('v0.4: Layer 2 executes real subsystem sharding and surfaces context trunca
     provider: 'openai',
     model: 'gpt-4.1',
     async callJson({ system, user }) {
+      assert.ok(system.length + user.length <= 15000, 'Every complete review or verification request stays within budget');
       seenPrompts.push({ system, user });
       if (system.includes('adversarial code review verifier')) {
         return { verdicts: [{ index: 0, verdict: 'verified', reason: 'Confirmed cross-actor coupling.' }] };
@@ -107,6 +108,7 @@ test('v0.4: Layer 2 executes real subsystem sharding and surfaces context trunca
               line: 5,
               symbol: 'Billing',
               message: 'Billing mixes invoicing and webhooks.',
+              evidence: ['src/billing/a.ts:5: five'],
               whyItHurts: 'Couples webhook retries to ledger commits.',
               minimalRefactor: 'Extract WebhookDispatcher.',
             },
@@ -135,21 +137,22 @@ test('v0.4: Layer 2 executes real subsystem sharding and surfaces context trunca
       resolved: 0,
       byPrinciple: { S: 0, O: 0, L: 0, I: 0, D: 0 },
     },
+    reviewPolicy: { schemaVersion: '1.0', disabledRuleIds: [], departures: [], inlineIgnores: {} },
     prepareContext: {
       recommendedReviewMode: 'sharded-by-subsystem',
       changedContext: {
-        'src/billing/a.ts': { language: 'ts', codeLines: 50, diffExcerpt: 'x'.repeat(200) },
-        'src/billing/b.ts': { language: 'ts', codeLines: 50, diffExcerpt: 'y'.repeat(200) },
+        'src/billing/a.ts': { language: 'ts', codeLines: 50, sourceLines: [{ line: 5, text: 'five' }], diffExcerpt: `@@ -1,0 +1,5 @@\n+one\n+two\n+three\n+four\n+five${'x'.repeat(7800)}` },
+        'src/billing/b.ts': { language: 'ts', codeLines: 50, diffExcerpt: 'y'.repeat(7800) },
         'src/auth/c.ts': { language: 'ts', codeLines: 50, diffExcerpt: 'z'.repeat(200) },
       },
     },
   };
 
-  // Use a small maxContextChars budget so src/billing shard truncates b.ts while running 2 shards
+  // Fit one large file in each request while excluding the second billing file under the full request budget.
   const reviewed = await runTwoPassReview({
     baseResult,
     llmClient: mockClient,
-    maxContextChars: 350,
+    maxContextChars: 15000,
   });
 
   assert.equal(reviewed.llmReview.shards, 2, 'Expected 2 subsystem shards (src/billing and src/auth)');
@@ -159,7 +162,7 @@ test('v0.4: Layer 2 executes real subsystem sharding and surfaces context trunca
 
   const term = formatReport('terminal', reviewed);
   assert.match(term, /2 shards/);
-  assert.match(term, /warning: 1 file\(s\) omitted due to context budget/);
+  assert.match(term, /warning: 1 file\(s\) omitted due to context budget/i);
 
   const md = formatReport('markdown', reviewed);
   assert.match(md, /across 2 subsystem shards/);

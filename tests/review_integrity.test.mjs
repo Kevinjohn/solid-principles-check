@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { partitionUnsupportedFiles } from '../src/core/prepare.mjs';
+import { reviewSolid, runTwoPassReview } from '../src/index.mjs';
+
+function baseResult({ mode = 'diff', changedFiles = ['src/a.ts'], policy = undefined, findings = [] } = {}) {
+  const changedContext = Object.fromEntries(changedFiles.map((file) => [file, {
+    language: 'typescript', codeLines: 5, classes: [], interfaces: [], functions: [], diffExcerpt: null,
+    sourceLines: Array.from({ length: 5 }, (_, i) => ({ line: i + 1, text: `line ${i + 1} source marker` })),
+  }]));
+  return {
+    mode, failOn: 'error', shouldFail: false, findings, suppressed: [], resolved: [], summary: { signals: 0, laws: 0, rules: 0 },
+    changedFiles, reviewPolicy: policy ?? { schemaVersion: '1.0', disabledRuleIds: [], departures: [], inlineIgnores: {} },
+    prepareContext: { recommendedReviewMode: 'single-pass', changedContext, deletedFiles: [] },
+  };
+}
+
+const candidate = (file = 'src/a.ts') => ({
+  ruleId: 'SOLID-S01', principle: 'S', impact: 'low', file, line: 2, endLine: 2,
+  symbol: 'Thing.run', message: 'A real concern has separate actors.', evidence: [`${file}:2: line 2 source marker`],
+  whyItHurts: 'Changing transport also risks persistence behavior.', minimalRefactor: 'Separate the two responsibilities.',
+});
+
+test('partitionUnsupportedFiles is exported and distinguishes code from ordinary assets', () => {
+  assert.deepEqual(partitionUnsupportedFiles(['src/a.py', 'README.md', 'src/b.go']), {
+    nonCodeChangedFiles: ['README.md'], unsupportedCodeFiles: ['src/a.py', 'src/b.go'],
+  });
+});
+
+test('reviewSolid forwards policy clock options and awaits the mechanical-result callback before review setup', async () => {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-integrity-'));
+  try {
+    await fs.mkdir(path.join(repoRoot, 'src'));
+    await fs.writeFile(path.join(repoRoot, 'src', 'clean.ts'), 'export const value = 1;\n');
+    let callbackResult;
+    const result = await reviewSolid({
+      repoRoot, scanAll: true, evaluatedAt: '2026-12-28T00:00:00.000Z', baseEvaluatedAt: '2026-12-27T00:00:00.000Z',
+      allowMissingKey: true,
+      async onMechanicalResult(mechanical) { callbackResult = mechanical; },
+    });
+    assert.ok(callbackResult);
+    assert.equal(callbackResult.shouldFail, result.shouldFail);
+    assert.equal(result.evaluatedAt, '2026-12-28T00:00:00.000Z');
+    assert.equal(result.llmReview.reason, 'skip-clean');
+  } finally {
+    await fs.rm(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test('clean and unsupported-only changes skip automatically regardless of file count', async () => {
+  const unsupported = partitionUnsupportedFiles(['src/new.py']);
+  const clean = baseResult({ changedFiles: Array.from({ length: 16 }, (_, i) => `src/group${i}/a.ts`) });
+  clean.prepareContext.recommendedReviewMode = 'skip-clean';
+  clean.prepareContext.unsupportedCodeFiles = unsupported.unsupportedCodeFiles;
+  let calls = 0;
+  const result = await runTwoPassReview({ baseResult: clean, llmClient: { async callJson() { calls += 1; } } });
+  assert.equal(result.llmReview.reason, 'skip-clean');
+  assert.equal(calls, 0);
+});
+
+test('forced clean review shards; a pending verifier keeps its candidate out and marks incomplete', async () => {
+  const files = ['src/alpha/a.ts', 'src/beta/b.ts', 'src/gamma/c.ts', 'src/delta/d.ts', 'src/epsilon/e.ts', 'src/zeta/f.ts'];
+  const clean = baseResult({ changedFiles: files });
+  clean.prepareContext.recommendedReviewMode = 'skip-clean';
+  let reviewCalls = 0;
+  let verifierStarted;
+  const started = new Promise((resolve) => { verifierStarted = resolve; });
+  let releaseVerifier;
+  const pending = new Promise((resolve) => { releaseVerifier = resolve; });
+  const client = { provider: 'offline', model: 'test', async callJson({ system, user }) {
+    if (system.includes('adversarial code review verifier')) { verifierStarted(); return pending; }
+    reviewCalls += 1;
+    if (reviewCalls === 1) {
+      const file = files.find((path) => user.includes(path));
+      return { candidates: [candidate(file)], dismissedSignals: [] };
+    }
+    return { candidates: [], dismissedSignals: [] };
+  } };
+  const reviewing = runTwoPassReview({ baseResult: clean, llmClient: client, force: true });
+  await Promise.race([started, reviewing.then(() => { throw new Error('Review completed before verifier started'); })]);
+  assert.ok(reviewCalls >= 4);
+  releaseVerifier({ verdicts: [] });
+  const reviewed = await reviewing;
+  assert.equal(reviewed.llmReview.incomplete, true);
+  assert.equal(reviewed.llmReview.disprovedCount, 0);
+  assert.equal(reviewed.findings.length, 0);
+});
+
+test('valid explicit verdict verifies only a grounded, catalog-consistent candidate', async () => {
+  const base = baseResult();
+  let calls = 0;
+  const reviewed = await runTwoPassReview({ baseResult: base, force: true, llmClient: { async callJson({ system }) {
+    calls += 1;
+    return system.includes('adversarial code review verifier')
+      ? { verdicts: [{ index: 0, verdict: 'verified', reason: 'Concrete coupling is present.' }] }
+      : { candidates: [candidate()], dismissedSignals: [] };
+  } } });
+  assert.equal(calls, 2);
+  assert.equal(reviewed.llmReview.verifiedCount, 1);
+  assert.equal(reviewed.findings[0].verdict, 'verified');
+});
+
+test('external abort interrupts a pending provider request and preserves an incomplete mechanical result', async () => {
+  const base = baseResult();
+  let requestStarted;
+  const started = new Promise((resolve) => { requestStarted = resolve; });
+  const controller = new AbortController();
+  const reviewing = runTwoPassReview({ baseResult: base, force: true, signal: controller.signal, llmClient: { async callJson() { requestStarted(); return new Promise(() => {}); } } });
+  await Promise.race([started, reviewing.then(() => { throw new Error('Review completed before request started'); })]);
+  controller.abort(new Error('Cancelled by test'));
+  const result = await reviewing;
+  assert.equal(result.shouldFail, base.shouldFail);
+  assert.equal(result.llmReview.incomplete, true);
+  assert.equal(result.llmReview.failedShards[0].reason, 'deadline-or-abort');
+});
+
+test('serialized disabled-rule policy suppresses verified semantic findings', async () => {
+  const base = baseResult({ policy: { schemaVersion: '1.0', disabledRuleIds: ['SOLID-S01'], inlineIgnores: {}, departures: [] } });
+  const reviewed = await runTwoPassReview({ baseResult: base, force: true, llmClient: { async callJson({ system }) {
+    return system.includes('adversarial code review verifier')
+      ? { verdicts: [{ index: 0, verdict: 'verified', reason: 'Concrete coupling.' }] }
+      : { candidates: [candidate()], dismissedSignals: [] };
+  } } });
+  assert.equal(reviewed.findings.length, 0);
+  assert.equal(reviewed.suppressed[0].reason, 'rule-disabled');
+});
+
+test('serialized inline and configured departures suppress semantic findings with their reason', async () => {
+  for (const policy of [
+    { schemaVersion: '1.0', disabledRuleIds: [], inlineIgnores: { 'src/a.ts': [{ ruleId: 'SOLID-S01', line: 1, endLine: 1, reason: 'Existing facade is intentional.' }] }, departures: [] },
+    { schemaVersion: '1.0', disabledRuleIds: [], inlineIgnores: {}, departures: [{ rule: 'SOLID-S01', path: 'src/**', symbol: 'Thing.run', reason: 'Tracked until migration.', id: 'D-1' }] },
+  ]) {
+    const base = baseResult({ policy });
+    const reviewed = await runTwoPassReview({ baseResult: base, force: true, llmClient: { async callJson({ system }) {
+      return system.includes('adversarial code review verifier')
+        ? { verdicts: [{ index: 0, verdict: 'verified', reason: 'Concrete coupling.' }] }
+        : { candidates: [candidate()], dismissedSignals: [] };
+    } } });
+    assert.equal(reviewed.findings.length, 0);
+    assert.match(reviewed.suppressed[0].reason, /Existing facade|Tracked until migration/);
+  }
+});
+
+test('unversioned policy and fabricated evidence cannot certify a candidate', async () => {
+  for (const mutate of [
+    (base) => { delete base.reviewPolicy; },
+    (base) => { base.prepareContext.changedContext['src/a.ts'].sourceLines[1].text = 'different source'; },
+  ]) {
+    const base = baseResult();
+    mutate(base);
+    let calls = 0;
+    const reviewed = await runTwoPassReview({ baseResult: base, force: true, llmClient: { async callJson() { calls += 1; return { candidates: [candidate()], dismissedSignals: [] }; } } });
+    assert.equal(calls, 1);
+    assert.equal(reviewed.findings.length, 0);
+    assert.equal(reviewed.llmReview.incomplete, true);
+    assert.equal(reviewed.llmReview.verifiedCount, 0);
+  }
+});
+
+test('verified semantic evidence merges into a matching mechanical issue without losing its explanation', async () => {
+  const mechanical = { ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', file: 'src/a.ts', line: 2, symbol: 'Thing.run', message: 'Mechanical finding.', whyItHurts: 'Existing explanation.', minimalRefactor: '' };
+  const base = baseResult({ findings: [mechanical] });
+  const reviewed = await runTwoPassReview({ baseResult: base, force: true, llmClient: { async callJson({ system }) {
+    return system.includes('adversarial code review verifier')
+      ? { verdicts: [{ index: 0, verdict: 'verified', reason: 'Confirmed.' }] }
+      : { candidates: [candidate()], dismissedSignals: [] };
+  } } });
+  assert.equal(reviewed.findings.length, 1);
+  assert.match(reviewed.findings[0].whyItHurts, /Existing explanation/);
+  assert.match(reviewed.findings[0].whyItHurts, /Changing transport/);
+  assert.equal(reviewed.findings[0].reviewVerdict.status, 'verified');
+  assert.equal(reviewed.llmReview.verifiedCount, 1);
+});
+
+test('distinct verified issues on the same line survive identity deduplication', async () => {
+  const base = baseResult();
+  const reviewed = await runTwoPassReview({ baseResult: base, force: true, llmClient: { async callJson({ system }) {
+    return system.includes('adversarial code review verifier')
+      ? { verdicts: [{ index: 0, verdict: 'verified', reason: 'Issue one.' }, { index: 1, verdict: 'verified', reason: 'Issue two.' }] }
+      : { candidates: [candidate(), { ...candidate(), symbol: 'Thing.save', message: 'A separate actor relationship.' }], dismissedSignals: [] };
+  } } });
+  assert.equal(reviewed.findings.length, 2);
+  assert.deepEqual(reviewed.findings.map((item) => item.symbol), ['Thing.run', 'Thing.save']);
+  assert.equal(reviewed.llmReview.admittedCount, 2);
+  assert.equal(reviewed.llmReview.verifiedCount + reviewed.llmReview.disprovedCount + reviewed.llmReview.pendingCount, 2);
+});

@@ -16,7 +16,7 @@ import {
 } from '../src/index.mjs';
 import { parseUnifiedZeroDiff } from '../src/core/diff.mjs';
 import { listFilesAtRef } from '../src/core/git.mjs';
-import { postOrUpdatePrComment } from '../scripts/post-pr-comment.mjs';
+import { postOrUpdatePrComment, scopedCommentMarker } from '../scripts/post-pr-comment.mjs';
 
 const LLM_ENV_KEYS = [
   'SOLID_LLM_PROVIDER',
@@ -313,6 +313,7 @@ export class LegacyFacade {
                   line: 2,
                   symbol: 'LegacyFacade',
                   message: 'Suppressed semantic SRP finding.',
+                  evidence: ['src/service.ts:2: export class LegacyFacade {'],
                   whyItHurts: 'Mixed concerns.',
                   minimalRefactor: 'Split facade.',
                 },
@@ -324,6 +325,7 @@ export class LegacyFacade {
                   line: 1,
                   symbol: 'Worker',
                   message: 'Low-impact advisory candidate.',
+                  evidence: ['src/worker.ts:1: export class Worker {'],
                   whyItHurts: 'Minor extensibility friction.',
                   minimalRefactor: 'Inject strategy when second variant arrives.',
                 },
@@ -768,13 +770,14 @@ test('adversarial: postOrUpdatePrComment with a PAT (user.type === "User") resol
   globalThis.fetch = async (url, init) => {
     const method = init?.method ?? 'GET';
     calls.push({ url, method });
+    if (method === 'GET' && url.endsWith('/pulls/7')) return Response.json({ head: { sha: 'current-head' } });
     if (method === 'GET' && url.includes('/issues/7/comments')) {
       return new Response(
         JSON.stringify([
           {
             id: 555,
             user: { login: 'pat-maintainer', type: 'User' },
-            body: `${STICKY_COMMENT_MARKER}\nPrevious report`,
+            body: `${scopedCommentMarker(".", "")}\nPrevious report`,
           },
         ]),
         { status: 200, headers: { 'content-type': 'application/json' } },
@@ -800,6 +803,7 @@ test('adversarial: postOrUpdatePrComment with a PAT (user.type === "User") resol
       token: 'ghp_pat_token',
       repo: 'org/repo',
       prNumber: '7',
+      expectedHead: 'current-head',
       body: `${STICKY_COMMENT_MARKER}\nUpdated report`,
       totalActive: 1,
     });
@@ -956,7 +960,7 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
                   endLine: 4,
                   symbol: 'OrderService',
                   message: 'First duplicate at line 3.7',
-                  evidence: ['src/service.ts:3 service combines both actors.'],
+                  evidence: ['src/service.ts:3: save() { return 2; }'],
                   whyItHurts: 'The service couples two independently changing responsibilities.',
                 },
                 {
@@ -968,7 +972,7 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
                   endLine: 4,
                   symbol: 'OrderService',
                   message: 'Duplicate collapsing to line 3',
-                  evidence: ['src/service.ts:3 service combines both actors.'],
+                  evidence: ['src/service.ts:3: save() { return 2; }'],
                   whyItHurts: 'The service couples two independently changing responsibilities.',
                 },
                 {
@@ -1029,8 +1033,8 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
       const rawBadResult = {
         ...reviewed,
         findings: [
-          { ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', file: 'src/service.ts', message: 'line', line: 3.7, endLine: Number.POSITIVE_INFINITY },
-          { ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', file: 'src/service.ts', message: 'line', line: Number.POSITIVE_INFINITY, endLine: 5.9 },
+          { id: 'one', ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', severity: 'note', file: 'src/service.ts', message: 'line', line: 3.7, endLine: Number.POSITIVE_INFINITY },
+          { id: 'two', ruleId: 'SOLID-S01', principle: 'S', tier: 'signal', severity: 'note', file: 'src/service.ts', message: 'line', line: Number.POSITIVE_INFINITY, endLine: 5.9 },
         ],
         llmReview: {
           ...reviewed.llmReview,
@@ -1038,14 +1042,12 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
         },
       };
       const sarifClamped = JSON.parse(formatReport('sarif', rawBadResult));
-      assert.equal(sarifClamped.runs[0].results[0].locations[0].physicalLocation.region.startLine, 3);
-      assert.equal(sarifClamped.runs[0].results[0].locations[0].physicalLocation.region.endLine, 3);
-      assert.equal(sarifClamped.runs[0].results[1].locations[0].physicalLocation.region.startLine, 1);
-      assert.equal(sarifClamped.runs[0].results[1].locations[0].physicalLocation.region.endLine, 5);
+      assert.equal(sarifClamped.runs[0].results.length, 2);
+      assert.deepEqual(sarifClamped.runs[0].results.map((item) => item.locations), [[], []]);
 
       // Markdown never crashes when dismissedSignals contains null entries
       const md = formatReport('markdown', rawBadResult);
-      assert.match(md, /Dismissed \/ Disproved Signals \(1\)/);
+      assert.match(md, /Dismissed \/ Disproved Signals \(2\)/);
     },
   );
 });
@@ -1083,7 +1085,7 @@ test('Regression 26: partial shard failure via Promise.allSettled succeeds for r
                 line: 1,
                 symbol: 'alpha1',
                 message: 'Alpha mixes unrelated concerns.',
-                evidence: ['src/alpha/f1.ts:1 contains two actors.'],
+                evidence: ['src/alpha/f1.ts:1: export const alpha1 = () => 1;'],
                 whyItHurts: 'Increases coupling.',
                 minimalRefactor: 'Split responsibilities.',
               },
@@ -1639,9 +1641,20 @@ export class ConcreteSub extends Abs {
   );
 });
 
-test('Regression 38: switch fallthrough labels do NOT trigger SOLID-O01, while if (p === "stripe" || p === "paypal") DOES trigger SOLID-O03', async () => {
+test('Regression 38: fallthrough labels and provider labels without distinct operations stay silent', async () => {
   await withTempWorkspace(
     {
+      'src/domain/storage.ts': `
+import {Client} from 'pg';
+import {S3Client} from '@aws-sdk/client-s3';
+export function save(p: string) {
+  switch (p) {
+    case 'pg': return new Client();
+    case 's3': return new S3Client({});
+    default: throw new Error('Unsupported provider');
+  }
+}
+`,
       'src/billing/dispatch.ts': `
 export function mapTier(code: string) {
   switch (code) {
@@ -1671,8 +1684,8 @@ export function routePayment(p: string) {
         false,
         `Fallthrough switch labels sharing 1 executable branch must not trigger SOLID-O01, got: ${JSON.stringify(result.findings)}`,
       );
-      const o03 = result.findings.find((f) => f.ruleId === 'SOLID-O03' && f.symbol === 'routePayment:provider(p)');
-      assert.ok(o03, `Expected SOLID-O03 on if (p === 'stripe' || p === 'paypal'), got: ${JSON.stringify(result.findings)}`);
+      const dispatch = result.findings.filter(f => f.ruleId === 'SOLID-O03');
+      assert.deepEqual(dispatch.map(f => [f.file, f.symbol]), [['src/domain/storage.ts', 'save:provider(p)']]);
     },
   );
 });

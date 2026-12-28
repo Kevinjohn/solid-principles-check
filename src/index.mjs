@@ -30,6 +30,8 @@ export async function checkSolid(options = {}) {
     configPath: options.configPath ?? null,
     failOnOverride: options.failOn,
     includePrepareContext: Boolean(options.includePrepareContext),
+    evaluatedAt: options.evaluatedAt,
+    baseEvaluatedAt: options.baseEvaluatedAt,
     registry,
     rules,
   });
@@ -40,6 +42,9 @@ export async function reviewSolid(options = {}) {
     ...options,
     includePrepareContext: true,
   });
+  if (typeof options.onMechanicalResult === 'function') {
+    await options.onMechanicalResult(baseResult);
+  }
 
   const forceLlm = Boolean(options.forceLlm);
   const mode = baseResult.prepareContext?.recommendedReviewMode ?? 'single-pass';
@@ -48,6 +53,15 @@ export async function reviewSolid(options = {}) {
       provider: options.llmClient?.provider ?? options.provider ?? 'auto',
       model: options.llmClient?.model ?? options.model ?? null,
       reason: 'skip-clean',
+    });
+  }
+  if (Object.keys(baseResult.prepareContext?.changedContext ?? {}).length === 0) {
+    return buildSkippedLlmResult(baseResult, {
+      provider: options.llmClient?.provider ?? options.provider ?? 'auto',
+      model: options.llmClient?.model ?? options.model ?? null,
+      reason: 'no-reviewable-context',
+      incomplete: true,
+      omissions: baseResult.prepareContext?.omittedFiles ?? [],
     });
   }
 
@@ -79,6 +93,8 @@ export async function reviewSolid(options = {}) {
     llmClient,
     rubricsText,
     force: forceLlm,
+    signal: options.signal,
+    timeoutMs: options.reviewTimeoutMs ?? 90_000,
   });
 }
 

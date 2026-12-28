@@ -156,6 +156,7 @@ export class ReadOnlyStore implements ReadableStore {
     const origFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
       requests.push({ url, method: init?.method ?? 'GET' });
+      if (url.endsWith('/pulls/1')) return Response.json({ head: { sha: 'current-head' } });
       if ((init?.method ?? 'GET') === 'GET') {
         return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
       }
@@ -166,13 +167,16 @@ export class ReadOnlyStore implements ReadableStore {
         token: 'tok',
         repo: 'org/repo',
         prNumber: '1',
+        expectedHead: 'current-head',
+        expectedLogin: 'github-actions[bot]',
         body: md,
         totalActive: 0,
         totalResolved: result.summary.resolved,
         commentOnClean: false,
       });
       assert.equal(outcome.action, 'created');
-      assert.equal(requests.length, 2);
+      assert.deepEqual(requests.map(r => r.method), ['GET', 'GET', 'POST']);
+      assert.ok(requests.at(-1).url.endsWith('/issues/1/comments'));
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -260,15 +264,23 @@ test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> 
   const skipped = await runTwoPassReview({ baseResult: cleanBase, llmClient: mockClient });
   assert.equal(calls, 0);
   assert.equal(skipped.llmReview.skipped, true);
-  assert.match(formatReport('terminal', skipped), /skipped \(skip-clean\) — \$0/);
+  assert.match(formatReport('terminal', skipped), /skipped \(skip-clean\)/);
 
   // 2) Signal-bearing PR runs Pass 1 + Pass 2 Hostile Verifier over ALL candidates (including low)
   const activeBase = {
     ...cleanBase,
     failOn: 'warning',
+    reviewPolicy: { schemaVersion: '1.0', disabledRuleIds: [], departures: [], inlineIgnores: {} },
     prepareContext: {
       recommendedReviewMode: 'single-pass',
-      changedContext: { 'src/order.ts': { language: 'ts', codeLines: 120, diffExcerpt: `@@ -0,0 +1,120 @@\n${Array.from({ length: 120 }, (_, i) => `+ source line ${i + 1}`).join('\n')}` } },
+      changedContext: { 'src/order.ts': {
+        language: 'ts', codeLines: 120,
+        diffExcerpt: `@@ -0,0 +1,120 @@\n${Array.from({ length: 120 }, (_, i) => `+ source line ${i + 1}`).join('\n')}`,
+        sourceLines: Array.from({ length: 120 }, (_, i) => ({
+          line: i + 1,
+          text: i + 1 === 12 ? 'billing and rendering share one actor.' : i + 1 === 40 ? 'delegation shares state.' : i + 1 === 60 ? 'branches on status.' : `source line ${i + 1}`,
+        })),
+      } },
     },
   };
   const reviewed = await runTwoPassReview({ baseResult: activeBase, llmClient: mockClient });
@@ -348,6 +360,29 @@ test('v0.3: provider config resolution, JSON extraction, and fetch adapters (Ant
     },
   );
   assert.deepEqual(await geminiClient.callJson({ system: 's', user: 'u' }), { candidates: [] });
+
+  let generic400Calls = 0;
+  const generic400Client = createLlmClient(
+    { provider: 'openai', model: 'gpt-test', apiKey: 'ok', baseUrl: null },
+    async () => {
+      generic400Calls += 1;
+      return new Response(JSON.stringify({ error: 'invalid account configuration' }), { status: 400 });
+    },
+  );
+  await assert.rejects(() => generic400Client.callJson({ system: 's', user: 'u' }), /OpenAI-compatible API 400/);
+  assert.equal(generic400Calls, 1, 'Unrelated 400 responses do not trigger a compatibility retry');
+
+  let transientCalls = 0;
+  const transientClient = createLlmClient(
+    { provider: 'openai-compatible', model: 'offline', apiKey: null, baseUrl: 'http://127.0.0.1:1/v1' },
+    async () => {
+      transientCalls += 1;
+      if (transientCalls === 1) return new Response('busy', { status: 429 });
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"candidates":[]}' } }] }), { status: 200 });
+    },
+  );
+  assert.deepEqual(await transientClient.callJson({ system: 's', user: 'u' }), { candidates: [] });
+  assert.equal(transientCalls, 2, 'Transient provider failures receive one bounded retry');
 });
 
 test('v0.3: explain command covers all 25 rules and rejects unknown IDs with exit code 2', () => {
