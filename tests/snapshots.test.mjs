@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { mergeConfig } from '../src/core/config.mjs';
 import { loadSnapshots } from '../src/core/snapshots.mjs';
-import { listFilesAtRef, readFilesAtRefBatch } from '../src/core/diff.mjs';
-import { resolveAutoBaseRef } from '../src/core/git.mjs';
+import { listFilesAtRef, readFilesAtRefBatch, resolveScope } from '../src/core/diff.mjs';
+import { getGitRoot, resolveAutoBaseRef } from '../src/core/git.mjs';
 
 const registry = { canAnalyzeFile: (file) => /\.(?:[cm]?[jt]sx?)$/i.test(file) };
+const CLI = fileURLToPath(new URL('../bin/solid-principles-check.mjs', import.meta.url));
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-snapshot-'));
@@ -193,6 +195,7 @@ test('Git snapshot reads preserve unusual POSIX path identities without shifting
   assert.deepEqual(new Set(files), new Set(names));
   const result = readFilesAtRefBatch(root, commit, names);
   for (const [index, name] of names.entries()) assert.equal(result.sources.get(name), `export const value${index} = ${index};\nexport const added = true;\n`);
+  assert.deepEqual(readFilesAtRefBatch(root, commit, [...names, 'not-present.ts']).missingFiles, ['not-present.ts']);
   const snapshot = await loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${commit}`, registry });
   for (const name of names) assert.deepEqual(snapshot.scope.changedLinesByFile.get(name), [{ start: 2, end: 2 }], JSON.stringify(name));
 });
@@ -207,6 +210,60 @@ test('required large and binary source omissions retain path, reason, and requir
   assert.ok(result.head.omissions.some((item) => item.file === 'binary.ts' && item.reason === 'binary-file' && item.required === true));
   assert.equal(result.head.skippedLarge, 1);
   assert.equal(result.head.skippedBinary, 1);
+});
+
+test('bounded object batches retain every ordinary source over the batch size', async (t) => {
+  const { root, git } = await fixture(t);
+  const files = Array.from({ length: 12 }, (_, index) => `small-${index}.ts`);
+  const source = `export const payload = "${'x'.repeat(1_600_000)}";\n`;
+  for (const file of files) await fs.writeFile(path.join(root, file), source);
+  git('add', '-A'); git('commit', '-qm', 'more than one source batch');
+  const base = git('rev-parse', 'HEAD');
+  const result = readFilesAtRefBatch(root, base, files);
+  assert.equal(Buffer.byteLength(source) * files.length > 16 * 1024 * 1024, true);
+  assert.equal(result.sources.size, files.length);
+  assert.deepEqual(result.skippedLargeFiles, []);
+  assert.deepEqual(result.skippedBinaryFiles, []);
+  for (const file of files) await fs.appendFile(path.join(root, file), 'export const after = true;\n');
+  git('add', '-A'); git('commit', '-qm', 'stream aggregate patch');
+  const head = git('rev-parse', 'HEAD');
+  const snapshot = await loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${head}`, registry });
+  assert.equal(snapshot.scope.changedFiles.length, files.length);
+  for (const file of files) assert.deepEqual(snapshot.scope.changedLinesByFile.get(file), [{ start: 2, end: 2 }]);
+});
+
+test('CLI retains exact finding location and failing exit for an unusual POSIX path', async (t) => {
+  const { root } = await fixture(t);
+  const file = 'odd\tline\nbreak.ts';
+  const source = [
+    'export interface Port { run(): void; }',
+    'export class Broken implements Port {',
+    '  run(): void {',
+    '    throw new Error("Not implemented");',
+    '  }',
+    '}',
+  ].join('\n');
+  await fs.writeFile(path.join(root, file), source);
+  const result = spawnSync(process.execPath, [CLI, 'check', '--target', root, '--all', '--format', 'json', '--fail-on', 'error'], { encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.ok(report.findings.some((finding) => finding.ruleId === 'SOLID-L01' && finding.file === file && finding.line === 3));
+});
+
+test('only an actual non-repository permits explicit full scan fallback', async (t) => {
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-no-git-'));
+  t.after(() => fs.rm(outside, { recursive: true, force: true }));
+  assert.equal(getGitRoot(outside), null);
+  await assert.rejects(resolveScope({ repoRoot: outside }), /Pass --all/);
+  await fs.writeFile(path.join(outside, 'sample.ts'), 'export const value = true;\n');
+  const all = await resolveScope({ repoRoot: outside, scanAll: true });
+  assert.deepEqual(all.allFiles, ['sample.ts']);
+
+  const broken = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-broken-git-'));
+  t.after(() => fs.rm(broken, { recursive: true, force: true }));
+  await fs.writeFile(path.join(broken, '.git'), 'not a gitdir');
+  assert.throws(() => getGitRoot(broken), /git .* failed/);
+  await assert.rejects(() => resolveScope({ repoRoot: broken, scanAll: true }), /git .* failed/);
 });
 
 test('auto base honors a custom remote default branch even when it equals HEAD', async (t) => {

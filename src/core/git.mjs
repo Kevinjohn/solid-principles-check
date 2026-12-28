@@ -36,8 +36,13 @@ export function validateRefName(ref) {
 }
 
 export function getGitRoot(targetDir) {
-  const out = runGit(targetDir, ['rev-parse', '--show-toplevel'], { allowFailure: true });
-  return out ? path.resolve(out.trim()) : null;
+  try {
+    const out = runGit(targetDir, ['rev-parse', '--show-toplevel']);
+    return path.resolve(out.trim());
+  } catch (error) {
+    if (/not a git repository/i.test(error.message)) return null;
+    throw error;
+  }
 }
 
 export function isShallowRepo(gitRoot) {
@@ -47,10 +52,11 @@ export function isShallowRepo(gitRoot) {
 
 export function verifyCommitRef(gitRoot, ref) {
   const safeRef = validateRefName(ref);
-  const resolved = runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${safeRef}^{commit}`], {
-    allowFailure: true,
-  });
-  if (!resolved) {
+  let resolved;
+  try {
+    resolved = runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${safeRef}^{commit}`]);
+  } catch (error) {
+    if (!/(?:Needed a single revision|unknown revision|not a valid object name|ambiguous argument)/i.test(error.message)) throw error;
     if (isShallowRepo(gitRoot)) {
       throw new Error(
         `Git ref "${safeRef}" is not available in this shallow clone. Fetch full history (e.g. actions/checkout with "fetch-depth: 0") and retry.`,
@@ -69,10 +75,12 @@ export function resolveAutoBaseRef(gitRoot) {
   for (const candidate of candidates) {
     if (seen.has(candidate)) continue;
     seen.add(candidate);
-    const resolved = runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`], {
-      allowFailure: true,
-    });
-    if (resolved) return candidate;
+    try {
+      runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`]);
+      return candidate;
+    } catch (error) {
+      if (!/(?:Needed a single revision|unknown revision|not a valid object name|ambiguous argument)/i.test(error.message)) throw error;
+    }
   }
   throw new Error(
     'Could not auto-detect an upstream or default base branch. Pass --diff <base>..HEAD explicitly.',
@@ -94,21 +102,10 @@ export function listGitVisibleFiles(gitRoot, ignorePatterns = [], targetPrefix =
     .sort();
 }
 
-export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPrefix = '') {
-  const safeRef = validateRefName(commitRef);
-  const args = ['ls-tree', '-r', '-z', safeRef];
-  if (targetPrefix) {
-    args.push('--', targetPrefix.replace(/\/$/, ''));
-  }
-  const out = runGit(gitRoot, args, { allowFailure: false });
+export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPrefix = '', treeBlobs = undefined) {
+  const tree = treeBlobs ?? getTreeBlobsAtRef(gitRoot, commitRef, targetPrefix);
   const files = [];
-  for (const record of out.split('\0')) {
-    if (!record) continue;
-    const tabIdx = record.indexOf('\t');
-    if (tabIdx === -1) continue;
-    const mode = record.slice(0, record.indexOf(' '));
-    if (!mode.startsWith('100')) continue;
-    const file = normalizePath(record.slice(tabIdx + 1));
+  for (const file of tree.keys()) {
     if (file && !matchesAnyGlob(file, ignorePatterns)) {
       files.push(file);
     }
@@ -117,8 +114,9 @@ export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPr
   return files;
 }
 
-function treeBlobsAtRef(gitRoot, commitRef, targetPrefix = '') {
-  const args = ['ls-tree', '-r', '-z', commitRef];
+export function getTreeBlobsAtRef(gitRoot, commitRef, targetPrefix = '') {
+  const safeRef = validateRefName(commitRef);
+  const args = ['ls-tree', '-r', '-z', safeRef];
   if (targetPrefix) args.push('--', targetPrefix.replace(/\/$/, ''));
   const out = runGit(gitRoot, args, { allowFailure: false });
   const blobs = new Map();
@@ -136,7 +134,7 @@ function treeBlobsAtRef(gitRoot, commitRef, targetPrefix = '') {
  * Reads many files at a git commit in ONE `git cat-file --batch` invocation,
  * skipping binary files (NUL byte) and blobs exceeding maxFileBytes.
  */
-export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes = DEFAULT_MAX_FILE_BYTES) {
+export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes = DEFAULT_MAX_FILE_BYTES, treeBlobs = undefined) {
   const sources = new Map();
   let skippedLarge = 0;
   let skippedBinary = 0;
@@ -144,12 +142,14 @@ export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes =
   const skippedBinaryFiles = [];
 
   if (!commitRef || relPaths.length === 0) {
-    return { sources, skippedLarge, skippedBinary };
+    return { sources, skippedLarge, skippedBinary, skippedLargeFiles, skippedBinaryFiles, missingFiles: [...relPaths] };
   }
 
   const safeRef = validateRefName(commitRef);
-  const blobs = treeBlobsAtRef(gitRoot, safeRef);
+  const blobs = treeBlobs ?? getTreeBlobsAtRef(gitRoot, safeRef);
   const entries = relPaths.map((file) => [file, blobs.get(normalizePath(file))]).filter(([, oid]) => oid);
+  const present = new Set(entries.map(([file]) => file));
+  const missingFiles = relPaths.filter((file) => !present.has(file));
   const batchBytes = 16 * 1024 * 1024;
   let batch = [];
   let estimated = 0;
@@ -191,5 +191,5 @@ export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes =
   }
   consume(batch);
 
-  return { sources, skippedLarge, skippedBinary, skippedLargeFiles, skippedBinaryFiles };
+  return { sources, skippedLarge, skippedBinary, skippedLargeFiles, skippedBinaryFiles, missingFiles };
 }
