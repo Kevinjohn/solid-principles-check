@@ -218,6 +218,7 @@ export const dipStableDependenciesRule = Object.freeze({
       const seenTargets = new Set();
       for (const imp of file.imports) {
         if (imp.isTypeOnly || !imp.resolvedPath) continue;
+        if (!adjacency.has(imp.resolvedPath)) continue;
         if (seenTargets.has(imp.resolvedPath)) continue;
         seenTargets.add(imp.resolvedPath);
 

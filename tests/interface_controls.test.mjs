@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { checkSolid } from '../src/index.mjs';
+import { dipStableDependenciesRule } from '../src/rules/dip.mjs';
+import { tsJsAdapter } from '../src/adapters/ts-js/index.mjs';
 
 async function writeProject(repoRoot, files) {
   await Promise.all(Object.entries(files).map(async ([name, contents]) => {
@@ -35,7 +37,7 @@ test('I02 only suggests Pick for a fully understood unconstrained interface use'
 export class Concrete { read() { return ''; } write(_value: string) {} delete() {} list() { return []; } clear() {} count() { return 0; } sync() {} close() {} }`;
   const { findings } = await scan({
     'src/contracts.ts': contract,
-    'src/use.ts': `import { Context } from './contracts.js';
+    'src/use.ts': `import { Context, Concrete } from './contracts.js';
 export function precise(context: Context) { return context.read(); }
 export function indexed(context: Context) { return context['read'](); }
 export function alias(context: Context) { const other = context; return other.read(); }
@@ -50,6 +52,53 @@ class Framework { required(context: Context) { return context.read(); } }`,
     const finding = picks.find(({ symbol }) => symbol.startsWith(`${name}(`) || symbol.startsWith(`Framework.${name}`));
     if (finding) assert.ok(!finding.minimalRefactor.startsWith('Consider Pick<'), `${name} must not receive a precise replacement`);
   }
+});
+
+test('destructured boolean bindings retain declarations, avoid member summaries and respect shadowing', async () => {
+  const { findings } = await scan({
+    'src/flags.ts': `export function run({ a, b }: { a: boolean; b: boolean }) {
+  if (a['valueOf']()) return 1;
+  if (b) return 2;
+}
+export function shadow({ a, b }: { a: boolean; b: boolean }) {
+  { const a = 1, b = 2; if (a) return b; }
+  return 0;
+}
+export function mixed({ a }: { a: boolean | string }) { if (a) return 1; }
+export function numeric({ a }: { a: boolean | number }) { if (a) return 1; }
+export class Flags { run({ a, b }: { a: boolean; b: boolean }) { if (a) return 1; if (b) return 2; } }`,
+  });
+  const flags = findings.filter(({ ruleId }) => ruleId === 'SOLID-I05');
+  assert.deepEqual(flags.map(({ symbol, metrics }) => [symbol, metrics.booleanParamCount, metrics.branchFlags]).sort(), [
+    ['Flags.run', 2, ['a', 'b']], ['run', 2, ['a', 'b']],
+  ]);
+  const source = `export function run({ a, b }: { a: boolean; b: boolean }) { if (a) return 1; if (b) return 2; }`;
+  const sourceMap = new Map([['src/flags.ts', source]]);
+  const ir = await tsJsAdapter.analyze({ files: ['src/flags.ts'], allRepoFiles: ['src/flags.ts'], sourceMap });
+  assert.doesNotThrow(() => JSON.stringify(ir));
+});
+
+test('IIFE callable bodies are analyzed as private initializer implementations', async () => {
+  const { findings } = await scan({
+    'src/state.ts': `export const state = ((a: boolean, b: boolean) => { if (a) return 1; if (b) return 2; })(true, true);`,
+  });
+  assert.equal(findings.filter(({ ruleId }) => ruleId === 'SOLID-I05').length, 0);
+});
+
+test('D04 ignores graph-excluded import targets when instability threshold is zero', () => {
+  const headIR = {
+    files: [
+      { path: 'src/service.ts', imports: [{ specifier: './skip.test.js', resolvedPath: 'src/skip.test.ts', line: 1 }] },
+      { path: 'src/skip.test.ts', isTest: true, imports: [] },
+      ...Array.from({ length: 5 }, (_, index) => ({
+        path: `src/consumer${index}.ts`, imports: [{ specifier: './service.js', resolvedPath: 'src/service.ts', line: 1 }],
+      })),
+    ],
+  };
+  assert.doesNotThrow(() => dipStableDependenciesRule.evaluate({
+    headIR,
+    config: { thresholds: { stableFanIn: 5, instabilityThreshold: 0 } },
+  }));
 });
 
 test('I03 distinguishes calls, references, forwarding, field counts and shared role bridges', async () => {
@@ -121,7 +170,13 @@ test('D04 exposes both graph cutoff sides, contributing edges and zero-edge leaf
   const { findings } = await scan(files);
   const d04 = findings.filter(({ ruleId }) => ruleId === 'SOLID-D04');
   assert.equal(d04.length, 0, 'zero-outgoing-edge leaf must have instability 0 and remain below target cutoff');
-  const graph = { ...files, 'src/volatile.ts': `import './a.js'; import './b.js'; import './c.js'; import './d.js'; export const v = 1;` };
+  const graph = {
+    ...files,
+    'src/h.ts': 'export const h = 1;',
+    'src/i.ts': 'export const i = 1;',
+    'src/j.ts': 'export const j = 1;',
+    'src/volatile.ts': `import './a.js'; import './b.js'; import './c.js'; import './d.js'; import './h.js'; import './i.js'; import './j.js'; export const v = 1;`,
+  };
   const linked = await scan({ ...graph, 'src/source.ts': `import { sdk } from './leaf.js'; import './volatile.js'; export const value = sdk;` });
   const finding = linked.findings.find(({ ruleId }) => ruleId === 'SOLID-D04');
   assert.ok(finding, 'qualifying source to volatile target should report');
@@ -132,6 +187,12 @@ test('D04 exposes both graph cutoff sides, contributing edges and zero-edge leaf
     assert.equal(finding.metrics.targetInstabilityMinimum, 0.7);
     assert.ok(finding.evidence.some((line) => line.includes('->')));
   }
+  const targetFanInTwo = await scan({
+    ...graph,
+    'src/source.ts': `import { sdk } from './leaf.js'; import './volatile.js'; export const value = sdk;`,
+    'src/a.ts': `import './source.js'; import './volatile.js'; export const a = 1;`,
+  });
+  assert.ok(targetFanInTwo.findings.some(({ ruleId, metrics }) => ruleId === 'SOLID-D04' && metrics.targetFanIn === 2));
   const lowFanInFiles = { ...graph };
   delete lowFanInFiles['src/e.ts'];
   const lowFanIn = await scan(lowFanInFiles, {
@@ -146,6 +207,7 @@ test('D04 exposes both graph cutoff sides, contributing edges and zero-edge leaf
   assert.equal(highSourceInstability.findings.filter(({ ruleId }) => ruleId === 'SOLID-D04').length, 0);
   const highTargetFanIn = await scan({
     ...graph,
+    'src/source.ts': `import { sdk } from './leaf.js'; import './volatile.js'; export const value = sdk;`,
     'src/a.ts': `import './source.js'; import './volatile.js'; export const a = 1;`,
     'src/b.ts': `import './source.js'; import './volatile.js'; export const b = 1;`,
   });

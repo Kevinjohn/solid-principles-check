@@ -127,7 +127,8 @@ function isBooleanBindingElement(param, element, sourceFile, index) {
     const type = checker.getTypeOfSymbolAtLocation(symbol, element.name);
     if (type.flags & (ts.TypeFlags.Boolean | ts.TypeFlags.BooleanLiteral)) return true;
     if (type.isUnion?.() && type.types.length > 0 && type.types.every((part) =>
-      part.flags & (ts.TypeFlags.Boolean | ts.TypeFlags.BooleanLiteral | ts.TypeFlags.Undefined | ts.TypeFlags.Null))) {
+      part.flags & (ts.TypeFlags.Boolean | ts.TypeFlags.BooleanLiteral | ts.TypeFlags.Undefined | ts.TypeFlags.Null)) &&
+      type.types.some((part) => part.flags & (ts.TypeFlags.Boolean | ts.TypeFlags.BooleanLiteral))) {
       return type.types.some((part) => part.flags & (ts.TypeFlags.Boolean | ts.TypeFlags.BooleanLiteral));
     }
   }
@@ -141,7 +142,10 @@ function isBooleanBindingElement(param, element, sourceFile, index) {
   }
   const booleanType = (type) => type?.kind === ts.SyntaxKind.BooleanKeyword ||
     (type && ts.isLiteralTypeNode(type) && [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(type.literal.kind));
-  return Boolean(memberType && (booleanType(memberType) || (ts.isUnionTypeNode(memberType) && memberType.types.some(booleanType))));
+  return Boolean(memberType && (booleanType(memberType) || (ts.isUnionTypeNode(memberType) &&
+    memberType.types.some(booleanType) && memberType.types.every((part) => booleanType(part) ||
+      part.kind === ts.SyntaxKind.UndefinedKeyword ||
+      (ts.isLiteralTypeNode(part) && part.literal.kind === ts.SyntaxKind.NullKeyword)))));
 }
 
 export function extractParamSpecs(parameters, sourceFile) {
@@ -168,7 +172,7 @@ export function extractParamSpecs(parameters, sourceFile) {
     } else if (ts.isObjectBindingPattern(param.name) || ts.isArrayBindingPattern(param.name)) {
       const destructuredReads = [];
       const localBindingNames = [];
-      const booleanBindingNames = [];
+      const booleanBindingSpecs = [];
       let isRestDestructured = false;
       for (const [elementIndex, el] of param.name.elements.entries()) {
         if (!ts.isBindingElement(el)) continue;
@@ -180,7 +184,11 @@ export function extractParamSpecs(parameters, sourceFile) {
           destructuredReads.push(propName);
           if (ts.isIdentifier(el.name)) {
             localBindingNames.push(el.name.text);
-            if (isBooleanBindingElement(param, el, sourceFile, elementIndex)) booleanBindingNames.push(el.name.text);
+            if (isBooleanBindingElement(param, el, sourceFile, elementIndex)) {
+              const bindingSpec = { name: el.name.text, isBoolean: true };
+              Object.defineProperty(bindingSpec, 'declaration', { value: el });
+              booleanBindingSpecs.push(bindingSpec);
+            }
           }
         }
       }
@@ -193,7 +201,7 @@ export function extractParamSpecs(parameters, sourceFile) {
         isDestructured: true,
         destructuredReads,
         localBindingNames,
-        booleanBindingNames,
+        booleanBindingSpecs,
         isRestDestructured,
       });
     }
@@ -537,6 +545,7 @@ function recordParamAndImportUsage(node, sourceFile, state, shadowed) {
 
   if (ts.isIdentifier(node) && !shadowed.has(node.text)) {
     const spec = state.typedParamMap.get(node.text);
+    const bindingSpec = state.booleanBindingMap.get(node.text);
     const parent = node.parent;
     const isPropertyName = (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) &&
       parent.name === node;
@@ -554,6 +563,9 @@ function recordParamAndImportUsage(node, sourceFile, state, shadowed) {
       } else if (!(ts.isPropertyAccessExpression(parent) && parent.expression === node)) {
         state.paramForwarded.add(node.text);
       }
+    }
+    if (bindingSpec && sameBinding(node, bindingSpec.declaration, state) && isBranchCondition(node)) {
+      state.branchFlags.add(node.text);
     }
   }
 
@@ -590,9 +602,8 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     paramMemberReads: new Map(paramSpecs.map((p) => [p.name, new Set(p.destructuredReads ?? [])])),
     paramMemberAccesses: new Map(paramNames.map((name) => [name, []])),
     paramForwarded: new Set(paramSpecs.filter((p) => p.isRestDestructured).map((p) => p.name)),
-    typedParamMap: new Map(paramSpecs.flatMap((p) => [
-      [p.name, p], ...(p.booleanBindingNames ?? []).map((name) => [name, { ...p, name, isBoolean: true }]),
-    ])),
+    typedParamMap: new Map(paramSpecs.map((p) => [p.name, p])),
+    booleanBindingMap: new Map(paramSpecs.flatMap((p) => p.booleanBindingSpecs ?? []).map((spec) => [spec.name, spec])),
     paramBindingNames,
     importedBindingSet,
     importByBinding,

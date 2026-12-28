@@ -477,7 +477,7 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
       isConstructor: false,
       isTypeGuard: isTypeGuardFunction(fnNode),
       branchFlags: bodyInfo.branchFlags,
-      booleanParamCount: paramSpecs.filter((p) => p.isBoolean).length,
+      booleanParamCount: paramSpecs.reduce((count, p) => count + Number(p.isBoolean) + (p.booleanBindingSpecs?.length ?? 0), 0),
       positionalParamCount: paramSpecs.filter((p) => !p.isDestructured).length,
       params: paramSpecs.map((spec, idx) => ({
         ...spec,
@@ -531,7 +531,7 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
     if (ts.isCallExpression(expr)) {
       const callee = unwrapTypeExprs(expr.expression);
       if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) {
-        analyzeTopLevelFunction(callee, ownerName, startPos, endPos, isExported);
+        analyzeTopLevelFunction(callee, ownerName, startPos, endPos, false);
         return;
       }
       analyzeCallCallbacks(expr, ownerName, isExported);

@@ -101,7 +101,7 @@ function buildFunctionEntry({
     isConstructor,
     isTypeGuard,
     branchFlags: bodyInfo.branchFlags,
-    booleanParamCount: paramSpecs.filter((p) => p.isBoolean).length,
+    booleanParamCount: paramSpecs.reduce((count, p) => count + Number(p.isBoolean) + (p.booleanBindingSpecs?.length ?? 0), 0),
     positionalParamCount: paramSpecs.filter((p) => !p.isDestructured).length,
     params: paramSpecs.map((spec, idx) => ({
       ...spec,
