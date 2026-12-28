@@ -11,7 +11,7 @@ const JS_TO_TS_SWAPS = [
   ['.jsx', ['.tsx', '.jsx']],
 ];
 
-function probeCandidate(rawTarget, repoFileSet) {
+export function probeCandidate(rawTarget, repoFileSet) {
   const normalized = normalizePath(rawTarget);
   const cleaned = normalized.replace(/\/+$/, '');
   if (cleaned === '.' || cleaned === '') {

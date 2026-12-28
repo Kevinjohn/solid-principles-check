@@ -251,19 +251,24 @@ test('CLI retains exact finding location and failing exit for an unusual POSIX p
   assert.ok(report.findings.some((finding) => finding.ruleId === 'SOLID-L01' && finding.file === file && finding.line === 3));
 });
 
-test('public API reports a literal POSIX backslash source as an incomplete required omission', async (t) => {
+test('public API preserves a literal POSIX backslash source and its finding location', async (t) => {
   if (process.platform === 'win32') return t.skip('Windows filenames cannot contain a literal backslash.');
   const { root, git } = await fixture(t);
   const file = 'odd\\tail.ts';
-  await fs.writeFile(path.join(root, file), 'export const value = 1;\n');
+  await fs.writeFile(path.join(root, file), [
+    'export interface Port { run(): void; }',
+    'export class Refusal implements Port {',
+    '  run() { throw new Error("Unsupported"); }',
+    '}',
+  ].join('\n'));
   git('add', '.'); git('commit', '-qm', 'literal backslash path');
 
-  const result = await checkSolid({ repoRoot: root, scanAll: true, failOn: 'none' });
-  assert.equal(result.analysisStatus, 'incomplete');
-  assert.equal(result.exitCode, 2);
-  assert.ok(result.coverage.omissions.some((item) =>
-    item.file === file && item.reason === 'posix-backslash-path-unsupported' && item.required === true));
-  assert.equal(result.coverage.head.analyzed.includes(file), false);
+  const result = await checkSolid({ repoRoot: root, scanAll: true, failOn: 'error' });
+  assert.equal(result.analysisStatus, 'complete');
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.findings.some((item) => item.ruleId === 'SOLID-L01' && item.file === file && item.line === 3));
+  assert.equal(result.coverage.omissions.some((item) => item.file === file), false);
+  assert.equal(result.coverage.head.analyzed.includes(file), true);
 });
 
 test('only an actual non-repository permits explicit full scan fallback', async (t) => {
