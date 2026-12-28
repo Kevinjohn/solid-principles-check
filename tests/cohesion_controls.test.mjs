@@ -78,8 +78,8 @@ test('S01 shared state connects groups while stateless methods do not create a c
 test('S02 equal bucket replacement and local wrappers do not claim new recognized growth', async () => {
   const before = `import Db from 'pg'; import Http from 'axios'; import Fs from 'node:fs';
 export function run() { return [Db, Http, Fs]; }`;
-  const after = `import Db from 'mysql2'; import Http from 'axios'; import Fs from 'node:fs';
-export function run() { return [Db, Http, Fs]; }`;
+  const after = `import Db from 'pg'; import Http from 'axios'; import Ui from 'react';
+export function run() { return [Db, Http, Ui]; }`;
   const result = await scan({ 'src/service.ts': before }, { 'src/service.ts': after });
   assert.equal(result.findings.filter(({ ruleId }) => ruleId === 'SOLID-S02').length, 0);
   const wrapper = await scan({
@@ -113,13 +113,20 @@ test('S04 includes executable branches in the function and reports line growth a
   assert.ok(s04[0].message.includes('80 code lines'));
 });
 
-test('S04 reports executable-line growth when the function remains at the same complexity', async () => {
+test('S04 reports an existing risky function growing from 80 to 81 executable lines at flat complexity', async () => {
   const fn = (filler) => `export function work(value) {\n${Array.from({ length: 11 }, (_, i) => `if (value === ${i}) value++;`).join('\n')}\n${Array.from({ length: filler }, (_, i) => `value += ${i};`).join('\n')}\nreturn value;\n}`;
-  const result = await scan({ 'src/work.ts': fn(67) }, { 'src/work.ts': fn(68) });
+  const result = await scan({ 'src/work.ts': fn(68) }, { 'src/work.ts': fn(69) });
   const s04 = result.findings.find(({ ruleId, symbol }) => ruleId === 'SOLID-S04' && symbol === 'work');
   assert.ok(s04);
   assert.equal(s04.metrics.complexity, 12);
-  assert.ok(s04.metrics.codeLines >= 80);
+  assert.equal(s04.metrics.codeLines, 81);
+  assert.equal(s04.previousMetrics.codeLines, 80);
+  assert.equal(s04.previousMetrics.complexity, 12);
+  assert.equal(s04.metrics.baseCodeLines, 80);
+  assert.equal(s04.metrics.baseComplexity, 12);
+  assert.equal(s04.metrics.complexityChange, 0);
+  assert.equal(s04.metrics.codeLineChange, 1);
+  assert.match(s04.message, /from 80 to 81 code lines \(\+1\) and complexity 12 to 12 \(\+0\)/);
 });
 
 test('S05 names constructor parameters and exposes unresolved local imports alongside distinct resolved imports', async () => {

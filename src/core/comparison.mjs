@@ -106,6 +106,25 @@ function transition(item, prior) {
   const moreOptional = item.ruleId === 'SOLID-I04' &&
     (metricChange > 0 || item.metrics.optionalMethods > prior.metrics.optionalMethods);
   if (!promoted && !longer && !moreOptional && !(metricChange >= (item.worseningMinDelta ?? 1))) return null;
+  if (item.ruleId === 'SOLID-S04' && prior.metrics && item.metrics) {
+    const complexityChange = item.metrics.complexity - prior.metrics.complexity;
+    const codeLineChange = item.metrics.codeLines - prior.metrics.codeLines;
+    const signed = (value) => `${value >= 0 ? '+' : ''}${value}`;
+    return {
+      ...item,
+      delta: 'worsened',
+      previousTier: prior.tier,
+      previousMetrics: prior.metrics,
+      metrics: {
+        ...item.metrics,
+        baseCodeLines: prior.metrics.codeLines,
+        baseComplexity: prior.metrics.complexity,
+        codeLineChange,
+        complexityChange,
+      },
+      message: `${item.message} Compared with base, it changed from ${prior.metrics.codeLines} to ${item.metrics.codeLines} code lines (${signed(codeLineChange)}) and complexity ${prior.metrics.complexity} to ${item.metrics.complexity} (${signed(complexityChange)}).`,
+    };
+  }
   return { ...item, delta: 'worsened', previousTier: prior.tier, previousMetrics: prior.metrics ?? null };
 }
 
