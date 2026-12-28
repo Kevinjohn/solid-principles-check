@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_POLL_MS = 250;
+const EXPECTED_TYPESCRIPT_VERSION = '5.9.3';
 
 function runPnpmInstall(actionPath, runInstaller) {
   return new Promise((resolve, reject) => {
@@ -25,14 +26,8 @@ function defaultInstaller(actionPath, callback) {
   child.once('close', (code) => callback(null, code));
 }
 
-function isSupportedTypeScriptVersion(version, range) {
-  const parsed = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version);
-  const floor = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(range);
-  if (!parsed || !floor) return false;
-  const [, major, minor, patch] = parsed.map(Number);
-  const [, floorMajor, floorMinor, floorPatch] = floor.map(Number);
-  if (major !== floorMajor || major !== 5) return false;
-  return minor > floorMinor || (minor === floorMinor && patch >= floorPatch);
+function isSupportedTypeScriptVersion(version, expected) {
+  return /^\d+\.\d+\.\d+$/.test(version) && version === expected && expected === EXPECTED_TYPESCRIPT_VERSION;
 }
 
 async function validateInstalledTypeScript(actionPath) {
@@ -45,11 +40,40 @@ async function validateInstalledTypeScript(actionPath) {
     throw new Error(`Could not read the installed TypeScript package: ${error.message}`);
   }
   const manifest = JSON.parse(await fs.readFile(path.join(actionPath, 'package.json'), 'utf8'));
-  const range = manifest.dependencies?.typescript;
-  if (!isSupportedTypeScriptVersion(installed.version, range)) {
-    throw new Error(`Installed TypeScript ${installed.version} does not satisfy the Action dependency ${range ?? '(missing)'}.`);
+  const expected = manifest.dependencies?.typescript;
+  if (!isSupportedTypeScriptVersion(installed.version, expected)) {
+    throw new Error(`Installed TypeScript ${installed.version} does not match the exact Action dependency ${expected ?? '(missing)'}.`);
   }
   return installed.version;
+}
+
+async function validateReadyState(actionPath, readyPath) {
+  const markerVersion = (await fs.readFile(readyPath, 'utf8')).trim();
+  const installedVersion = await validateInstalledTypeScript(actionPath);
+  if (markerVersion !== installedVersion) {
+    throw new Error(`Action dependency ready marker ${markerVersion || '(empty)'} does not match installed TypeScript ${installedVersion}.`);
+  }
+  return installedVersion;
+}
+
+async function reclaimDeadOwnerLock(lockPath, ownerText) {
+  const currentOwner = await fs.readFile(path.join(lockPath, 'owner'), 'utf8').catch(() => null);
+  if (currentOwner !== ownerText) return false;
+  const stalePath = `${lockPath}.stale-${process.pid}-${Date.now()}`;
+  try {
+    await fs.rename(lockPath, stalePath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  const movedOwner = await fs.readFile(path.join(stalePath, 'owner'), 'utf8').catch(() => null);
+  if (movedOwner !== ownerText) {
+    const lockExists = await fs.access(lockPath).then(() => true, () => false);
+    if (!lockExists) await fs.rename(stalePath, lockPath).catch(() => {});
+    return false;
+  }
+  await fs.rm(stalePath, { recursive: true, force: true });
+  return true;
 }
 
 export async function ensureActionDependencies({
@@ -73,19 +97,17 @@ export async function ensureActionDependencies({
       if (ownsLock) await fs.rm(lockPath, { recursive: true, force: true });
       if (error.code !== 'EEXIST') throw error;
       const lockOwner = await fs.readFile(path.join(lockPath, 'owner'), 'utf8').catch(() => '');
-      const ownerPid = Number(lockOwner.trim());
+      const ownerPid = Number(lockOwner.trim().split(/\s+/, 1)[0]);
       if (Number.isInteger(ownerPid) && ownerPid > 0) {
         let ownerIsAlive = true;
         try { process.kill(ownerPid, 0); } catch (ownerError) { ownerIsAlive = ownerError.code === 'EPERM'; }
         if (!ownerIsAlive) {
-          const stalePath = `${lockPath}.stale-${process.pid}`;
-          await fs.rename(lockPath, stalePath).then(() => fs.rm(stalePath, { recursive: true, force: true })).catch(() => {});
+          await reclaimDeadOwnerLock(lockPath, lockOwner);
           continue;
         }
       }
       try {
-        await fs.access(readyPath);
-        const version = await validateInstalledTypeScript(actionPath);
+        const version = await validateReadyState(actionPath, readyPath);
         return { status: 'ready', version };
       } catch (readyError) {
         if (readyError.code !== 'ENOENT' && !String(readyError.message).startsWith('Could not read')) throw readyError;
@@ -99,8 +121,7 @@ export async function ensureActionDependencies({
 
   try {
     try {
-      await fs.access(readyPath);
-      const version = await validateInstalledTypeScript(actionPath);
+      const version = await validateReadyState(actionPath, readyPath);
       return { status: 'ready', version };
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
