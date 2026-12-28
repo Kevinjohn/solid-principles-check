@@ -4,8 +4,8 @@ export const RULES_DOC_BASE_URL = 'https://github.com/Kevinjohn/solid-principles
 
 export const RULE_GUIDES = Object.freeze({
   'SOLID-S01': {
-    why: 'When a class contains methods that touch completely disjoint sets of fields, changes for one actor risk breaking or bloating an unrelated actor.',
-    fix: 'Split each disconnected state-and-behavior cluster into its own focused class or module.',
+    why: 'Groups of methods connected by state, calls or imports may serve different callers. Shared logging alone is weak evidence of a shared responsibility.',
+    fix: 'Check which callers change together before separating groups. Keep intentional coordinators together.',
     badExample: `class OrderManager {
   db; mailer;
   saveOrder(o) { return this.db.insert(o); }
@@ -16,7 +16,7 @@ class OrderNotifier { constructor(mailer) { this.mailer = mailer; } sendReceipt(
     exceptions: 'Small facade/coordinator classes whose explicit job is delegating across collaborators, or pure data-holder DTOs. This abbreviated sketch is illustrative and does not meet the detector’s evidence threshold by itself.',
   },
   'SOLID-S02': {
-    why: 'A single file importing across DB, HTTP, FS, and UI concerns mixes transport, persistence, and domain rules, making unit tests require heavy mocks.',
+    why: 'Direct use of several recognized infrastructure categories can force a test to set up unrelated dependencies. The default threshold is three categories.',
     fix: 'Keep domain logic pure and move I/O adapters (HTTP handlers, DB queries, file readers) to separate boundary files.',
     badExample: `import fs from 'node:fs';
 import express from 'express';
@@ -27,7 +27,7 @@ import pg from 'pg';
     exceptions: 'Composition roots, CLI entrypoints, bootstrap files, and end-to-end test harnesses. The sketch shows concern categories, while a detector fixture must provide live imports and references.',
   },
   'SOLID-S03': {
-    why: 'A rapidly growing file crossing 500 code lines is often accumulating multiple responsibilities before anyone notices.',
+    why: 'By default a new file needs 500 code lines. An existing file needs at least 500 lines and 20% growth. A full scan prompts at 1,000 lines. These are reading costs, not evidence of unrelated responsibilities.',
     fix: 'Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.',
     badExample: `// 600-line service.ts that grew +120 lines in one PR with validation, persistence, and email templates`,
     goodExample: `// Extract emailTemplates.ts and orderValidator.ts while keeping service.ts focused on orchestration`,
@@ -47,7 +47,7 @@ import pg from 'pg';
     exceptions: 'Compact table-driven parsers or state machines where splitting destroys readability. The abbreviated sketch does not satisfy the size and complexity thresholds, so it cannot demonstrate a detector result.',
   },
   'SOLID-S05': {
-    why: 'A class constructor with >=7 injected collaborators or a non-composition file with >=15 local runtime imports is usually acting as a God orchestrator.',
+    why: 'Seven constructor parameters or fifteen distinct resolved local runtime dependencies can make setup harder. A parameter count cannot tell whether the parameters are injected services.',
     fix: 'Group related collaborators behind a cohesive domain service or split the workflow into smaller pipeline stages.',
     badExample: `class CheckoutService {
   constructor(cart, tax, promo, shipping, billing, fraud, audit, mailer) {}
@@ -58,7 +58,7 @@ import pg from 'pg';
     exceptions: 'Explicit composition roots, DI containers, CLI routers, and barrel index files. The abbreviated constructor demonstrates the idea but is not a detector-threshold fixture.',
   },
   'SOLID-S06': {
-    why: 'A functional module exporting unrelated clusters of functions with zero shared local calls or imports acts as a grab-bag "utils" dumping ground.',
+    why: 'Several groups of exported functions may serve different clients. The checker uses shared imports and traced calls, so dynamic connections can be missing.',
     fix: 'Split unrelated exported function clusters into topic-focused modules (e.g., dateFormatting.ts vs cryptoTokens.ts).',
     badExample: `// helpers.ts
 export function formatInvoiceDate(d) { ... }
@@ -85,7 +85,7 @@ function totalArea(shapes: Shape[]) { return shapes.reduce((s, x) => s + x.area(
     exceptions: 'Boundary serializers, error-to-HTTP mappers, or AST node visitors traversing a closed language grammar.',
   },
   'SOLID-O03': {
-    why: 'Domain logic branching on concrete vendor names ("stripe", "s3", "postgres", "sqlite") forces business files to change whenever a provider is added.',
+    why: 'Selecting between infrastructure dependencies inside a service can force business logic to change whenever a new option appears. A provider name on its own is insufficient evidence.',
     fix: 'Define a narrow port (e.g., StoragePort) and select the concrete adapter once in your composition root or factory.',
     badExample: `if (driver === 's3') await uploadS3(file);
 else if (driver === 'gcs') await uploadGcs(file);
@@ -105,7 +105,7 @@ interface WritableStore extends ReadableStore { write(row: Row): void; }`,
     exceptions: 'Unimplemented test stubs in test directories (already skipped by default).',
   },
   'SOLID-L02': {
-    why: 'Suppressing type errors (@ts-expect-error, @ts-ignore, or `as any`) inside an override hides incompatible parameter or return types from callers.',
+    why: 'A suppressed TS2416 diagnostic can hide an incompatible override from callers. An unrelated cast or a suppression inside the method body does not establish a signature mismatch.',
     fix: 'Align the subclass signature with the base contract or redesign the base type to express the real variance.',
     badExample: `class StrictCache extends BaseCache {
   // @ts-expect-error incompatible return type
@@ -170,14 +170,14 @@ class WebhookOnlyChannel implements WebhookSender {
   },
   'SOLID-I02': {
     why: 'Accepting a wide service/interface/context object while using only 1-2 members couples the function to unrelated changes and bloats test setup.',
-    fix: 'Narrow the parameter type to only the members used (e.g., `Pick<AppContext, "logger" | "clock">` or a focused port).',
+    fix: 'Check all callers, destructuring, and escapes before narrowing the parameter. If the object is forwarded intact, keep the full type until its downstream use is known.',
     badExample: `function formatGreeting(ctx: AppContext) { return \`Hi \${ctx.currentUser.name}\`; }`,
     goodExample: `function formatGreeting(user: { name: string }) { return \`Hi \${user.name}\`; }`,
     exceptions: 'Framework middleware signatures (e.g., Express/Adonis HttpContext) where the signature is fixed by the framework.',
   },
   'SOLID-I03': {
-    why: 'Exported interfaces with >= 10 methods force every implementer and mock to absorb unrelated capabilities.',
-    fix: 'Split along the caller-usage roles reported by solid-principles-check (e.g., separate ReadPort, WritePort, and AdminPort).',
+    why: 'An exported contract with ten or more methods can increase test setup. Caller groups are evidence from recognized typed uses and can be incomplete.',
+    fix: 'Compare each reported group with the real consumers before extracting a narrower role. Without caller evidence, review the width only.',
     badExample: `export interface AccountPort {
   findById(); list(); create(); update(); delete();
   suspend(); restore(); impersonate(); auditLog(); exportCsv();
@@ -206,14 +206,14 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
     exceptions: 'Declarative configuration option bags (data DTOs without behavioral methods).',
   },
   'SOLID-I05': {
-    why: 'Public functions taking >=2 boolean control flags or >=6 positional parameters hide multiple behaviors behind cryptic call sites (`run(x, true, false, true)`).',
+    why: 'Two boolean flags used in branches or six positional parameters can make call sites hard to read. A signature made up entirely of recognized coordinates is exempt from the positional check.',
     fix: 'Split distinct modes into named functions or accept a clearly typed options object.',
     badExample: `export function exportUsers(orgId: string, includeDeleted: boolean, maskEmails: boolean, dryRun: boolean) {}`,
     goodExample: `export function exportUsers(orgId: string, options: ExportUsersOptions = {}) {}`,
     exceptions: 'Low-level mathematical, graphics, or coordinate functions with natural positional arguments.',
   },
   'SOLID-D01': {
-    why: 'Runtime circular dependencies cause undefined imports, fragile module initialization order, and tangled architectural boundaries.',
+    why: 'Eager cycles can expose partly initialized modules. A cycle does not guarantee a runtime failure, and a deferred import alone cannot establish one.',
     fix: 'Extract the shared types or helper contract into a lower-level module that both sides depend on, or invert one edge via dependency injection.',
     badExample: `// auth.ts imports users.ts, and users.ts imports auth.ts at runtime`,
     goodExample: `// auth.ts and users.ts both depend on identityTypes.ts; composition root wires collaborators`,
@@ -239,10 +239,10 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
     exceptions: 'Factories, adapter modules, and composition roots.',
   },
   'SOLID-D04': {
-    why: 'When a heavily imported stable module starts depending on a volatile leaf module, changes in the leaf ripple across the whole codebase.',
-    fix: 'Invert the dependency: define a small interface/callback in the stable module and have the leaf implement or register with it.',
-    badExample: `// core/ir.ts (imported by 20 files) starts importing reporters/markdown.ts`,
-    goodExample: `// reporters/markdown.ts imports core/ir.ts; core/ir.ts stays leaf-free`,
+    why: 'Instability is outgoing dependencies divided by incoming plus outgoing dependencies. By default the source has at least five callers and instability at most 0.35. The target has at most two callers and instability at least 0.7. This measures the local graph, not historical change frequency.',
+    fix: 'Check the listed edges and their direction. If consumers depend on unnecessary details, move the shared contract to a separate module or inject a callback.',
+    badExample: `// core/ir.ts (20 callers) imports reporters/markdown.ts (one caller, four dependencies)`,
+    goodExample: `// reporters/markdown.ts imports core/ir.ts; core/ir.ts no longer depends on the formatter`,
     exceptions: 'Intentional top-level facades or entrypoints.',
   },
   'SOLID-D05': {
@@ -338,7 +338,7 @@ export function renderRulesMarkdown() {
     '- **Signal (`note`):** An advisory question for the reviewer. Signals never set the mechanical failure threshold.',
     '',
     'Run `solid-principles-check explain <RULE-ID>` in your terminal at any time to view any rule offline.',
-    'Executable project examples for all 25 rules are covered in `tests/project_examples.test.mjs`; each asserts its exact finding identity and matched controls.',
+    'Run `node --test tests/project_examples.test.mjs` in a checkout after `pnpm install --frozen-lockfile` for executable examples of all 25 checks. Each has a trigger, a near miss and a correction. The short sketches below illustrate design choices. They can omit imports, history or threshold-sized code and do not establish equivalent runtime behavior.',
     '',
     '---',
   ];
@@ -360,10 +360,10 @@ export function renderRulesMarkdown() {
         `- **Anti-dogma exceptions:** ${guide.exceptions}`,
         '',
         '```ts',
-        '// Before (problematic)',
+        '// Example before a change',
         guide.badExample,
         '',
-        '// After (clean)',
+        '// Possible change',
         guide.goodExample,
         '```',
       );

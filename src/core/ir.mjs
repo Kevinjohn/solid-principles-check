@@ -18,7 +18,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'Mixed Architectural Concerns',
-    shortDescription: 'File imports across multiple distinct architectural concern buckets (e.g. DB, HTTP, FS, UI).',
+    shortDescription: 'File uses runtime imports from several recognized categories such as databases, HTTP, file systems and UI.',
   },
   'SOLID-S03': {
     id: 'SOLID-S03',
@@ -26,7 +26,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'Seam-Size Growth Prompt',
-    shortDescription: 'Touched file crossed the seam-size prompt threshold with substantial PR growth.',
+    shortDescription: 'File meets the growth or new-file threshold in a comparison, or the higher size threshold in a full scan.',
   },
   'SOLID-S04': {
     id: 'SOLID-S04',
@@ -34,7 +34,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'Oversized Complex Function or Method',
-    shortDescription: 'Function or method exceeds both code-line and cyclomatic complexity thresholds, suggesting tangled responsibilities.',
+    shortDescription: 'Function or method meets both the code-line and cyclomatic complexity thresholds.',
   },
   'SOLID-S05': {
     id: 'SOLID-S05',
@@ -42,7 +42,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'High Dependency Fan-Out / God Orchestrator',
-    shortDescription: 'Class constructor injects too many collaborators or non-composition module imports too many local modules.',
+    shortDescription: 'A wide constructor parameter list or many distinct resolved local runtime imports warrant a closer look.',
   },
   'SOLID-S06': {
     id: 'SOLID-S06',
@@ -74,7 +74,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'Hardcoded Concrete Provider / Driver Branching',
-    shortDescription: 'Business logic branches directly on hardcoded infrastructure/provider names (e.g. sqlite/pg/s3/stripe) instead of using an abstraction.',
+    shortDescription: 'A domain or service module branches on recognized provider names and uses distinct infrastructure dependencies.',
   },
   'SOLID-L01': {
     id: 'SOLID-L01',
@@ -89,8 +89,8 @@ export const RULE_CATALOG = Object.freeze({
     principle: 'L',
     tier: 'law',
     severity: 'error',
-    title: 'Contract Bypass Cast on Override',
-    shortDescription: 'Overriding or implementing method uses @ts-expect-error, @ts-ignore, or unsafe any casts to bypass contract compatibility.',
+    title: 'Suppressed Override Signature Mismatch',
+    shortDescription: 'Removing a suppression on an override exposes a TypeScript signature incompatibility (TS2416).',
   },
   'SOLID-L03': {
     id: 'SOLID-L03',
@@ -154,7 +154,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'Boolean Flag / Wide Positional Parameter List',
-    shortDescription: 'Public function accepts multiple boolean control flags or excessive positional parameters instead of focused operations.',
+    shortDescription: 'Public function branches on multiple boolean flags or takes a wide list of positional parameters.',
   },
   'SOLID-D01': {
     id: 'SOLID-D01',
@@ -162,7 +162,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'law',
     severity: 'error',
     title: 'Circular Dependency',
-    shortDescription: 'PR introduces a new runtime dependency edge that participates in a circular dependency cycle.',
+    shortDescription: 'A cycle of eager runtime dependencies exists in the inventory or gains a cyclic edge in a comparison.',
   },
   'SOLID-D02': {
     id: 'SOLID-D02',
@@ -186,7 +186,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'Stable-Dependencies Drift',
-    shortDescription: 'High-fan-in stable module newly depends on an unstable leaf module.',
+    shortDescription: 'A module with many callers and low dependency instability imports a module with high dependency instability and few callers.',
   },
   'SOLID-D05': {
     id: 'SOLID-D05',

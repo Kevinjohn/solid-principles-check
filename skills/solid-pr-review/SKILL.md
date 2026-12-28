@@ -29,7 +29,7 @@ pnpm exec solid-principles-check prepare --target . --all --out "$reports/invent
 
 Read `prepareContext.recommendedReviewMode` first.
 
-- `skip-clean` means there is no active mechanical finding requiring semantic review. Report the clean skip without a provider request or invented findings.
+- `skip-clean` means there is no active mechanical finding requiring semantic review. Report the skip without inventing findings or claiming that the design is sound.
 - `skip-unsupported` means the changed code has no supported mechanical adapter. Report the unsupported paths and make no semantic claim about them.
 - `skip-incomplete` means the mechanical analysis lacks required evidence. Stop and report the incomplete reasons. Do not treat this as clean or attempt to repair it with semantic review.
 - `single-pass` permits one review group.
@@ -37,7 +37,7 @@ Read `prepareContext.recommendedReviewMode` first.
 
 For eligible modes, review the mechanical findings, changed context, and affected evidence supplied in the bundle. Stay within `changedContext` paths. Cite only exact lines present in `sourceLines` or `diffExcerpt`. Do not bridge omitted hunks or infer evidence from a filename. State `omittedFiles`, `omittedLines`, unsupported paths, and any unreviewed shard in the report. Do not claim broader coverage than the bundle shows.
 
-Preparation includes up to 120 source lines and 3,500 characters per file. The built-in review payload is limited to 36,000 characters per request and at most four subsystem shards. A manual external reviewer may have different request limits. Treat every listed omission as unavailable evidence. The workflow that supplies this bundle should not also give an external reviewer a full project checkout unless the user explicitly authorizes that larger source disclosure.
+Preparation includes up to 120 source lines and 3,500 characters per file. Treat every listed omission as unavailable evidence. The workflow that supplies this bundle should not also give an external reviewer a full project checkout unless the user explicitly authorizes that larger source disclosure.
 
 Honor the top-level `reviewPolicy`, including disabled rule IDs, configured departures, and file-scoped inline ignores. Preserve every mechanical finding as provided. A semantic review cannot dismiss or rewrite mechanical findings, change `shouldFail`, or claim unsupported language was reviewed.
 
@@ -49,11 +49,11 @@ Honor the top-level `reviewPolicy`, including disabled rule IDs, configured depa
 4. Run a hostile verification pass on every candidate. Try to disprove it through intent, a local exception, complete caller evidence, closed-union behavior, or missing grounding. If working alone, perform a separate explicit adversarial pass. Keep unresolved candidates pending.
 5. Report dismissed candidates with short reasons when useful. Do not count a dismissal as a verified finding.
 
-The built-in provider retries a transient HTTP 429 or 5xx once, retries one malformed JSON response once with a correction instruction, and shares a 90-second deadline across the review. An external reviewer should state its own failures and limits. Neither retry success nor an empty candidate list proves full review when evidence was omitted.
+Report interrupted work, missing evidence and unresolved candidates explicitly. Account for each candidate once by its ID. A candidate with an unsupported citation must remain pending or be dismissed. No verified findings can mean the evidence was insufficient.
 
 ## Output contract
 
-Write an external review result distinct from mechanical and built-in review reports. Do not label it `reportType: "mechanical"`, `reportType: "preparation"`, or `reportType: "review"`.
+Write an external review result separately from the mechanical decision. Put verified and pending items in `findings` and disproved items in `dismissed`. Include the same fields for each candidate, and record any missing evidence in `omissions`. For a skip, keep both candidate arrays empty and explain the reason.
 
 ```json
 {
@@ -72,4 +72,4 @@ Each finding must include a stable ID, rule or principle, exact file and line ra
 
 ## Read-only and privacy rules
 
-Do not edit source, commit, push, create a PR comment, or request broader permissions. Send source excerpts only to a provider the user has authorized. The manual workflow accepts commits from the consumer repository. It sends selected evidence and trusted instructions to the provider and skips fork repositories. A missing provider secret skips the external step.
+Do not edit source, commit, push, create a PR comment, or request broader permissions. Use only the supplied bundle and trusted instructions. Do not retrieve a checkout, fetch missing lines, or send excerpts to another service. If any required input is unavailable, state which input is missing and stop.

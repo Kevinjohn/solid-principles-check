@@ -3,19 +3,19 @@
  * (O(V + E), zero JS recursion depth limits on large monorepos).
  */
 
-export function buildRuntimeGraph(ir, { skipTestsAndGenerated = true, eagerOnly = false } = {}) {
+export function buildRuntimeGraph(ir, { eagerOnly = false } = {}) {
   const adjacency = new Map();
   const fanInSets = new Map();
   const edgeLineMap = new Map();
 
   for (const file of ir.files) {
-    if (skipTestsAndGenerated && (file.isTest || file.isGenerated)) continue;
+    if (file.isTest || file.isGenerated) continue;
     if (!adjacency.has(file.path)) adjacency.set(file.path, new Set());
     if (!fanInSets.has(file.path)) fanInSets.set(file.path, new Set());
   }
 
   for (const file of ir.files) {
-    if (skipTestsAndGenerated && (file.isTest || file.isGenerated)) continue;
+    if (!adjacency.has(file.path)) continue;
     for (const imp of file.imports) {
       if (imp.isTypeOnly || !imp.resolvedPath || (eagerOnly && imp.isDeferred)) continue;
       if (!adjacency.has(imp.resolvedPath)) continue;

@@ -1,6 +1,6 @@
 # solid-principles-check
 
-Review TypeScript and JavaScript changes for architectural problems such as a new import cycle, an import across a forbidden layer, or a method that refuses a required operation. The checker compares Git snapshots and produces terminal, Markdown, JSON and SARIF reports. The mechanical check runs locally without a provider key.
+Review TypeScript and JavaScript changes for architectural problems such as a new import cycle, an import across a forbidden layer, or a method that refuses a required operation. The checker compares Git snapshots and produces terminal, Markdown, JSON and SARIF reports. The five commands run locally. Only the optional GitHub integration posts results.
 
 **Start in advisory mode.** This branch changes what can be reported or blocked. Calibrate it against changes your team has already reviewed before making it a required check. A zero exit alone does not establish that the project was fully analyzed.
 
@@ -63,11 +63,19 @@ The [25 checks](docs/RULES.md) use the TypeScript compiler and structural heuris
 
 ## Integrate with GitHub
 
-Use the [pinned workflow template](docs/ACTION.md). Supply the full reviewed checker SHA and fetch full history. Begin with `fail-on: 'none'`, `comment: 'false'` and `llm-review: 'false'`. Decide who may read retained reports. Enable comment permissions and SARIF upload separately if required.
+Use the [pinned workflow template](docs/ACTION.md). Supply the full reviewed checker SHA and fetch full history. Begin with `fail-on: 'none'` and `comment: 'false'`. Decide who may read retained reports. Enable comment permissions and SARIF upload separately if required.
 
-## Optional semantic review
+## Use the portable review skill
 
-`prepare` creates a source-bearing JSON bundle. `review` can send selected source lines, paths, findings and metadata to a configured service. Evaluate the [data scope and failure behavior](docs/CI-LLM-REVIEW.md) before enabling it. An automatic clean skip performs no provider request. A failed or partial review leaves the mechanical decision intact. Keep the bundle out of regular CI artifacts.
+Run `prepare` with the same scope as your check. To capture both reports from one comparison, use the following command.
+
+```sh
+reports=$(mktemp -d)
+pnpm exec solid-principles-check check --diff origin/main...HEAD --fail-on none \
+  --format json --out "$reports/check.json" --prepare-out "$reports/change.json"
+```
+
+`check.json` contains the mechanical decision. `change.json` also contains selected source lines and policy. Keep it out of ordinary CI artifacts. Give an authorized external agent the bundle, the checker commit SHA, the [skill](skills/solid-pr-review/SKILL.md) and its [rubrics](skills/solid-pr-review/rubrics.md) from that same revision. The skill accounts for omissions and returns a separate advisory review. The checker never starts an agent or transmits that bundle.
 
 ## Development
 
