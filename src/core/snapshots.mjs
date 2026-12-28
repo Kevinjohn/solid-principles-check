@@ -166,7 +166,9 @@ function uniqueOmissions(items) {
 
 async function loadOne({ scope, side, registry, configPath, failOnOverride, comparisonConfig }) {
   const commit = side === 'head' ? scope.headCommit : scope.baseCommit;
-  const treeBlobs = commit ? getTreeBlobsAtRef(scope.gitRoot, commit) : undefined;
+  const treeBlobs = side === 'head' && scope.headTree
+    ? scope.headTree
+    : commit ? getTreeBlobsAtRef(scope.gitRoot, commit) : undefined;
   const files = commit ? listFilesAtRef(scope.gitRoot, commit, [], '', treeBlobs) : scope.allFiles;
   let rawSources = new Map();
   let omissions = [];

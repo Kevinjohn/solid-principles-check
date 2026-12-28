@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   getGitRoot,
+  getTreeBlobsAtRef,
   isShallowRepo,
   listFilesAtRef,
   listGitVisibleFiles,
@@ -265,7 +266,8 @@ async function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignor
 
   const diffArgs = [baseCommit, headCommit];
   const meta = await collectDiffMetadata(gitRoot, diffArgs, targetPrefix);
-  const allFiles = listFilesAtRef(gitRoot, headCommit, ignorePatterns, targetPrefix);
+  const headTree = getTreeBlobsAtRef(gitRoot, headCommit, targetPrefix);
+  const allFiles = listFilesAtRef(gitRoot, headCommit, ignorePatterns, targetPrefix, headTree);
   const allFileSet = new Set(allFiles);
 
   const changedFiles = [...new Set(meta.changedFiles)]
@@ -286,6 +288,7 @@ async function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignor
     headRef: parsed.headRef,
     baseCommit,
     headCommit,
+    headTree,
     gitDiffArgs: diffArgs,
     allFiles,
     changedFiles,

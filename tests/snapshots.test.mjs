@@ -46,7 +46,7 @@ test('Git batches small sources by measured size and skips oversized blobs befor
   for (const [i, file] of names.entries()) assert.equal(result.sources.get(file), `export const value = ${i};`);
   const events = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const reads = events.filter(event => event.event === 'start' && event.argv.includes('cat-file'));
-  assert.deepEqual(reads.map(event => event.argv.at(-1)), ['--batch-check', '--batch']);
+  assert.deepEqual(reads.map(event => event.argv.at(-1)), ['--batch']);
 });
 
 test('loadSnapshots reads policy and source from selected refs, independent of dirty local config', async (t) => {

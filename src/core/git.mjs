@@ -116,21 +116,24 @@ export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPr
 
 export function getTreeBlobsAtRef(gitRoot, commitRef, targetPrefix = '') {
   const safeRef = validateRefName(commitRef);
-  const args = ['ls-tree', '-r', '-z', safeRef];
+  const args = ['ls-tree', '-r', '-l', '-z', safeRef];
   if (targetPrefix) args.push('--', targetPrefix.replace(/\/$/, ''));
   const out = runGit(gitRoot, args, { allowFailure: false });
   const blobs = new Map();
   for (const record of out.split('\0')) {
     const tab = record.indexOf('\t');
     if (tab < 0) continue;
-    const [mode, type, oid] = record.slice(0, tab).split(' ');
+    const [mode, type, oid, count] = record.slice(0, tab).split(/\s+/);
     const file = normalizePath(record.slice(tab + 1));
-    if (type === 'blob' && mode.startsWith('100')) blobs.set(file, oid);
+    if (type !== 'blob' || !mode.startsWith('100')) continue;
+    const size = Number(count);
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error(`Invalid git ls-tree size for ${file}.`);
+    blobs.set(file, { oid, size });
   }
   return blobs;
 }
 
-// Check sizes in bounded groups before reading blob contents. The body budget
+// Use sizes from the Git tree listing before reading blob contents. The budget
 // counts bytes actually returned by Git, including each header and delimiter.
 export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes = DEFAULT_MAX_FILE_BYTES, treeBlobs = undefined) {
   const sources = new Map();
@@ -145,9 +148,7 @@ export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes =
 
   const safeRef = validateRefName(commitRef);
   const blobs = treeBlobs ?? getTreeBlobsAtRef(gitRoot, safeRef);
-  const entries = relPaths.map((file) => [file, blobs.get(normalizePath(file))]).filter(([, oid]) => oid);
-  const present = new Set(entries.map(([file]) => file));
-  const missingFiles = relPaths.filter((file) => !present.has(file));
+  const missingFiles = [];
   const batchBytes = 16 * 1024 * 1024;
   const consume = (eligible) => {
     if (!eligible.length) return;
@@ -169,36 +170,30 @@ export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes =
       else sources.set(file, content.toString('utf8'));
     }
   };
-  const maxObjects = 8192;
-  for (let start = 0; start < entries.length; start += maxObjects) {
-    const group = entries.slice(start, start + maxObjects);
-    const input = group.map(([, oid]) => oid).join('\n') + '\n';
-    const headers = runGit(gitRoot, ['cat-file', '--batch-check'], { input }).trimEnd().split('\n');
-    let batch = [];
-    let bytes = 0;
-    for (const [i, [file, oid]] of group.entries()) {
-      const header = headers[i] ?? '';
-      const [returnedOid, type, count] = header.split(' ');
-      const size = Number(count);
-      if (returnedOid !== oid || type !== 'blob' || !Number.isSafeInteger(size) || size < 0) {
-        throw new Error(`Invalid git cat-file size response for ${file}.`);
-      }
-      if (size > maxFileBytes) {
-        skippedLargeFiles.push(file);
-        skippedLarge++;
-        continue;
-      }
-      const cost = header.length + size + 2;
-      if (bytes + cost > batchBytes) {
-        consume(batch);
-        batch = [];
-        bytes = 0;
-      }
-      batch.push([file, oid, size]);
-      bytes += cost;
+  let batch = [];
+  let bytes = 0;
+  for (const file of relPaths) {
+    const blob = blobs.get(normalizePath(file));
+    if (!blob) {
+      missingFiles.push(file);
+      continue;
     }
-    consume(batch);
+    const { oid, size } = blob;
+    if (size > maxFileBytes) {
+      skippedLargeFiles.push(file);
+      skippedLarge++;
+      continue;
+    }
+    const cost = `${oid} blob ${size}`.length + size + 2;
+    if (batch.length >= 8192 || bytes + cost > batchBytes) {
+      consume(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push([file, oid, size]);
+    bytes += cost;
   }
+  consume(batch);
 
   return { sources, skippedLarge, skippedBinary, skippedLargeFiles, skippedBinaryFiles, missingFiles };
 }
