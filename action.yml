@@ -72,7 +72,7 @@ outputs:
     description: 'Number of active rule-tier mechanical findings.'
     value: ${{ steps.run.outputs.rules }}
   signals:
-    description: 'Number of active advisory design review signals.'
+    description: 'Number of active mechanical advisory design signals.'
     value: ${{ steps.run.outputs.signals }}
   suppressed:
     description: 'Number of findings suppressed by documented departures.'
@@ -80,12 +80,21 @@ outputs:
   resolved:
     description: 'Number of pre-existing SOLID findings eliminated by this PR.'
     value: ${{ steps.run.outputs.resolved }}
+  analysis-status:
+    description: 'Mechanical analysis status: complete, incomplete, or unsupported.'
+    value: ${{ steps.run.outputs.analysis_status }}
+  exit-code:
+    description: 'Original mechanical exit code: 0, 1, or 2.'
+    value: ${{ steps.run.outputs.exit_code }}
   should-fail:
     description: 'Whether the configured fail-on threshold was exceeded (true/false).'
     value: ${{ steps.run.outputs.should_fail }}
   sarif-file:
     description: 'Path to the generated SARIF report.'
     value: ${{ inputs.sarif-file }}
+  markdown-file:
+    description: 'Path to the Markdown summary report.'
+    value: ${{ steps.run.outputs.markdown_file }}
   json-file:
     description: 'Path to the generated JSON report.'
     value: ${{ steps.run.outputs.json_file }}
@@ -99,10 +108,8 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Verify Node.js runtime and install dependency
+    - name: Verify Node.js runtime
       shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
       run: |
         if ! command -v node >/dev/null 2>&1; then
           echo "::error::solid-principles-check requires Node.js >= 20 on PATH. Add actions/setup-node@v4 before this step."
@@ -113,29 +120,17 @@ runs:
           echo "::error::solid-principles-check requires Node.js >= 20 (found $(node -v))."
           exit 2
         fi
-        if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
-          LOCK_DIR="${ACTION_PATH}/.solid-install.lock"
-          OWNED_LOCK=0
-          WAITED=0
-          while true; do
-            if mkdir "$LOCK_DIR" 2>/dev/null; then
-              OWNED_LOCK=1
-              trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
-              break
-            fi
-            if [ -f "${ACTION_PATH}/node_modules/typescript/package.json" ] || [ "$WAITED" -ge 60 ]; then
-              break
-            fi
-            sleep 1
-            WAITED=$((WAITED + 1))
-          done
-          if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
-            npm --prefix "$ACTION_PATH" ci --omit=dev --ignore-scripts --no-audit --no-fund
-          fi
-          if [ "$OWNED_LOCK" -eq 1 ]; then
-            rmdir "$LOCK_DIR" 2>/dev/null || true
-          fi
-        fi
+
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 10.21.0
+        run_install: false
+
+    - name: Install and verify Action dependency
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: node "${ACTION_PATH}/scripts/install-action-dependencies.mjs"
 
     - name: Run SOLID principles check
       id: run
@@ -156,6 +151,9 @@ runs:
         SOLID_LLM_ALLOW_MISSING_KEY: ${{ github.event.pull_request.head.repo.fork == true && 'true' || 'false' }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PUSH_BEFORE_SHA: ${{ github.event.before }}
+        PUSH_AFTER_SHA: ${{ github.event.after }}
+        EVENT_NAME: ${{ github.event_name }}
       run: |
         WORK_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/solid-principles-check-XXXXXX")
         JSON_OUT="${WORK_DIR}/report.json"
@@ -182,41 +180,55 @@ runs:
           ARGS+=(--fail-on "$INPUT_FAIL_ON")
         fi
 
-        if [ "$INPUT_ALL" = "true" ]; then
+        if [ "$INPUT_ALL" = "true" ] && { [ -n "$INPUT_DIFF" ] || [ -n "$PR_BASE_SHA" ]; }; then
+          echo '::error::Choose either all or a diff range, not both.'
+          EXIT_CODE=2
+          ARGS=()
+        elif [ "$INPUT_ALL" = "true" ]; then
           ARGS+=(--all)
         elif [ -n "$INPUT_DIFF" ]; then
           ARGS+=(--diff "$INPUT_DIFF")
         elif [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
           ARGS+=(--diff "${PR_BASE_SHA}...${PR_HEAD_SHA}")
+        elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+          ARGS+=(--diff "${PUSH_BEFORE_SHA}..${PUSH_AFTER_SHA}")
+        else
+          echo '::error::No comparison range is available. Set diff or all explicitly.'
+          EXIT_CODE=2
+          ARGS=()
         fi
 
         if [ -n "$INPUT_CONFIG" ]; then
           ARGS+=(--config "$INPUT_CONFIG")
         fi
 
-        set +e
-        node "${ACTION_PATH}/bin/solid-principles-check.mjs" "${ARGS[@]}"
-        EXIT_CODE=$?
-        set -e
+        if [ ${#ARGS[@]} -gt 0 ]; then
+          set +e
+          node "${ACTION_PATH}/bin/solid-principles-check.mjs" "${ARGS[@]}"
+          EXIT_CODE=$?
+          set -e
+        fi
 
         if [ -f "$JSON_OUT" ]; then
           node -e '
             const fs = require("node:fs");
             const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
             const lines = [
-              `laws=${r.summary.laws}`,
-              `rules=${r.summary.rules}`,
-              `signals=${r.summary.signals}`,
-              `suppressed=${r.summary.suppressed}`,
-              `resolved=${r.summary.resolved ?? 0}`,
-              `should_fail=${r.shouldFail}`,
+              `laws=${r.summary?.laws ?? 0}`,
+              `rules=${r.summary?.rules ?? 0}`,
+              `signals=${r.summary?.signals ?? 0}`,
+              `suppressed=${r.summary?.suppressed ?? 0}`,
+              `resolved=${r.summary?.resolved ?? 0}`,
+              `should_fail=${r.shouldFail ?? false}`,
+              `analysis_status=${r.analysisStatus ?? 'complete'}`,
+              `mechanical_exit_code=${r.exitCode ?? Number(r.shouldFail)}`,
               `recommended_review_mode=${r.prepareContext?.recommendedReviewMode ?? "skip-clean"}`,
               `json_file=${process.argv[1]}`,
               `markdown_file=${process.argv[2]}`,
               `signals_file=${process.argv[3]}`
             ];
             fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-          ' "$JSON_OUT" "$MD_OUT" "$SIGNALS_OUT"
+          ' "$JSON_OUT" "$MD_OUT" "$SIGNALS_OUT" || echo '::warning::Could not read the generated JSON report for outputs.'
         fi
 
         if [ -f "$MD_OUT" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -228,10 +240,14 @@ runs:
     - name: Post or update sticky PR comment
       if: ${{ inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.run.outputs.markdown_file != '' }}
       shell: bash
+      continue-on-error: true
       env:
         ACTION_PATH: ${{ github.action_path }}
         GITHUB_TOKEN: ${{ inputs.token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        TARGET: ${{ inputs.target }}
+        CONFIG: ${{ inputs.config }}
         MARKDOWN_FILE: ${{ steps.run.outputs.markdown_file }}
         JSON_FILE: ${{ steps.run.outputs.json_file }}
         COMMENT_ON_CLEAN: ${{ inputs.comment-on-clean }}

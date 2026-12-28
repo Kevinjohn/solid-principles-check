@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { ensureActionDependencies } from '../scripts/install-action-dependencies.mjs';
+
+async function makeActionPath() {
+  const actionPath = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-action-install-'));
+  await fs.writeFile(path.join(actionPath, 'package.json'), JSON.stringify({ dependencies: { typescript: '^5.8.3' } }));
+  return actionPath;
+}
+
+async function installTypeScript(actionPath, version = '5.9.3') {
+  const packagePath = path.join(actionPath, 'node_modules', 'typescript');
+  await fs.mkdir(packagePath, { recursive: true });
+  await fs.writeFile(path.join(packagePath, 'package.json'), JSON.stringify({ name: 'typescript', version }));
+}
+
+test('installer validates an installed version and rejects a mismatch', async (t) => {
+  const actionPath = await makeActionPath();
+  t.after(() => fs.rm(actionPath, { recursive: true, force: true }));
+  let installs = 0;
+  const runInstaller = async (target, done) => { installs += 1; await installTypeScript(target); done(null, 0); };
+
+  const first = await ensureActionDependencies({ actionPath, runInstaller });
+  assert.deepEqual(first, { status: 'installed', version: '5.9.3' });
+  assert.equal(installs, 1);
+  assert.equal(await fs.readFile(path.join(actionPath, '.solid-install.ready'), 'utf8'), '5.9.3\n');
+  assert.deepEqual(await ensureActionDependencies({ actionPath, runInstaller }), { status: 'ready', version: '5.9.3' });
+  assert.equal(installs, 1);
+
+  await installTypeScript(actionPath, '6.0.0');
+  await assert.rejects(ensureActionDependencies({ actionPath, runInstaller }), /does not satisfy/);
+});
+
+test('a waiter times out without installing or using partial package metadata', async (t) => {
+  const actionPath = await makeActionPath();
+  t.after(() => fs.rm(actionPath, { recursive: true, force: true }));
+  await fs.mkdir(path.join(actionPath, '.solid-install.lock'));
+  await fs.writeFile(path.join(actionPath, '.solid-install.lock', 'owner'), `${process.pid}\n`);
+  await installTypeScript(actionPath);
+  let installs = 0;
+  await assert.rejects(ensureActionDependencies({ actionPath, timeoutMs: 20, pollMs: 2, runInstaller: async (_target, done) => { installs += 1; done(null, 0); } }), /Timed out waiting/);
+  assert.equal(installs, 0);
+});
+
+test('interrupted owner lock is recovered and a failed install can be retried', async (t) => {
+  const actionPath = await makeActionPath();
+  t.after(() => fs.rm(actionPath, { recursive: true, force: true }));
+  const lockPath = path.join(actionPath, '.solid-install.lock');
+  await fs.mkdir(lockPath);
+  await fs.writeFile(path.join(lockPath, 'owner'), '2147483000\n');
+  await assert.rejects(ensureActionDependencies({ actionPath, timeoutMs: 50, pollMs: 1, runInstaller: async (_target, done) => done(null, 1) }), /failed with exit code 1/);
+  assert.equal(await fs.access(lockPath).then(() => true, () => false), false);
+  const retried = await ensureActionDependencies({ actionPath, runInstaller: async (target, done) => { await installTypeScript(target); done(null, 0); } });
+  assert.deepEqual(retried, { status: 'installed', version: '5.9.3' });
+});
+
+test('two installers serialize and only the owner runs pnpm', async (t) => {
+  const actionPath = await makeActionPath();
+  t.after(() => fs.rm(actionPath, { recursive: true, force: true }));
+  let releaseInstall;
+  const held = new Promise((resolve) => { releaseInstall = resolve; });
+  const actualSetTimeout = globalThis.setTimeout;
+  let confirmWaiter;
+  const waiterObserved = new Promise((resolve) => { confirmWaiter = resolve; });
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (delay === 2) confirmWaiter();
+    return actualSetTimeout(callback, delay, ...args);
+  };
+  t.after(() => { globalThis.setTimeout = actualSetTimeout; });
+  let installs = 0;
+  let installerStarted;
+  const started = new Promise((resolve) => { installerStarted = resolve; });
+  const runInstaller = async (target, done) => {
+    installs += 1;
+    installerStarted();
+    await held;
+    await installTypeScript(target);
+    done(null, 0);
+  };
+
+  const owner = ensureActionDependencies({ actionPath, runInstaller, timeoutMs: 500, pollMs: 2 });
+  await started;
+  const waiter = ensureActionDependencies({ actionPath, runInstaller, timeoutMs: 500, pollMs: 2 });
+  await waiterObserved;
+  assert.equal(installs, 1);
+  releaseInstall();
+  assert.deepEqual(await owner, { status: 'installed', version: '5.9.3' });
+  assert.deepEqual(await waiter, { status: 'ready', version: '5.9.3' });
+  assert.equal(installs, 1);
+});

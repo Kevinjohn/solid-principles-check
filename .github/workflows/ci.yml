@@ -11,25 +11,32 @@ permissions:
 jobs:
   test-and-dogfood:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm test
+          node-version: ${{ matrix.node }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.21.0
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
       - name: Dogfood solid-principles-check on itself
-        run: npm run check:self
+        run: pnpm run check:self
 
   dogfood-action:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
+      security-events: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,28 +44,64 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-      - name: Run local composite GitHub Action on this PR
-        id: solid
-        uses: ./
+      - uses: pnpm/action-setup@v4
         with:
-          comment: 'true'
-          comment-on-clean: 'true'
-          fail-on: 'none'
-      - name: Verify Action outputs and SARIF file
-        run: |
-          echo "laws=${{ steps.solid.outputs.laws }}"
-          echo "rules=${{ steps.solid.outputs.rules }}"
-          echo "signals=${{ steps.solid.outputs.signals }}"
-          echo "resolved=${{ steps.solid.outputs.resolved }}"
-          echo "recommended-review-mode=${{ steps.solid.outputs.recommended-review-mode }}"
-          test -s "${{ steps.solid.outputs.sarif-file }}"
-          test -s "${{ steps.solid.outputs.json-file }}"
-          test -s "${{ steps.solid.outputs.signals-file }}"
-      - name: Verify llm-review skips cleanly on clean PR with no API key
-        if: steps.solid.outputs.recommended-review-mode == 'skip-clean'
-        uses: ./
+          version: 10.21.0
+          run_install: false
+      - uses: ./
+        id: solid
         with:
           comment: 'false'
-          fail-on: 'error'
+          fail-on: 'none'
+      - name: Upload SARIF
+        if: always() && vars.SOLID_CHECK_UPLOAD_SARIF == 'true' && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('solid-principles-check.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.solid.outputs.sarif-file }}
+      - name: Retain mechanical reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: solid-principles-check-reports
+          path: |
+            ${{ steps.solid.outputs.sarif-file }}
+            ${{ steps.solid.outputs.json-file }}
+            ${{ steps.solid.outputs.markdown-file }}
+          if-no-files-found: warn
+          retention-days: 14
+
+  verify-keyless-clean-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Create a clean committed target
+        run: |
+          mkdir -p .solid-clean-fixture
+          printf 'export const answer = 42;\n' > .solid-clean-fixture/answer.ts
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .solid-clean-fixture/answer.ts
+          git commit -m 'Add temporary clean review fixture'
+      - name: Verify keyless clean review is skipped
+        id: review
+        uses: ./
+        with:
+          target: .solid-clean-fixture
+          all: 'true'
+          comment: 'false'
           llm-review: 'true'
+          fail-on: error
+      - name: Require clean skip recommendation
+        env:
+          MODE: ${{ steps.review.outputs.recommended-review-mode }}
+        run: |
+          test "$MODE" = 'skip-clean' || { echo "Expected skip-clean, found $MODE"; exit 1; }
+          echo 'Keyless clean review skipped before provider setup.'

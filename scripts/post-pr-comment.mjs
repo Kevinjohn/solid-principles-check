@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { STICKY_COMMENT_MARKER } from '../src/reporters/markdown.mjs';
 
 const MAX_GITHUB_COMMENT_CHARS = 65000;
+const MAX_COMMENT_PAGES = 50;
 
 function parseNextLink(linkHeader) {
   if (!linkHeader) return null;
@@ -50,12 +51,12 @@ async function githubRequest(url, token, options = {}) {
   };
 }
 
-async function listAllIssueComments(apiBase, repo, prNumber, token) {
+export async function listAllIssueComments(apiBase, repo, prNumber, token) {
   const all = [];
   let nextUrl = `${apiBase}/repos/${repo}/issues/${prNumber}/comments?per_page=100`;
   let pages = 0;
 
-  while (nextUrl && pages < 50) {
+  while (nextUrl && pages < MAX_COMMENT_PAGES) {
     const { data, link } = await githubRequest(nextUrl, token);
     if (Array.isArray(data)) {
       all.push(...data);
@@ -64,19 +65,28 @@ async function listAllIssueComments(apiBase, repo, prNumber, token) {
     pages += 1;
   }
 
+  if (nextUrl) throw new Error(`GitHub comment pagination exceeded ${MAX_COMMENT_PAGES} pages.`);
   return all;
 }
 
-function isOwnedStickyComment(comment, expectedLogin = null) {
-  if (!comment || typeof comment.body !== 'string') return false;
-  if (!comment.body.trimStart().startsWith(STICKY_COMMENT_MARKER)) return false;
+function scopedCommentMarker(target, config) {
+  const scope = `target=${encodeURIComponent(target || '.')} config=${encodeURIComponent(config || 'default')}`;
+  return `${STICKY_COMMENT_MARKER.slice(0, -3)} ${scope} -->`;
+}
 
-  const user = comment.user;
-  if (!user) return false;
-  if (expectedLogin && user.login === expectedLogin) return true;
-  if (user.type === 'Bot') return true;
-  if (typeof user.login === 'string' && user.login.endsWith('[bot]')) return true;
-  return false;
+function isOwnedStickyComment(comment, expectedLogin, marker) {
+  return Boolean(
+    comment &&
+    typeof comment.body === 'string' &&
+    comment.body.split(/\r?\n/, 1)[0] === marker &&
+    typeof comment.user?.login === 'string' &&
+    comment.user.login === expectedLogin,
+  );
+}
+
+async function readPullRequestHead(apiBase, repo, prNumber, token) {
+  const { data } = await githubRequest(`${apiBase}/repos/${repo}/pulls/${prNumber}`, token);
+  return data?.head?.sha ?? null;
 }
 
 function clampCommentBody(body) {
@@ -95,6 +105,8 @@ async function resolveAuthenticatedLogin(apiBase, token) {
   }
 }
 
+export { scopedCommentMarker, isOwnedStickyComment };
+
 export async function postOrUpdatePrComment({
   token,
   repo,
@@ -105,12 +117,20 @@ export async function postOrUpdatePrComment({
   commentOnClean = false,
   apiBase = 'https://api.github.com',
   expectedLogin = null,
+  expectedHead = null,
+  target = '.',
+  config = '',
 }) {
   if (!token || !repo || !prNumber) {
     return { action: 'skipped', reason: 'missing-credentials' };
   }
 
-  const safeBody = clampCommentBody(body);
+  if (!expectedHead) return { action: 'skipped', reason: 'missing-expected-head' };
+  const marker = scopedCommentMarker(target, config);
+  const scopedBody = body.trimStart().startsWith(STICKY_COMMENT_MARKER)
+    ? `${marker}${body.trimStart().slice(STICKY_COMMENT_MARKER.length)}`
+    : `${marker}\n${body}`;
+  const safeBody = clampCommentBody(scopedBody);
 
   let existing;
   try {
@@ -122,19 +142,16 @@ export async function postOrUpdatePrComment({
     throw error;
   }
 
-  let sticky = existing.find((c) => isOwnedStickyComment(c, expectedLogin));
-  if (!sticky && !expectedLogin && existing.some((c) => typeof c?.body === 'string' && c.body.trimStart().startsWith(STICKY_COMMENT_MARKER))) {
-    const detectedLogin = await resolveAuthenticatedLogin(apiBase, token);
-    if (detectedLogin) {
-      sticky = existing.find((c) => isOwnedStickyComment(c, detectedLogin));
-    }
-  }
+  const authenticatedLogin = expectedLogin ?? await resolveAuthenticatedLogin(apiBase, token) ?? 'github-actions[bot]';
+  const sticky = existing.find((c) => isOwnedStickyComment(c, authenticatedLogin, marker));
 
   if (!sticky && totalActive === 0 && totalResolved === 0 && !commentOnClean) {
     return { action: 'skipped', reason: 'clean-pr' };
   }
 
   try {
+    const currentHead = await readPullRequestHead(apiBase, repo, prNumber, token);
+    if (currentHead !== expectedHead) return { action: 'skipped', reason: 'stale-head', expectedHead, currentHead };
     if (sticky) {
       const patchUrl = `${apiBase}/repos/${repo}/issues/comments/${sticky.id}`;
       await githubRequest(patchUrl, token, {
@@ -165,10 +182,13 @@ async function runCli() {
   const markdownFile = process.env.MARKDOWN_FILE;
   const jsonFile = process.env.JSON_FILE;
   const commentOnClean = process.env.COMMENT_ON_CLEAN === 'true';
+  const target = process.env.TARGET || '.';
+  const config = process.env.CONFIG || '';
+  const expectedHead = process.env.PR_HEAD_SHA || '';
   const apiBase = process.env.GITHUB_API_URL || 'https://api.github.com';
 
-  if (!token || !repo || !prNumber || !markdownFile) {
-    process.stdout.write('Skipping PR comment: missing GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, or MARKDOWN_FILE.\n');
+  if (!token || !repo || !prNumber || !markdownFile || !expectedHead) {
+    process.stdout.write('Skipping PR comment: missing credentials, PR number, expected head, or Markdown report.\n');
     return;
   }
 
@@ -190,6 +210,9 @@ async function runCli() {
     totalResolved,
     commentOnClean,
     apiBase,
+    expectedHead,
+    target,
+    config,
   });
 
   if (outcome.action === 'skipped-readonly') {

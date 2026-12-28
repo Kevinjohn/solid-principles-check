@@ -20,7 +20,7 @@
     "scripts/",
     "skills/",
     "src/",
-    "package-lock.json",
+    "pnpm-lock.yaml",
     "LICENSE",
     "README.md"
   ],
@@ -50,5 +50,6 @@
   },
   "dependencies": {
     "typescript": "^5.8.3"
-  }
+  },
+  "packageManager": "pnpm@10.21.0"
 }
