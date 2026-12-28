@@ -88,13 +88,20 @@ function excerptFor(text, sourceKind, hunks, findings) {
     excerpt.push('+' + text);
     previous = line;
   }
+  const supplied = new Set(sourceLines.map(entry => entry.line));
+  const omittedRanges = [];
+  for (const line of [...wanted].filter(n => !supplied.has(n)).sort((a,b) => a - b)) {
+    const previousRange = omittedRanges.at(-1);
+    if (previousRange?.end === line - 1) previousRange.end = line;
+    else omittedRanges.push({ start: line, end: line });
+  }
   return {
-    sourceKind, side: 'head', sourceLines, diffExcerpt: excerpt.join('\n'),
+    sourceKind, side: 'head', sourceLines, omittedRanges, diffExcerpt: excerpt.join('\n'),
     omittedLines: wanted.size - sourceLines.length,
   };
 }
 
-function groupSubsystems(files) {
+export function groupSubsystems(files) {
   const subsystems = Object.create(null);
   for (const relPath of files) {
     const parts = relPath.split('/');

@@ -208,9 +208,6 @@ export async function runSolidCheck({
       unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings, analysisStatus,
     });
   }
-  Object.defineProperty(result, '_departureContext', {
-    value: { fileIRMap: head.ir.byPath, configDepartures: head.config.departures }, enumerable: false,
-  });
   result.durationMs = Math.round(performance.now() - started);
   return result;
 }

@@ -933,7 +933,7 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
     'Prose with stray braces around fenced JSON containing inner triple backticks must parse cleanly',
   );
 
-  // 2) Single-pass dedup, falsy verdict indices never verifying candidate 0, float/Infinity line clamping, and null dismissedSignals
+  // 2) Single-pass dedup, falsy verdict indices never verifying candidate 0, invalid location rejection, and null dismissedSignals
   await withTempWorkspace(
     {
       'src/service.ts': `export class OrderService {\n  run() { return 1; }\n  save() { return 2; }\n}\n`,
@@ -959,7 +959,7 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
                   line: 3,
                   endLine: 4,
                   symbol: 'OrderService',
-                  message: 'First duplicate at line 3.7',
+                  message: 'First duplicate at line 3',
                   evidence: ['src/service.ts:3: save() { return 2; }'],
                   whyItHurts: 'The service couples two independently changing responsibilities.',
                 },
@@ -1026,7 +1026,7 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
       const jsonParsed = JSON.parse(formatReport('json', reviewed));
       assert.deepEqual(jsonParsed.findings, []);
 
-      // SARIF report clamps float 3.7 and Infinity even if fed raw non-integer findings
+      // SARIF omits invalid locations even for raw non-integer findings
       const sarifFromReviewed = JSON.parse(formatReport('sarif', reviewed));
       assert.equal(sarifFromReviewed.runs[0].results.length, 0);
 
@@ -1041,13 +1041,13 @@ test('Regression 25: malformed LLM responses (null verdicts, falsy indices, null
           dismissedSignals: [null, { ruleId: 'SOLID-S01', file: 'src/service.ts', line: 2, reason: 'ok' }],
         },
       };
-      const sarifClamped = JSON.parse(formatReport('sarif', rawBadResult));
-      assert.equal(sarifClamped.runs[0].results.length, 2);
-      assert.deepEqual(sarifClamped.runs[0].results.map((item) => item.locations), [[], []]);
+      const sarifWithoutLocations = JSON.parse(formatReport('sarif', rawBadResult));
+      assert.equal(sarifWithoutLocations.runs[0].results.length, 2);
+      assert.deepEqual(sarifWithoutLocations.runs[0].results.map((item) => item.locations), [[], []]);
 
       // Markdown never crashes when dismissedSignals contains null entries
       const md = formatReport('markdown', rawBadResult);
-      assert.match(md, /Dismissed \/ Disproved Signals \(2\)/);
+      assert.match(md, /Dismissed \/ Disproved Signals \(1\)/);
     },
   );
 });

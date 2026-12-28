@@ -280,12 +280,13 @@ export function createLlmClient(config, fetchImpl = fetch) {
   return {
     provider: config.provider,
     model: config.model,
-    async callJson({ system, user, maxTokens = 4096, signal }) {
+    async callJson({ system, user, maxTokens = 4096, signal, maxContextChars = Infinity }) {
       const firstText = await invokeWithTransientRetry(config, { system, user, maxTokens, signal }, fetchImpl);
       try {
         return extractJsonObject(firstText);
       } catch {
         const retryUser = `${user}\n\nIMPORTANT: Your previous response was not valid JSON. Return ONLY a single valid JSON object matching the requested schema, with no prose or markdown outside the JSON.`;
+        if (system.length + retryUser.length > maxContextChars) throw new Error('Review repair exceeds the request budget');
         const secondText = await invokeWithTransientRetry(config, { system, user: retryUser, maxTokens, signal }, fetchImpl);
         return extractJsonObject(secondText);
       }

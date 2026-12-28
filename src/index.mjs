@@ -48,11 +48,13 @@ export async function reviewSolid(options = {}) {
 
   const forceLlm = Boolean(options.forceLlm);
   const mode = baseResult.prepareContext?.recommendedReviewMode ?? 'single-pass';
-  if (!forceLlm && mode === 'skip-clean') {
+  if (!forceLlm && ['skip-clean', 'skip-unsupported', 'skip-incomplete'].includes(mode)) {
     return buildSkippedLlmResult(baseResult, {
       provider: options.llmClient?.provider ?? options.provider ?? 'auto',
       model: options.llmClient?.model ?? options.model ?? null,
-      reason: 'skip-clean',
+      reason: mode,
+      incomplete: mode === 'skip-incomplete',
+      omissions: baseResult.prepareContext.omittedFiles,
     });
   }
   if (Object.keys(baseResult.prepareContext?.changedContext ?? {}).length === 0) {

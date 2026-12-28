@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { computeFingerprint, RULE_CATALOG } from '../core/ir.mjs';
+import { groupSubsystems } from '../core/prepare.mjs';
 import { matchesAnyGlob } from '../core/glob.mjs';
 
 const MAX_CONTEXT_CHARS = 36000;
@@ -63,12 +64,6 @@ export async function loadDefaultRubrics() {
   }
 }
 
-function subsystemKeyForFile(filePath) {
-  const parts = String(filePath).split('/');
-  if (parts.length <= 1) return '.';
-  return parts.length >= 3 ? `${parts[0]}/${parts[1]}` : parts[0];
-}
-
 function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars = MAX_CONTEXT_CHARS) {
   const prep = baseResult.prepareContext ?? {};
   const changedEntries = Object.entries(prep.changedContext ?? {}).filter(
@@ -79,7 +74,7 @@ function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars =
     .map((f) => ({ ruleId: f.ruleId, principle: f.principle, tier: f.tier, file: f.file, line: f.line, symbol: f.symbol, message: f.message }));
   const filesPayload = [];
   const truncatedFiles = [];
-  const omissions = (prep.omittedFiles ?? []).map((item) => ({ ...item, stage: 'source' }));
+  const omissions = [];
   let usedChars = JSON.stringify(mechanicalFindings).length;
 
   for (const [filePath, meta] of changedEntries) {
@@ -96,6 +91,10 @@ function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars =
       omittedLines: meta.omittedLines ?? 0,
       diffExcerpt: meta.diffExcerpt ?? null,
     };
+    if (entry.omittedLines > 0) omissions.push({
+      file: filePath, reason: 'source-lines-omitted', stage: 'source',
+      count: entry.omittedLines, ranges: meta.omittedRanges ?? [],
+    });
     const serializedLen = JSON.stringify(entry).length;
     if (usedChars + serializedLen > maxChars) {
       truncatedFiles.push(filePath);
@@ -104,7 +103,6 @@ function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars =
     }
     usedChars += serializedLen;
     filesPayload.push(entry);
-    if (entry.omittedLines > 0) omissions.push({ file: filePath, reason: 'source-lines-omitted', stage: 'source', count: entry.omittedLines });
   }
 
   return {
@@ -114,7 +112,7 @@ function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars =
       mechanicalFindings,
       changedFiles: filesPayload,
       deletedFiles: prep.deletedFiles ?? [],
-      omissions,
+      omissions: omissions.filter(item => item.stage === 'source').map(({file, reason, count}) => ({file, reason, count})),
     },
     truncatedFiles,
     omissions,
@@ -123,14 +121,7 @@ function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars =
 
 function buildSubsystemShards(baseResult) {
   const changedPaths = Object.keys(baseResult.prepareContext?.changedContext ?? {});
-  const bySubsystem = new Map();
-  for (const filePath of changedPaths) {
-    const key = subsystemKeyForFile(filePath);
-    if (!bySubsystem.has(key)) bySubsystem.set(key, []);
-    bySubsystem.get(key).push(filePath);
-  }
-
-  const groups = [...bySubsystem.entries()].sort((a, b) => b[1].length - a[1].length);
+  const groups = Object.entries(groupSubsystems(changedPaths)).sort((a, b) => b[1].length - a[1].length);
   if (groups.length <= 1) return null;
 
   const shards = groups.slice(0, MAX_SHARDS).map(([name, files]) => ({ name, files: [...files] }));
@@ -140,28 +131,14 @@ function buildSubsystemShards(baseResult) {
   return shards;
 }
 
-function buildValidFileSet(baseResult) {
-  const valid = new Set(baseResult.changedFiles ?? []);
-  for (const relPath of Object.keys(baseResult.prepareContext?.changedContext ?? {})) {
-    valid.add(relPath);
-  }
-  return valid;
-}
-
-function lineAppearsInExcerpt(excerpt, wantedLine) {
-  let newLine = 0;
-  for (const row of String(excerpt).split('\n')) {
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row);
-    if (hunk) { newLine = Number(hunk[1]); continue; }
-    if (row.startsWith('+') && !row.startsWith('+++')) {
-      if (newLine === wantedLine) return true;
-      newLine += 1;
-    } else if (row.startsWith(' ')) {
-      if (newLine === wantedLine) return true;
-      newLine += 1;
-    }
-  }
-  return false;
+function hasReviewPolicy(policy) {
+  return policy?.schemaVersion === '1.0' &&
+    Array.isArray(policy.disabledRuleIds) && policy.disabledRuleIds.every(id => typeof id === 'string') &&
+    Array.isArray(policy.departures) && policy.departures.every(item =>
+      typeof item?.rule === 'string' && typeof item.path === 'string' && typeof item.reason === 'string') &&
+    policy.inlineIgnores != null && typeof policy.inlineIgnores === 'object' && !Array.isArray(policy.inlineIgnores) &&
+    Object.values(policy.inlineIgnores).every(items => Array.isArray(items) &&
+      items.every(item => typeof item?.ruleId === 'string' && Number.isInteger(item.line) && typeof item.reason === 'string'));
 }
 
 function normalizeCandidate(raw, validFileSet, baseResult) {
@@ -173,8 +150,8 @@ function normalizeCandidate(raw, validFileSet, baseResult) {
     return null;
   }
 
-  const file = raw.file.trim();
-  if (validFileSet.size > 0 && !validFileSet.has(file)) {
+  const file = raw.file;
+  if (!validFileSet.has(file)) {
     return null;
   }
 
@@ -189,18 +166,21 @@ function normalizeCandidate(raw, validFileSet, baseResult) {
   if (typeof raw.whyItHurts !== 'string' || !raw.whyItHurts.trim()) return null;
   const sourceEntry = baseResult.prepareContext?.changedContext?.[file];
   if (!sourceEntry || !Array.isArray(sourceEntry.sourceLines)) return null;
-  const suppliedLines = new Set(sourceEntry.sourceLines.map((entry) => entry.line));
-  for (let sourceLineNumber = line; sourceLineNumber <= endLine; sourceLineNumber += 1) {
-    if (!suppliedLines.has(sourceLineNumber)) return null;
+  const suppliedLines = new Map(sourceEntry.sourceLines.map((entry) => [entry.line, entry.text]));
+  if (!Number.isSafeInteger(endLine) || endLine - line >= suppliedLines.size) return null;
+  for (let index = line; index <= endLine; index += 1) {
+    if (!suppliedLines.has(index)) return null;
   }
-  if (baseResult.reviewPolicy?.schemaVersion !== '1.0' && baseResult.prepareContext?.reviewPolicy?.schemaVersion !== '1.0') return null;
-  if (sourceEntry.diffExcerpt && !lineAppearsInExcerpt(sourceEntry.diffExcerpt, line)) return null;
-  const sourceLine = sourceEntry.sourceLines.find((entry) => entry.line === line)?.text ?? '';
-  const groundedEvidence = raw.evidence.some((entry) => {
-    const match = /^(.*?):(\d+)(?::|\s)\s*(.+)$/.exec(entry.trim());
-    return match && match[1] === file && Number(match[2]) === line && sourceLine.includes(match[3]);
-  });
-  if (!groundedEvidence) return null;
+  let anchored = false;
+  for (const citation of raw.evidence) {
+    if (!citation.startsWith(file + ':')) return null;
+    const match = /^(\d+)(?::|\s)\s*(.+)$/.exec(citation.slice(file.length + 1));
+    if (!match || !match[2].trim()) return null;
+    const cited = Number(match[1]);
+    if (cited < line || cited > endLine || !suppliedLines.get(cited)?.includes(match[2])) return null;
+    if (cited === line) anchored = true;
+  }
+  if (!anchored) return null;
   const severity = impact === 'high' ? 'error' : impact === 'medium' ? 'warning' : 'note';
 
   return {
@@ -250,11 +230,16 @@ function recomputeSummary(active, suppressed, resolved) {
   };
 }
 
+function findingKey(item) {
+  return JSON.stringify([item.ruleId, item.file, item.line, item.symbol ?? null]);
+}
+
 function mergeVerifiedFindings(baseResult, verifiedCandidates) {
-  const existingByKey = new Map(baseResult.findings.map((f) => [`${f.ruleId}::${f.file}::${f.line}::${f.symbol ?? ''}`, f]));
+  const mechanicalFindings = baseResult.findings.map(item => ({ ...item }));
+  const existingByKey = new Map(mechanicalFindings.map(item => [findingKey(item), item]));
   const uniqueSemantic = [];
   for (const item of verifiedCandidates) {
-    const mechanical = existingByKey.get(`${item.ruleId}::${item.file}::${item.line}::${item.symbol ?? ''}`);
+    const mechanical = existingByKey.get(findingKey(item));
     if (mechanical) {
       if (item.whyItHurts) {
         const explanations = new Set([mechanical.whyItHurts, item.whyItHurts].filter(Boolean));
@@ -289,30 +274,21 @@ function mergeVerifiedFindings(baseResult, verifiedCandidates) {
       activeSemantic.push(item);
     }
   }
-  const findings = [...baseResult.findings, ...activeSemantic];
+  const findings = [...mechanicalFindings, ...activeSemantic];
   const suppressed = [...baseResult.suppressed, ...suppressedSemantic];
-  return { findings, suppressed, summary: recomputeSummary(findings, suppressed, baseResult.resolved ?? []), verifiedCount: activeSemantic.length };
+  return { findings, suppressed, summary: recomputeSummary(findings, suppressed, baseResult.resolved ?? []), mergedCount: verifiedCandidates.length - uniqueSemantic.length, suppressedCount: suppressedSemantic.length, addedCount: activeSemantic.length };
 }
 
 function wrapUntrustedPayload(label, obj) {
-  return `${label}\n\n<untrusted_pr_diff>\n${JSON.stringify(obj, null, 2)}\n</untrusted_pr_diff>`;
+  return `${label}\n\n<untrusted_pr_diff>\n${JSON.stringify(obj)}\n</untrusted_pr_diff>`;
 }
 
-function sanitizeDismissedSignals(rawList) {
-  if (!Array.isArray(rawList)) return [];
-  const sanitized = [];
-  for (const item of rawList) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rawLine = Number(item.line);
-    const line = Number.isFinite(rawLine) ? Math.max(1, Math.trunc(rawLine)) : 1;
-    sanitized.push({
-      ruleId: typeof item.ruleId === 'string' && item.ruleId.trim() ? item.ruleId.trim() : 'SOLID-S01',
-      file: typeof item.file === 'string' ? item.file.trim() : '',
-      line,
-      reason: typeof item.reason === 'string' ? item.reason.trim() : '',
-    });
-  }
-  return sanitized;
+function sanitizeDismissedSignals(rawList, files) {
+  return (rawList ?? []).filter(item =>
+    typeof item?.ruleId === 'string' && Object.hasOwn(RULE_CATALOG, item.ruleId) &&
+    typeof item.reason === 'string' && item.reason.trim() &&
+    files.some(entry => entry.file === item.file && entry.sourceLines?.some(source => source.line === item.line)),
+  ).map(({ ruleId, file, line, reason }) => ({ ruleId, file, line, reason: reason.trim() }));
 }
 
 function dedupeCandidates(list) {
@@ -320,7 +296,7 @@ function dedupeCandidates(list) {
   const deduped = [];
   for (const item of list) {
     if (!item) continue;
-    const key = `${item.ruleId}::${item.file}::${item.line}::${item.symbol ?? ''}`;
+    const key = findingKey(item);
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(item);
@@ -338,19 +314,15 @@ function buildPass1PromptLabel(scanMode, shardName = null) {
     : 'Review the following pre-indexed SOLID signals and PR diff context:';
 }
 
-function buildPass2PromptLabel(scanMode) {
-  if (scanMode === 'all') {
-    return 'Verify or disprove each candidate against only its supplied bounded sourceLines and structural metadata:';
-  }
-  return 'Verify or disprove each candidate against only its supplied bounded sourceLines and structural metadata:';
-}
+const VERIFICATION_LABEL = 'Verify or disprove each candidate against only its supplied bounded sourceLines and structural metadata:';
 
-function mergeSettledShardResults(shardBuilt, settled, validFileSet, baseResult) {
+function mergeSettledShardResults(shardBuilt, settled, baseResult, isAborted) {
+  let rejectedCount = 0;
   const collected = [];
   const dismissedSignals = [];
   const allChangedFiles = [];
   const truncatedFiles = [];
-  const omissions = [];
+  const omissions = (baseResult.prepareContext.omittedFiles ?? []).map(item => ({ ...item, stage: 'source' }));
   const failedShards = [];
 
   for (let i = 0; i < shardBuilt.length; i += 1) {
@@ -358,8 +330,10 @@ function mergeSettledShardResults(shardBuilt, settled, validFileSet, baseResult)
     truncatedFiles.push(...shardBuilt[i].truncatedFiles);
     omissions.push(...shardBuilt[i].omissions);
     const outcome = settled[i];
+    if (!shardBuilt[i].user) continue;
     if (outcome.status === 'rejected') {
-      failedShards.push({ name: shardBuilt[i].name, stage: 'review', reason: 'request-failed', error: 'request-failed' });
+      const reason = isAborted() ? 'deadline-or-abort' : 'request-failed';
+      failedShards.push({ name: shardBuilt[i].name, stage: 'review', reason, error: reason });
       continue;
     }
     const res = outcome.value;
@@ -367,18 +341,21 @@ function mergeSettledShardResults(shardBuilt, settled, validFileSet, baseResult)
       failedShards.push({ name: shardBuilt[i].name, stage: 'review', reason: 'invalid-response-schema', error: 'invalid-response-schema' });
       continue;
     }
-    let invalidCandidate = false;
-    for (const raw of Array.isArray(res?.candidates) ? res.candidates : []) {
-      const normalized = normalizeCandidate(raw, new Set(shardBuilt[i].payload.changedFiles.map((entry) => entry.file)), baseResult);
+    const files = shardBuilt[i].payload.changedFiles;
+    const validFiles = new Set(files.map(entry => entry.file));
+    const priorRejections = rejectedCount;
+    for (const raw of res.candidates) {
+      const normalized = normalizeCandidate(raw, validFiles, baseResult);
       if (normalized) collected.push(normalized);
-      else invalidCandidate = true;
+      else rejectedCount += 1;
     }
-    if (invalidCandidate) failedShards.push({ name: shardBuilt[i].name, stage: 'review', reason: 'invalid-candidate', error: 'invalid-candidate', incomplete: true });
-    dismissedSignals.push(...sanitizeDismissedSignals(res?.dismissedSignals));
+    if (rejectedCount > priorRejections) failedShards.push({ name: shardBuilt[i].name, stage: 'review', reason: 'invalid-candidate', error: 'invalid-candidate', incomplete: true });
+    dismissedSignals.push(...sanitizeDismissedSignals(res.dismissedSignals, files));
   }
 
   return {
-    shardCount: shardBuilt.length,
+    shardCount: shardBuilt.filter(shard => shard.user).length,
+    rejectedCount,
     allChangedFiles,
     truncatedFiles,
     omissions,
@@ -388,58 +365,39 @@ function mergeSettledShardResults(shardBuilt, settled, validFileSet, baseResult)
   };
 }
 
-async function executePass1Shards({ baseResult, llmClient, systemPrompt, mode, maxContextChars, validFileSet, force }) {
-  const overhead = systemPrompt.length + buildPass1PromptLabel(baseResult.mode).length + 1024;
-  const payloadBudget = Math.max(0, maxContextChars - overhead);
-  const initial = buildCompactReviewPayload(baseResult, null, payloadBudget);
-  const shouldShard = mode === 'sharded-by-subsystem' || initial.truncatedFiles.length > 0 || (force && initial.payload.changedFiles.length > 5);
-  const shards = shouldShard ? buildSubsystemShards(baseResult) : null;
-
-  if (!shards) {
-    const pass1 = await llmClient.callJson({
-      system: systemPrompt,
-      user: wrapUntrustedPayload(buildPass1PromptLabel(baseResult.mode), initial.payload),
-    });
-    const schemaValid = Array.isArray(pass1?.candidates) && (pass1.dismissedSignals === undefined || Array.isArray(pass1.dismissedSignals));
-    const normalized = schemaValid
-      ? pass1.candidates.map((c) => normalizeCandidate(c, new Set(initial.payload.changedFiles.map((entry) => entry.file)), baseResult)).filter(Boolean)
-      : [];
-    const candidatesValid = schemaValid && normalized.length === pass1.candidates.length;
-    return {
-      shardCount: 1,
-      allChangedFiles: initial.payload.changedFiles,
-      truncatedFiles: initial.truncatedFiles,
-      rawCandidates: dedupeCandidates(normalized),
-      dismissedSignals: sanitizeDismissedSignals(pass1?.dismissedSignals),
-      failedShards: candidatesValid ? [] : [{ name: 'all', stage: 'review', reason: schemaValid ? 'invalid-candidate' : 'invalid-response-schema', error: 'invalid-response' }],
-      omissions: initial.omissions,
-    };
+async function executePass1Shards({ baseResult, llmClient, systemPrompt, mode, maxContextChars, force, isAborted }) {
+  function prepareShard(name, files) {
+    const label = buildPass1PromptLabel(baseResult.mode, name);
+    const budget = Math.max(0, maxContextChars - systemPrompt.length - label.length - 128);
+    const built = buildCompactReviewPayload(baseResult, files, budget);
+    const user = wrapUntrustedPayload(label, built.payload);
+    if (user.length + systemPrompt.length > maxContextChars) {
+      for (const { file } of built.payload.changedFiles) {
+        built.truncatedFiles.push(file);
+        built.omissions.push({ file, reason: 'request-budget', stage: 'review' });
+      }
+      built.payload.changedFiles = [];
+    }
+    return { ...built, name: name ?? 'all', user: built.payload.changedFiles.length ? user : null };
   }
 
-  const shardBuilt = shards.map((s) => ({
-    name: s.name,
-    ...buildCompactReviewPayload(baseResult, new Set(s.files), payloadBudget),
-  }));
-
-  const settled = await Promise.allSettled(
-    shardBuilt.map((s) =>
-      llmClient.callJson({
-        system: systemPrompt,
-        user: wrapUntrustedPayload(buildPass1PromptLabel(baseResult.mode, s.name), s.payload),
-      }),
-    ),
-  );
-
-  return mergeSettledShardResults(shardBuilt, settled, validFileSet, baseResult);
+  const initial = prepareShard(null, null);
+  const shouldShard = mode === 'sharded-by-subsystem' || initial.truncatedFiles.length > 0 || (force && initial.payload.changedFiles.length > 5);
+  const shards = shouldShard ? buildSubsystemShards(baseResult) : null;
+  const built = shards ? shards.map(s => prepareShard(s.name, new Set(s.files))) : [initial];
+  const settled = await Promise.allSettled(built.map(async ({ user }) =>
+    user && llmClient.callJson({ system: systemPrompt, user, maxContextChars }),
+  ));
+  return mergeSettledShardResults(built, settled, baseResult, isAborted);
 }
 
-async function runHostileVerification({ llmClient, candidates, changedFiles, dismissedSignals, scanMode, maxContextChars }) {
+async function runHostileVerification({ llmClient, candidates, changedFiles, dismissedSignals, maxContextChars }) {
   const fileByPath = new Map(changedFiles.map((entry) => [entry.file, entry]));
   const groups = [];
   let current = [];
   const requestLength = (items) => {
     const payload = { candidates: items.map((item, index) => ({ index, ...item })), changedFiles: [...new Set(items.map((item) => item.file))].map((file) => fileByPath.get(file)).filter(Boolean) };
-    return HOSTILE_VERIFIER_SYSTEM_PROMPT.length + wrapUntrustedPayload(buildPass2PromptLabel(scanMode), payload).length;
+    return HOSTILE_VERIFIER_SYSTEM_PROMPT.length + wrapUntrustedPayload(VERIFICATION_LABEL, payload).length;
   };
   const pendingCandidates = [];
   const omissions = [];
@@ -464,7 +422,7 @@ async function runHostileVerification({ llmClient, candidates, changedFiles, dis
   let verifierShards = 0;
   for (const group of groups) {
     verifierShards += 1;
-    const user = wrapUntrustedPayload(buildPass2PromptLabel(scanMode), {
+    const user = wrapUntrustedPayload(VERIFICATION_LABEL, {
       candidates: group.map((item, index) => ({ index, ...item })),
       changedFiles: [...new Set(group.map((item) => item.file))].map((file) => fileByPath.get(file)).filter(Boolean),
     });
@@ -475,7 +433,7 @@ async function runHostileVerification({ llmClient, candidates, changedFiles, dis
       continue;
     }
     let pass2;
-    try { pass2 = await llmClient.callJson({ system: HOSTILE_VERIFIER_SYSTEM_PROMPT, user }); }
+    try { pass2 = await llmClient.callJson({ system: HOSTILE_VERIFIER_SYSTEM_PROMPT, user, maxContextChars }); }
     catch { pendingCandidates.push(...group); incomplete = true; continue; }
     const verdictByIndex = new Map();
     let invalid = !Array.isArray(pass2?.verdicts);
@@ -525,10 +483,10 @@ export function buildSkippedLlmResult(baseResult, { provider = 'auto', model = n
   };
 }
 
-async function executeReviewStages({ baseResult, llmClient, systemPrompt, mode, maxContextChars, validFileSet, force, isAborted }) {
+async function executeReviewStages({ baseResult, llmClient, systemPrompt, mode, maxContextChars, force, isAborted }) {
   let pass1Out;
   try {
-    pass1Out = await executePass1Shards({ baseResult, llmClient, systemPrompt, mode, maxContextChars, validFileSet, force });
+    pass1Out = await executePass1Shards({ baseResult, llmClient, systemPrompt, mode, maxContextChars, force, isAborted });
   } catch {
     pass1Out = { shardCount: 1, allChangedFiles: [], truncatedFiles: [], rawCandidates: [], dismissedSignals: [], failedShards: [{ name: 'all', stage: 'review', reason: isAborted() ? 'deadline-or-abort' : 'request-failed', error: 'request-failed' }] };
   }
@@ -542,7 +500,7 @@ async function executeReviewStages({ baseResult, llmClient, systemPrompt, mode, 
     try {
       const verification = await runHostileVerification({
         llmClient, candidates: pass1Out.rawCandidates, changedFiles: pass1Out.allChangedFiles,
-        dismissedSignals: pass1Out.dismissedSignals, scanMode: baseResult.mode,
+        dismissedSignals: pass1Out.dismissedSignals,
         maxContextChars,
       });
       verifiedCandidates = verification.verified;
@@ -565,7 +523,6 @@ function createDeadlineClient(llmClient, externalSignal, timeoutMs) {
   if (externalSignal?.aborted) abort();
   else externalSignal?.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(() => controller.abort(new Error('Review deadline exceeded')), timeoutMs);
-  timer.unref?.();
   const client = {
     ...llmClient,
     async callJson(request) {
@@ -600,11 +557,13 @@ export async function runTwoPassReview({
   timeoutMs = 90_000,
 }) {
   const mode = baseResult.prepareContext?.recommendedReviewMode ?? 'single-pass';
-  if (!force && mode === 'skip-clean') {
+  if (!force && ['skip-clean', 'skip-unsupported', 'skip-incomplete'].includes(mode)) {
     return buildSkippedLlmResult(baseResult, {
       provider: llmClient?.provider ?? 'auto',
       model: llmClient?.model ?? null,
-      reason: 'skip-clean',
+      reason: mode,
+      incomplete: mode === 'skip-incomplete',
+      omissions: baseResult.prepareContext.omittedFiles,
     });
   }
   if (Object.keys(baseResult.prepareContext?.changedContext ?? {}).length === 0) {
@@ -614,15 +573,24 @@ export async function runTwoPassReview({
     });
   }
 
-  const validFileSet = buildValidFileSet(baseResult);
+  if (!hasReviewPolicy(baseResult.reviewPolicy ?? baseResult.prepareContext.reviewPolicy)) {
+    return buildSkippedLlmResult(baseResult, {
+      provider: llmClient?.provider, model: llmClient?.model, reason: 'invalid-review-policy', incomplete: true,
+    });
+  }
+  if (!Number.isSafeInteger(maxContextChars) || maxContextChars < 1) throw new RangeError('Expected a positive review context budget');
   const deadline = createDeadlineClient(llmClient, externalSignal, timeoutMs);
   const rubricsSection = rubricsText ? `\n\n## Pragmatic SOLID Rubrics\n${rubricsText}` : '';
   const systemPrompt = `${REVIEWER_SYSTEM_PROMPT}${rubricsSection}`;
 
-  const stages = await executeReviewStages({ baseResult, llmClient: deadline.client, systemPrompt, mode, maxContextChars, validFileSet, force, isAborted: () => deadline.controller.signal.aborted });
+  let stages;
+  try {
+    stages = await executeReviewStages({ baseResult, llmClient: deadline.client, systemPrompt, mode, maxContextChars, force, isAborted: () => deadline.controller.signal.aborted });
+  } finally {
+    deadline.clear();
+  }
   const { pass1Out, verifiedCandidates, disprovedCount, verifierIncomplete, verifierShards, pendingCandidates, verifierOmissions } = stages;
-  const passes = verifierShards > 0 ? 2 : 1;
-  deadline.clear();
+  const passes = verifierShards > 0 ? 2 : pass1Out.shardCount > 0 ? 1 : 0;
   const merged = mergeVerifiedFindings(baseResult, verifiedCandidates);
   return {
     ...baseResult,
@@ -637,7 +605,11 @@ export async function runTwoPassReview({
       passes,
       shards: pass1Out.shardCount,
       verifierShards,
+      rejectedCount: pass1Out.rejectedCount ?? 0,
       admittedCount: pass1Out.rawCandidates.length,
+      mergedCount: merged.mergedCount,
+      suppressedCount: merged.suppressedCount,
+      addedCount: merged.addedCount,
       verifiedCount: verifiedCandidates.length,
       disprovedCount,
       pendingCount: pendingCandidates.length,

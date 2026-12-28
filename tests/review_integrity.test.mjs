@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { partitionUnsupportedFiles } from '../src/core/prepare.mjs';
-import { reviewSolid, runTwoPassReview } from '../src/index.mjs';
+import { checkSolid, formatReport, reviewSolid, runTwoPassReview } from '../src/index.mjs';
 
 function baseResult({ mode = 'diff', changedFiles = ['src/a.ts'], policy = undefined, findings = [] } = {}) {
   const changedContext = Object.fromEntries(changedFiles.map((file) => [file, {
@@ -153,7 +153,7 @@ test('unversioned policy and fabricated evidence cannot certify a candidate', as
     mutate(base);
     let calls = 0;
     const reviewed = await runTwoPassReview({ baseResult: base, force: true, llmClient: { async callJson() { calls += 1; return { candidates: [candidate()], dismissedSignals: [] }; } } });
-    assert.equal(calls, 1);
+    assert.equal(calls, base.reviewPolicy ? 1 : 0);
     assert.equal(reviewed.findings.length, 0);
     assert.equal(reviewed.llmReview.incomplete, true);
     assert.equal(reviewed.llmReview.verifiedCount, 0);
@@ -182,6 +182,9 @@ test('verified semantic evidence merges into a matching mechanical issue without
       : { candidates: [candidate()], dismissedSignals: [] };
   } } });
   assert.equal(reviewed.findings.length, 1);
+  assert.equal(mechanical.whyItHurts, 'Existing explanation.');
+  assert.equal(reviewed.llmReview.mergedCount, 1);
+  assert.equal(reviewed.llmReview.addedCount, 0);
   assert.match(reviewed.findings[0].whyItHurts, /Existing explanation/);
   assert.match(reviewed.findings[0].whyItHurts, /Changing transport/);
   assert.equal(reviewed.findings[0].reviewVerdict.status, 'verified');
@@ -199,4 +202,110 @@ test('distinct verified issues on the same line survive identity deduplication',
   assert.deepEqual(reviewed.findings.map((item) => item.symbol), ['Thing.run', 'Thing.save']);
   assert.equal(reviewed.llmReview.admittedCount, 2);
   assert.equal(reviewed.llmReview.verifiedCount + reviewed.llmReview.disprovedCount + reviewed.llmReview.pendingCount, 2);
+});
+
+test('unsupported and incomplete inputs skip before provider setup with distinct reasons', async t => {
+  for (const [file, text, reason] of [['app.py', 'print(1)', 'skip-unsupported'], ['app.ts', 'const a = ;', 'skip-incomplete']]) {
+    const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-skip-'));
+    t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
+    await fs.writeFile(path.join(repoRoot, file), text);
+    let calls = 0;
+    const automatic = await reviewSolid({ repoRoot, scanAll: true, provider: 'unavailable' });
+    const direct = await runTwoPassReview({ baseResult: automatic, llmClient: { async callJson() { calls += 1; } } });
+    for (const report of [automatic, direct]) {
+      assert.equal(report.llmReview.reason, reason);
+      assert.equal(report.llmReview.incomplete, reason === 'skip-incomplete');
+      assert.equal(report.llmReview.passes, 0);
+    }
+    assert.equal(calls, 0);
+  }
+});
+
+test('missing policy fields prevent transmission even when the response would be empty', async () => {
+  for (const key of ['departures', 'inlineIgnores', 'disabledRuleIds']) {
+    const base = baseResult();
+    delete base.reviewPolicy[key];
+    let calls = 0;
+    const result = await runTwoPassReview({ baseResult: base, llmClient: {
+      async callJson() { calls += 1; return { candidates: [] }; },
+    } });
+    assert.equal(calls, 0);
+    assert.equal(result.llmReview.incomplete, true);
+    assert.equal(result.llmReview.reason, 'invalid-review-policy');
+  }
+});
+
+test('a grounded quote cannot admit fabricated evidence or an invalid dismissal alongside it', async () => {
+  const valid = candidate();
+  for (const extra of ['src/a.ts:2 fabricated quote', 'src/b.ts:2 line 2 source marker', 'src/a.ts:8 not supplied']) {
+    let calls = 0;
+    const result = await runTwoPassReview({ baseResult: baseResult(), llmClient: {
+      async callJson() {
+        calls += 1;
+        return { candidates: [{ ...valid, evidence: [...valid.evidence, extra] }],
+          dismissedSignals: [{ line: 2, file: valid.file, reason: 'Missing rule' }, { ...valid, line: 11, reason: 'Wrong line' }] };
+      },
+    } });
+    assert.equal(calls, 1);
+    assert.equal(result.llmReview.rejectedCount, 1);
+    assert.equal(result.llmReview.incomplete, true);
+    assert.deepEqual(result.llmReview.dismissedSignals, []);
+  }
+});
+
+test('the first oversized source and oversized request metadata never reach the provider', async () => {
+  for (const key of ['source', 'metadata']) {
+    const base = baseResult();
+    if (key === 'source') base.prepareContext.changedContext['src/a.ts'].sourceLines[0].text = 'x'.repeat(8000);
+    else base.diff = { range: 'x'.repeat(8000) };
+    let calls = 0;
+    const result = await runTwoPassReview({ baseResult: base, maxContextChars: 4000, llmClient: {
+      async callJson() { calls += 1; return { candidates: [] }; },
+    } });
+    assert.equal(calls, 0);
+    assert.equal(result.llmReview.passes, 0);
+    assert.equal(result.llmReview.incomplete, true);
+    assert.deepEqual(result.llmReview.omissions, [{ file: 'src/a.ts', stage: 'review', reason: 'request-budget' }]);
+    for (const format of ['terminal', 'markdown']) assert.match(formatReport(format, result), /request-budget/);
+  }
+});
+
+test('preparation and sharded requests agree on eligible root files, generated sources and tests', async t => {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-groups-'));
+  t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
+  await fs.mkdir(path.join(repoRoot, 'src', 'service'), { recursive: true });
+  const expected = ['a.ts', 'b.ts', ...Array.from({ length: 14 }, (_, i) => 'src/service/f' + i + '.ts')];
+  for (const file of expected) await fs.writeFile(path.join(repoRoot, file), 'export const x = 1;\n');
+  await fs.writeFile(path.join(repoRoot, 'a.ts'), "import './b';\n");
+  await fs.writeFile(path.join(repoRoot, 'b.ts'), "import './a';\n");
+  await fs.writeFile(path.join(repoRoot, 'ignored.test.ts'), 'export const testFile = 0;\n');
+  await fs.writeFile(path.join(repoRoot, 'machine.ts'), '// @generated\nexport const generated = true;\n');
+  const base = await checkSolid({ repoRoot, scanAll: true, includePrepareContext: true });
+  assert.equal(base.prepareContext.recommendedReviewMode, 'sharded-by-subsystem');
+  assert.deepEqual(Object.keys(base.prepareContext.changedContext).sort(), expected.sort());
+  const sent = [];
+  const result = await runTwoPassReview({ baseResult: base, llmClient: {
+    async callJson({ user }) {
+      const payload = JSON.parse(user.split('<untrusted_pr_diff>\n')[1].split('\n</untrusted_pr_diff>')[0]);
+      sent.push(payload.changedFiles.map(item => item.file).sort());
+      return { candidates: [] };
+    },
+  } });
+  assert.equal(result.llmReview.incomplete, false);
+  assert.deepEqual(sent.sort(), Object.values(base.prepareContext.subsystems).map(group => group.sort()).sort());
+  assert.deepEqual(base.prepareContext.subsystems['.'], ['a.ts', 'b.ts']);
+});
+
+test('exact source omission ranges survive preparation and appear in both review reports', async t => {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-clipped-'));
+  t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
+  await fs.writeFile(path.join(repoRoot, 'long.ts'), 'void 1;\n'.repeat(150));
+  const result = await reviewSolid({ repoRoot, scanAll: true, forceLlm: true, llmClient: {
+    async callJson() { return { candidates: [] }; },
+  } });
+  const omission = result.llmReview.omissions[0];
+  assert.equal(omission.count, 30);
+  assert.deepEqual(omission.ranges, [{ start: 121, end: 150 }]);
+  assert.equal(omission.stage, 'source');
+  for (const format of ['terminal', 'markdown']) assert.match(formatReport(format, result), /source-lines-omitted/);
 });

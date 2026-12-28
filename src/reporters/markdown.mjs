@@ -127,7 +127,7 @@ function reviewNotices(llmReview) {
   }
   for (const file of llmReview.truncatedFiles ?? []) blocks.push(`- Clipped from review context: ${formatCodeSpan(file)}`);
   for (const omission of llmReview.omissions ?? []) {
-    blocks.push('- Omitted ' + formatCodeSpan(omission.file ?? '(group)') + ' — ' + sanitizeText(omission.reason));
+    blocks.push('- Omitted ' + formatCodeSpan(omission.file ?? '(group)') + ' — ' + sanitizeText(omission.reason) + ' (' + sanitizeText(omission.stage ?? 'source') + ')');
   }
   for (const file of llmReview.omittedFiles ?? []) blocks.push(`- Omitted from review context: ${formatCodeSpan(file)}`);
   return blocks;
@@ -221,17 +221,18 @@ export function formatMarkdownReport(result) {
   if (result.llmReview) {
     const llm = result.llmReview;
     const status = llm.incomplete || llm.failedShards?.length || llm.truncatedFiles?.length || llm.omittedFiles?.length ? 'incomplete' : llm.skipped ? 'skipped' : 'complete';
+    const omittedFiles = new Set([...(llm.omittedFiles ?? []), ...(llm.omissions ?? []).map(item => item.file)]);
     const shards = llm.shards > 1 ? ` across ${llm.shards} subsystem shards` : '';
-    append(`### Layer 2 AI review\n\nStatus: ${status}; ${llm.passes ?? 0} pass(es)${shards}, ${llm.verifiedCount ?? 0} verified, ${llm.disprovedCount ?? 0} disproved; ${llm.failedShards?.length ?? 0} failed shard(s), ${llm.truncatedFiles?.length ?? 0} clipped file(s), ${llm.omittedFiles?.length ?? 0} omitted file(s).`, 'review');
+    append(`### Layer 2 AI review\n\nStatus: ${status}; ${llm.passes ?? 0} pass(es)${shards}, ${llm.verifiedCount ?? 0} verified, ${llm.disprovedCount ?? 0} disproved; ${llm.failedShards?.length ?? 0} failed shard(s), ${llm.truncatedFiles?.length ?? 0} clipped file(s), ${omittedFiles.size} omitted file(s).`, 'review');
     if (llm.truncatedFiles?.length) append(`> **Note:** ${llm.truncatedFiles.length} file(s) exceeded the Layer 2 context budget and were not sent to the LLM.`, 'review');
     if (llm.failedShards?.length) {
       const names = llm.failedShards.filter((shard) => shard && typeof shard === 'object').map((shard) => formatCodeSpan(shard.name ?? 'unknown')).join(', ');
       append(`> **Warning:** ${llm.failedShards.length} Layer 2 subsystem shard(s) failed (${names || 'unknown'}); AI review results are partial.`, 'review');
     }
     for (const block of reviewNotices(llm)) append(block, 'review');
-    if (llm.dismissedSignals?.length) append(`Dismissed / Disproved Signals (${llm.dismissedSignals.length})`, 'review', false);
-    for (const dismissed of llm.dismissedSignals ?? []) {
-      if (!dismissed || typeof dismissed !== 'object') continue;
+    const dismissals = (llm.dismissedSignals ?? []).filter(item => item && typeof item === 'object');
+    if (dismissals.length) append(`Dismissed / Disproved Signals (${dismissals.length})`, 'review', false);
+    for (const dismissed of dismissals) {
       append(`- ${dismissed.ruleId ? formatRuleLink(dismissed.ruleId) : formatCodeSpan('unknown rule')}${dismissed.file ? ` ${formatCodeSpan(`${dismissed.file}:${dismissed.line ?? 1}`)}` : ''} — ${sanitizeText(dismissed.reason ?? 'disproved')}`, 'review');
     }
   }
