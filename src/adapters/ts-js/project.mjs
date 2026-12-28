@@ -1,6 +1,6 @@
 import path from 'node:path';
 import ts from 'typescript';
-import { buildResolverContext, probeCandidate, resolveProjectPathAlias, resolveWorkspaceImport } from './import_resolver.mjs';
+import { buildResolverContext, resolveProjectPathAlias, resolveWorkspaceImport } from './import_resolver.mjs';
 
 const INPUT_OR_EMIT_DIAGNOSTICS = new Set([18002, 18003, 5055]);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -142,27 +142,24 @@ export function createSnapshotProject({
     compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
     recordConfigDiagnostics(parsed.errors, configPath);
   } else if (configPath && normalizedSources.has(normalizeConfigPath(configPath, root))) {
-    const relConfig = hostRelativePath(normalizeConfigPath(configPath, root));
-    const parsedJson = ts.parseConfigFileTextToJson(relConfig, normalizedSources.get(relConfig));
-    if (parsedJson.error) recordConfigDiagnostics([parsedJson.error], relConfig);
+    const realConfig = normalizeConfigPath(configPath, root);
+    const hostConfig = hostRelativePath(realConfig);
+    const parsedJson = ts.parseConfigFileTextToJson(hostConfig, normalizedSources.get(realConfig));
+    if (parsedJson.error) recordConfigDiagnostics([parsedJson.error], realConfig);
     if (parsedJson.config) {
-      const parsed = ts.parseJsonConfigFileContent(parsedJson.config, host, path.dirname(path.resolve(root, relConfig)), undefined, path.resolve(root, relConfig));
+      const parsed = ts.parseJsonConfigFileContent(parsedJson.config, host, path.dirname(path.resolve(root, hostConfig)), undefined, path.resolve(root, hostConfig));
       compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
-      recordConfigDiagnostics(parsed.errors, relConfig);
+      recordConfigDiagnostics(parsed.errors, realConfig);
     }
   }
 
   const absoluteRoots = fileNames.map((fileName) => path.resolve(root, hostRelativePath(fileName)));
   const resolver = resolverContext ?? buildResolverContext([...normalizedSources.keys()], normalizedSources);
-  const projectSourcePaths = new Set(normalizedSources.keys());
   function resolveSnapshotModule(specifier, containingFile, usageMode, redirectedReference) {
-    const realContaining = sourceRelativePath(containingFile, root);
-    if (/^\.\.?($|\/)/.test(specifier)) {
-      const requested = path.posix.join(path.posix.dirname(realContaining), specifier);
-      const target = probeCandidate(requested, projectSourcePaths);
-      if (target) return { resolvedModule: { resolvedFileName: path.resolve(root, hostRelativePath(target)), extension: path.extname(target) } };
-    }
-    const resolved = ts.resolveModuleName(specifier, containingFile, compilerOptions, host, undefined,
+    const hostSpecifier = process.platform !== 'win32' && /[\\~]/.test(specifier)
+      ? hostRelativePath(specifier)
+      : specifier;
+    const resolved = ts.resolveModuleName(hostSpecifier, containingFile, compilerOptions, host, undefined,
       redirectedReference, usageMode);
     if (resolved.resolvedModule && absoluteFiles.has(path.resolve(resolved.resolvedModule.resolvedFileName))) return resolved;
     const target = /^\.\.?($|\/)|^[/#]/.test(specifier) ? null

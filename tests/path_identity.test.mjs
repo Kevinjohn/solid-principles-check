@@ -7,6 +7,7 @@ import path from 'node:path';
 import { checkSolid } from '../src/index.mjs';
 import { resolveScope } from '../src/core/diff.mjs';
 import { readFilesAtRefBatch } from '../src/core/git.mjs';
+import { createSnapshotProject } from '../src/adapters/ts-js/project.mjs';
 
 test('POSIX Git path identities survive snapshots, TypeScript dependencies, API and CLI reports', async (t) => {
   if (process.platform === 'win32') return t.skip('POSIX backslash filenames are not available on Windows');
@@ -66,4 +67,33 @@ test('POSIX Git path identities survive snapshots, TypeScript dependencies, API 
   assert.equal(cli.status, 1, cli.stderr);
   const cliReport = JSON.parse(cli.stdout);
   for (const file of names) assert.ok(cliReport.findings.some(({ file: found, ruleId, line }) => found === file && ruleId === 'SOLID-L01' && line === 4), JSON.stringify(file));
+});
+
+test('snapshot project keeps TypeScript resolution precedence and real config identities', () => {
+  const resolution = createSnapshotProject({
+    files: ['index.ts'],
+    sources: new Map([
+      ['index.ts', 'export {}'],
+      ['lib/index.ts', 'export {}'],
+      ['lib/package.json', '{"main":"entry.js"}'],
+      ['lib/entry.ts', 'export {}'],
+    ]),
+  });
+  assert.equal(resolution.resolveModule('index.ts', './lib'), 'lib/entry.ts');
+
+  for (const directory of ['p~kg', 'p\\kg']) {
+    const configPath = `${directory}/tsconfig.json`;
+    const sourcePath = `${directory}/index.ts`;
+    const project = createSnapshotProject({
+      files: [sourcePath],
+      configPath,
+      partitioned: true,
+      sources: new Map([
+        [configPath, '{"compilerOptions":{"target":"ES2022"}}'],
+        [sourcePath, 'export const value = 1;'],
+      ]),
+    });
+    assert.ok(project.files.includes(sourcePath));
+    assert.equal(project.projectDiagnostics.length, 0);
+  }
 });
