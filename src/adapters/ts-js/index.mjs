@@ -272,7 +272,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
   function publishImport({ specifier, isTypeOnly, line, bindings, bindingAliases, flags, hasLiveBinding }, emitted) {
     const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode);
     const packageTarget = !resolvedPath && specifier.startsWith('#')
-      ? packageImportTarget(relPath, specifier, resolverCtx)?.external : undefined;
+      ? packageImportTarget(relPath, specifier, resolverCtx, flags.usageNode)?.external : undefined;
     const isExternal =
       !resolvedPath &&
       specifier !== '.' &&
@@ -661,6 +661,7 @@ export const tsJsAdapter = Object.freeze({
     for (const [selectedConfig, groupFiles] of groups) {
       const snapshotProject = projectContext ?? createSnapshotProject({
         files: groupFiles,
+        resolverContext: sharedResolver,
         sources: sourceMap,
         config,
         configPath: selectedConfig,

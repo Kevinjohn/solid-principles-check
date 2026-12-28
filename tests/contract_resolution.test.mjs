@@ -108,3 +108,18 @@ export class Shadow<Contract extends object> implements Contract { write() { thr
     .filter(({ ruleId, tier }) => ruleId === 'SOLID-L01' && tier === 'signal')
     .map(({ symbol }) => symbol), ['Shadow.write']);
 });
+
+test('named workspace imports and relative imports have the same compiler-confirmed contract', async () => {
+  const result = await checkFixture({
+    'ports/package.json': JSON.stringify({ name: 'ports', exports: { '.': './index.ts' } }),
+    'ports/index.ts': 'export interface Port { read(): string; }',
+    'ports/private.ts': 'export interface Hidden { read(): string; }',
+    'reader.ts': `import type { Port } from 'ports';
+import type { Port as Local } from './ports/index.js';
+import type { Hidden } from 'ports/private';
+export class Workspace implements Port { read(): string { throw new Error('Unsupported'); } }
+export class Relative implements Local { read(): string { throw new Error('Unsupported'); } }
+export class Private implements Hidden { read(): string { throw new Error('Unsupported'); } }`,
+  });
+  assert.deepEqual(lawPairs(result), [['Workspace.read', 'ports/index.ts'], ['Relative.read', 'ports/index.ts']]);
+});

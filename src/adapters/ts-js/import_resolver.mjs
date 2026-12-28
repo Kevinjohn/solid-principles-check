@@ -198,12 +198,10 @@ function parsePackageMetadata(sourceMap) {
   return { packageScopes, workspacePackages };
 }
 
-function resolveWorkspaceImport(specifier, ctx, fromRelPath) {
-  const isRequire = ctx.snapshotProject?.isCommonJsFile(fromRelPath) ?? /\.(?:cjs|cts)$/i.test(fromRelPath);
+export function resolveWorkspaceImport(specifier, ctx, isRequire, conditions) {
   for (const pkg of ctx.workspacePackages) {
     if (specifier !== pkg.name && !specifier.startsWith(`${pkg.name}/`)) continue;
     const subKey = specifier === pkg.name ? '.' : `./${specifier.slice(pkg.name.length + 1)}`;
-    const conditions = ctx.snapshotProject?.compilerOptions?.customConditions;
     for (const target of mappedTargets(pkg.exportsMap, subKey, isRequire, conditions)) {
       const hit = probeWorkspaceSourceTarget(pkg.pkgDir, target, ctx.repoFileSet);
       if (hit) return hit;
@@ -233,7 +231,7 @@ function mappedTargets(mapping, specifier, isRequire, conditions) {
     .map(target => target.replaceAll('*', () => wildcard));
 }
 
-export function packageImportTarget(fromRelPath, specifier, ctx) {
+export function packageImportTarget(fromRelPath, specifier, ctx, usageNode) {
   let directory = path.posix.dirname(normalizePath(fromRelPath));
   while (directory !== '.' && !ctx.packageScopes.has(directory)) {
     const parent = path.posix.dirname(directory);
@@ -243,7 +241,7 @@ export function packageImportTarget(fromRelPath, specifier, ctx) {
   const base = directory === '.' ? '' : directory;
   const imports = ctx.packageScopes.get(base);
   if (!imports) return null;
-  const isRequire = ctx.snapshotProject?.isCommonJsFile(fromRelPath) ?? /\.(?:cjs|cts)$/i.test(fromRelPath);
+  const isRequire = ctx.snapshotProject?.isCommonJsFile(fromRelPath, usageNode) ?? /\.(?:cjs|cts)$/i.test(fromRelPath);
   const conditions = ctx.snapshotProject?.compilerOptions?.customConditions;
   for (const target of mappedTargets(imports, specifier, isRequire, conditions)) {
     if (target.startsWith('./')) {
@@ -324,9 +322,9 @@ export function resolveImportSpecifier(fromRelPath, specifier, ctx, usageNode = 
     return probeCandidate(rawTarget, ctx.repoFileSet);
   }
 
-  if (specifier.startsWith('#')) return packageImportTarget(normalizedFrom, specifier, ctx)?.resolvedPath ?? null;
+  if (specifier.startsWith('#')) return packageImportTarget(normalizedFrom, specifier, ctx, usageNode)?.resolvedPath ?? null;
 
-  if (ctx.snapshotProject) return resolveWorkspaceImport(specifier, ctx, normalizedFrom);
+  if (ctx.snapshotProject) return null;
 
   for (const entry of ctx.tsPaths) {
     if (entry.configDir && !normalizedFrom.startsWith(entry.configDir)) continue;
@@ -340,5 +338,5 @@ export function resolveImportSpecifier(fromRelPath, specifier, ctx, usageNode = 
     }
   }
 
-  return resolveWorkspaceImport(specifier, ctx, normalizedFrom);
+  return resolveWorkspaceImport(specifier, ctx, /\.(?:cjs|cts)$/i.test(normalizedFrom));
 }

@@ -188,11 +188,12 @@ export class Unrelated implements Port {}`,
     .findings.filter(item => item.ruleId === 'SOLID-L04');
   const unproven = await observations({});
   assert.deepEqual(unproven.map(item => item.tier), ['signal']);
-  const mixed = await observations({
+  const legacy = {
     'older.ts': `import type { Port } from './port.js';
 // @ts-expect-error incomplete legacy implementation
 export class Older implements Port { save() {} }`,
-  });
+  };
+  const mixed = await observations(legacy);
   assert.deepEqual(mixed.map(item => [item.file, item.line, item.tier]), [['client.ts', 3, 'rule']]);
   assert.match(mixed[0].message, /!==/);
   assert.deepEqual(mixed[0].metrics.implementations, [
@@ -202,6 +203,13 @@ export class Older implements Port { save() {} }`,
   assert.equal(mixed[0].metrics.contractFile, 'port.ts');
   assert.match(mixed[0].evidence.join(' '), /Older/);
   assert.match(mixed[0].evidence.join(' '), /Writer/);
+  const repeated = await observations({
+    ...legacy,
+    'client.ts': sources['client.ts'].replace('  if (typeof', "  const available = typeof sink.flush === 'function';\n  if (typeof"),
+  });
+  assert.deepEqual(repeated.map(item => [item.line, item.tier]), [[4, 'rule']]);
+  const alias = await observations({ ...legacy, 'port.ts': 'export type Port = { save(): void; flush(): void; };' });
+  assert.deepEqual(alias.map(item => [item.line, item.tier]), [[3, 'rule']]);
   const optional = await observations({ 'port.ts': 'export interface Port { save(): void; flush?(): void; }' });
   assert.deepEqual(optional, []);
 });

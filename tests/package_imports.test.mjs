@@ -141,3 +141,21 @@ test('a CommonJS load cannot invent an import-only workspace edge', async () => 
   assert.equal(imports.find(item => item.file === 'app.cts').resolvedPath, null);
   assert.equal(imports.find(item => item.file === 'app.mts').resolvedPath, 'pkg/src/index.ts');
 });
+
+test('dynamic import in CommonJS uses the import target and preserves a real forbidden layer crossing', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-workspace-mode-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'domain'));
+  await fs.mkdir(path.join(root, 'infra'));
+  await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ layers: [
+    { name: 'domain', include: ['domain/**'], disallow: ['infra'] },
+    { name: 'infra', include: ['infra/**'] },
+  ] }));
+  await fs.writeFile(path.join(root, 'infra/package.json'), JSON.stringify({ name: 'pkg', exports: { import: './index.mjs' } }));
+  await fs.writeFile(path.join(root, 'infra/index.mjs'), 'export const value = 1;');
+  await fs.writeFile(path.join(root, 'domain/main.cjs'), "exports.load = () => import('pkg');");
+  const report = await checkSolid({ repoRoot: root, scanAll: true, failOn: 'error' });
+  assert.equal(report.exitCode, 1);
+  assert.deepEqual(report.findings.filter(item => item.ruleId === 'SOLID-D02')
+    .map(item => [item.file, item.metrics.target]), [['domain/main.cjs', 'infra/index.mjs']]);
+});

@@ -192,7 +192,7 @@ function indexImplementedCapabilities(headIR) {
     for (const cls of file.classes) {
       if (cls.isAbstract) continue;
       for (const target of cls.contractEvidence?.targets ?? []) {
-        if (!target.resolved || target.kind !== 'interface') continue;
+        if (!target.resolved || !['interface', 'type'].includes(target.kind)) continue;
         for (const member of target.members) {
           if (member.optional || !member.parameters.length || !member.contractKey) continue;
           const state = member.declaredOnInstance ? 'declared' : 'missing';
@@ -218,7 +218,9 @@ export const lspCapabilitySniffingRule = Object.freeze({
       for (const fn of file.functions) {
         if (fn.isTypeGuard) continue;
         const seen = new Set();
-        for (const sniff of fn.capabilitySniffs ?? []) {
+        // A stored boolean probe must not hide a later conditional workaround.
+        const probes = [...(fn.capabilitySniffs ?? [])].sort((a, b) => Number(Boolean(b.contractKey)) - Number(Boolean(a.contractKey)));
+        for (const sniff of probes) {
           if (isOptionsLikeTypeName(sniff.paramType)) continue;
           if (/(?:Result|Choices|Intent|Outcome|Response|Request|Context|Metadata|Input|State)$/u.test(sniff.paramType ?? '')) {
             continue;

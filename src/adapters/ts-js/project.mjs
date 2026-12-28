@@ -1,6 +1,6 @@
 import path from 'node:path';
 import ts from 'typescript';
-import { resolveProjectPathAlias } from './import_resolver.mjs';
+import { buildResolverContext, resolveProjectPathAlias, resolveWorkspaceImport } from './import_resolver.mjs';
 
 const INPUT_OR_EMIT_DIAGNOSTICS = new Set([18002, 18003, 5055]);
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -34,6 +34,7 @@ export function createSnapshotProject({
   config,
   configPath,
   compilerOptionsOverride,
+  resolverContext,
   partitioned = false,
   currentDirectory = '/snapshot',
 } = {}) {
@@ -141,12 +142,16 @@ export function createSnapshotProject({
   }
 
   const absoluteRoots = fileNames.map((fileName) => path.resolve(root, fileName));
+  const resolver = resolverContext ?? buildResolverContext([...normalizedSources.keys()], normalizedSources);
   function resolveSnapshotModule(specifier, containingFile, usageMode, redirectedReference) {
     const resolved = ts.resolveModuleName(specifier, containingFile, compilerOptions, host, undefined,
       redirectedReference, usageMode);
     if (resolved.resolvedModule && absoluteFiles.has(path.resolve(resolved.resolvedModule.resolvedFileName))) return resolved;
     const target = /^\.\.?($|\/)|^[/#]/.test(specifier) ? null
-      : resolveProjectPathAlias(specifier, compilerOptions, root, normalizedSources);
+      : resolveProjectPathAlias(specifier, compilerOptions, root, normalizedSources) ??
+        resolveWorkspaceImport(specifier, resolver,
+          usageMode === undefined ? isCommonJsFile(containingFile) : usageMode === ts.ModuleKind.CommonJS,
+          compilerOptions.customConditions);
     if (!target) return { ...resolved, resolvedModule: undefined };
     return { ...resolved, resolvedModule: { resolvedFileName: path.resolve(root, target), extension: path.extname(target) } };
   }
@@ -207,7 +212,11 @@ export function createSnapshotProject({
     return normalizedSources.has(relPath) ? relPath : null;
   }
 
-  function isCommonJsFile(fromRelPath) {
+  function isCommonJsFile(fromRelPath, usageNode = null) {
+    if (usageNode) {
+      const mode = ts.getModeForUsageLocation(usageNode.getSourceFile(), usageNode, compilerOptions);
+      if (mode !== undefined) return mode === ts.ModuleKind.CommonJS;
+    }
     const relPath = normalizedRelative(fromRelPath, root);
     const extension = path.extname(relPath).toLowerCase();
     if (extension === '.cts' || extension === '.cjs') return true;
