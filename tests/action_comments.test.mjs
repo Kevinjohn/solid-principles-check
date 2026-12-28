@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -10,7 +10,12 @@ import { listAllIssueComments, postOrUpdatePrComment, scopedCommentMarker, Posti
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(ROOT, 'scripts/post-pr-comment.mjs');
+const CHECKER = path.join(ROOT, 'bin/solid-principles-check.mjs');
 const NODE = process.execPath;
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
 
 function runCli(env) {
   return new Promise((resolve, reject) => {
@@ -308,6 +313,67 @@ test('CLI validates report scope and writes a status output for a successful pos
   assert.equal(unsupported.status, 0, unsupported.stderr);
   assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=unsupported-analysis\n');
   assert.equal(api.writes.length, 1, 'unsupported analysis is not posted');
+});
+
+test('CLI posts a real explicit-config report with workspace-relative comment scope', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-comment-config-scope-'));
+  const repoDir = path.join(dir, 'workspace');
+  await fs.mkdir(repoDir);
+  git(repoDir, 'init', '-b', 'main');
+  git(repoDir, 'config', 'user.email', 'action-test@example.invalid');
+  git(repoDir, 'config', 'user.name', 'Action Config Test');
+  await fs.writeFile(path.join(repoDir, 'index.ts'), 'export const value = 42;\n');
+  await fs.writeFile(path.join(repoDir, 'policy.json'), '{}\n');
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'base');
+  const base = git(repoDir, 'rev-parse', 'HEAD');
+  await fs.writeFile(path.join(repoDir, 'index.ts'), 'export const value = 43;\n');
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'update');
+  const head = git(repoDir, 'rev-parse', 'HEAD');
+  const workspace = await fs.realpath(repoDir);
+  const api = await startApi({ head });
+  t.after(async () => { await api.close(); await fs.rm(dir, { recursive: true, force: true }); });
+
+  const reportFile = path.join(dir, 'report.json');
+  const markdownFile = path.join(dir, 'report.md');
+  const outputFile = path.join(dir, 'github-output');
+  execFileSync(NODE, [
+    CHECKER, 'check', '--target', '.', '--diff', `${base}..${head}`, '--config', 'policy.json', '--fail-on', 'none',
+    '--json-out', reportFile, '--markdown-out', markdownFile,
+  ], { cwd: repoDir, encoding: 'utf8' });
+  const report = JSON.parse(await fs.readFile(reportFile, 'utf8'));
+  assert.equal(report.configPath, path.join(workspace, 'policy.json'));
+  const env = {
+    ...process.env, GITHUB_TOKEN: 'synthetic', GITHUB_REPOSITORY: 'owner/repo', PR_NUMBER: '7', PR_HEAD_SHA: head,
+    GITHUB_API_URL: api.apiBase, GITHUB_OUTPUT: outputFile, JSON_FILE: reportFile, MARKDOWN_FILE: markdownFile,
+    GITHUB_WORKSPACE: workspace, TARGET: '.', CONFIG: 'policy.json', COMMENT_ON_CLEAN: 'true',
+  };
+
+  const posted = await runCli(env);
+  assert.equal(posted.status, 0, posted.stderr);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=created\n');
+  assert.equal(api.writes.length, 1);
+  assert.ok(api.writes[0].body.body.startsWith(scopedCommentMarker('.', 'policy.json')));
+
+  await fs.writeFile(outputFile, '');
+  const mismatched = await runCli({ ...env, CONFIG: 'other.json' });
+  assert.equal(mismatched.status, 0, mismatched.stderr);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=scope-mismatch\n');
+  assert.equal(api.writes.length, 1);
+
+  await fs.writeFile(outputFile, '');
+  const outsideInput = await runCli({ ...env, CONFIG: '../outside/policy.json' });
+  assert.equal(outsideInput.status, 0, outsideInput.stderr);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=scope-mismatch\n');
+  assert.equal(api.writes.length, 1);
+
+  await fs.writeFile(outputFile, '');
+  await fs.writeFile(reportFile, JSON.stringify({ ...report, configPath: path.resolve(repoDir, '..', 'outside.json') }));
+  const outsideReport = await runCli({ ...env, CONFIG: '' });
+  assert.equal(outsideReport.status, 0, outsideReport.stderr);
+  assert.equal(await fs.readFile(outputFile, 'utf8'), 'status=scope-mismatch\n');
+  assert.equal(api.writes.length, 1);
 });
 
 test('CLI reports a failed API write through GITHUB_OUTPUT without exposing response text', async (t) => {

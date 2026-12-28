@@ -115,6 +115,24 @@ function normalizeConfig(config) {
   return value;
 }
 
+function configScopeFromWorkspace(inputConfig, reportConfig, workspaceRoot) {
+  const root = path.resolve(workspaceRoot);
+  const relativePath = (value) => {
+    if (value === null || value === undefined || value === '') return '';
+    if (typeof value !== 'string') return null;
+    const resolved = path.resolve(root, value);
+    const relative = path.relative(root, resolved);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+    return relative.split(path.sep).join('/');
+  };
+
+  const requested = relativePath(inputConfig);
+  const reported = relativePath(reportConfig);
+  if (requested === null || reported === null) return null;
+  if (requested && requested !== reported) return null;
+  return reported || requested;
+}
+
 function scopedCommentMarker(target, config) {
   const scope = `target=${encodeURIComponent(target || '.')} config=${encodeURIComponent(config || 'default')}`;
   return `${STICKY_COMMENT_MARKER.slice(0, -3)} ${scope} -->`;
@@ -218,15 +236,14 @@ function expectedTargetPrefix(target) {
   return normalized === null || normalized === '' ? normalized : `${normalized}/`;
 }
 
-function validateCliReport(report, { expectedHead, target, config }) {
+function validateCliReport(report, { expectedHead, target, configScope }) {
   if (!report || report.reportType !== 'mechanical' || report.schemaVersion !== '1.0') return 'unsupported-report';
   if (report.analysisStatus !== 'complete') return report.analysisStatus === 'unsupported' ? 'unsupported-analysis' : 'incomplete-analysis';
   if (report.diff?.headCommit !== expectedHead) return 'scope-mismatch';
   const wantedTarget = expectedTargetPrefix(target);
   const reportTarget = String(report.targetPrefix ?? '');
   if (wantedTarget === null || reportTarget !== wantedTarget) return 'scope-mismatch';
-  const wantedConfig = normalizeConfig(config);
-  if (wantedConfig === null || (wantedConfig && report.configPath !== wantedConfig)) return 'scope-mismatch';
+  if (configScope === null) return 'scope-mismatch';
   return null;
 }
 
@@ -257,7 +274,8 @@ async function runCli() {
     }
 
     const report = JSON.parse(await fs.readFile(jsonFile, 'utf8'));
-    const validationFailure = validateCliReport(report, { expectedHead, target, config });
+    const configScope = configScopeFromWorkspace(config, report.configPath, process.env.GITHUB_WORKSPACE || process.cwd());
+    const validationFailure = validateCliReport(report, { expectedHead, target, configScope });
     if (validationFailure) {
       status = validationFailure;
       process.stdout.write(`Skipping PR comment (${status}).\n`);
@@ -278,7 +296,7 @@ async function runCli() {
       apiBase,
       expectedHead,
       target,
-      config: report.configPath ?? config,
+      config: configScope,
     });
 
     status = outcome.reason ?? outcome.action;
