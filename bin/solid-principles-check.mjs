@@ -196,8 +196,13 @@ function parseCliArgs() {
   return parsed;
 }
 
-async function runAnalysisCommand(command, values, explicitOptions) {
-  if (!validateCommandOptions(command, values, explicitOptions)) return;
+function withoutSourceBundle({ prepareContext, reviewPolicy, ...report }) {
+  report.reportType = report.llmReview ? 'review' : 'mechanical';
+  if (prepareContext) report.recommendedReviewMode = prepareContext.recommendedReviewMode;
+  return report;
+}
+
+async function runAnalysisCommand(command, values) {
   if (values.all && values.diff) {
     process.stderr.write('Cannot combine --all with --diff. Choose one scope.\n');
     process.exitCode = 2;
@@ -228,70 +233,52 @@ async function runAnalysisCommand(command, values, explicitOptions) {
     return;
   }
 
-  let persistedMechanical;
-  const persistMechanical = async (mechanicalResult) => {
-    persistedMechanical = mechanicalResult;
-    const view = filterCheckResult(mechanicalResult, { tiers, principles, top });
-    await writeReports(view, mechanicalResult, primaryFormat, values, {
-      writeStdout: false,
-      color: values.out ? false : undefined,
-    });
-    return view;
-  };
-
-  let rawResult;
-  if (command === 'review') {
-    try {
-      rawResult = await reviewSolid({
-        ...baseOptions,
-        provider: values.provider,
-        model: values.model ?? null,
-        apiKey: values['api-key'] ?? null,
-        baseUrl: values['base-url'] ?? null,
-        forceLlm: values['force-llm'],
-        allowMissingKey: values['allow-missing-key'] || process.env.SOLID_LLM_ALLOW_MISSING_KEY === 'true',
-        onMechanicalResult: persistMechanical,
-      });
-    } catch (error) {
-      if (!persistedMechanical) throw error;
-      process.stderr.write(`Layer 2 review failed: ${error.message}\n`);
-      const failedReview = {
-        ...persistedMechanical,
-        llmReview: {
-          provider: values.provider,
-          model: values.model ?? null,
-          incomplete: true,
-          error: error.message,
-        },
-      };
-      if (!values.out) {
-        const view = filterCheckResult(failedReview, { tiers, principles, top });
-        const outputResult = primaryFormat === 'json' || primaryFormat === 'sarif' ? failedReview : view;
-        process.stdout.write(formatReport(primaryFormat, outputResult));
-      }
-      if (persistedMechanical.exitCode !== undefined && persistedMechanical.exitCode !== 0) process.exitCode = persistedMechanical.exitCode;
-      return;
-    }
-    // The requested reports were persisted while review was pending. Do not
-    // append a second, semantically changed report after provider completion.
-    if (rawResult.llmReview?.error) process.stderr.write(`Layer 2 review failed: ${rawResult.llmReview.error}\n`);
-    if (!values.out) {
-      const view = filterCheckResult(rawResult, { tiers, principles, top });
-      const outputResult = primaryFormat === 'json' || primaryFormat === 'sarif' ? rawResult : view;
-      process.stdout.write(formatReport(primaryFormat, outputResult));
-    }
-    if (rawResult.exitCode !== undefined && rawResult.exitCode !== 0) process.exitCode = rawResult.exitCode;
-    else if (rawResult.shouldFail) process.exitCode = 1;
+  const paths = ['out', 'json-out', 'sarif-out', 'markdown-out', 'prepare-out']
+    .filter(key => values[key]).map(key => path.resolve(values[key]));
+  if (new Set(paths).size !== paths.length) throw new Error('Use a distinct path for each report.');
+  const viewOf = report => filterCheckResult(report, { tiers, principles, top });
+  const color = values.out ? false : undefined;
+  if (command !== 'review') {
+    const raw = await checkSolid(baseOptions);
+    const report = isPrepare ? raw : withoutSourceBundle(raw);
+    await writeReports(viewOf(report), report, primaryFormat, values, { color, prepareResult: raw });
+    process.exitCode = isPrepare && raw.exitCode !== 2 ? 0 : raw.exitCode;
     return;
   }
-  rawResult =
-      await checkSolid(baseOptions);
 
-  const result = filterCheckResult(rawResult, { tiers, principles, top });
-  const machineResult = rawResult;
-  await writeReports(result, machineResult, primaryFormat, values, { color: values.out ? false : undefined, prepareResult: rawResult });
-  if (!isPrepare && rawResult.exitCode !== undefined && rawResult.exitCode !== 0) process.exitCode = rawResult.exitCode;
-  else if (!isPrepare && rawResult.shouldFail) process.exitCode = 1;
+  let mechanical;
+  const persist = async raw => {
+    const report = withoutSourceBundle(raw);
+    await writeReports(viewOf(report), report, primaryFormat, values, {
+      writeStdout: false, color, prepareResult: raw,
+    });
+    // Persistence failures are command errors, never provider failures.
+    mechanical = report;
+  };
+  let reviewed;
+  try {
+    reviewed = withoutSourceBundle(await reviewSolid({
+      ...baseOptions, provider: values.provider, model: values.model ?? null,
+      apiKey: values['api-key'] ?? null, baseUrl: values['base-url'] ?? null,
+      forceLlm: values['force-llm'],
+      allowMissingKey: values['allow-missing-key'] || process.env.SOLID_LLM_ALLOW_MISSING_KEY === 'true',
+      onMechanicalResult: persist,
+    }));
+  } catch (error) {
+    if (!mechanical) throw error;
+    reviewed = { ...mechanical, reportType: 'review', llmReview: {
+      provider: values.provider, model: values.model ?? null, incomplete: true,
+      passes: 0, verifiedCount: 0, disprovedCount: 0, error: error.message,
+    } };
+  }
+  if (reviewed.llmReview?.error) process.stderr.write('Layer 2 review failed: ' + reviewed.llmReview.error + '\n');
+  // The primary report and PR summary include review status. Keep the separate
+  // JSON, SARIF and preparation files as the original mechanical evidence.
+  const view = viewOf(reviewed);
+  await writeReports(view, reviewed, primaryFormat, values, { color, writeSideFiles: false });
+  if (values['markdown-out']) await writeOutput(values['markdown-out'], formatReport('markdown', view));
+  process.exitCode = mechanical.exitCode;
+
 }
 
 async function main() {
@@ -309,7 +296,6 @@ async function main() {
     process.stdout.write(HELP_TEXT);
     return;
   }
-  if (command === 'help') return;
   if (!validateCommandOptions(command, values, explicitOptions)) return;
   if (command === 'rules') {
     process.stdout.write(formatRulesTable());
@@ -329,7 +315,7 @@ async function main() {
     return;
   }
 
-  await runAnalysisCommand(command, values, explicitOptions);
+  await runAnalysisCommand(command, values);
 }
 
 main().catch((error) => {

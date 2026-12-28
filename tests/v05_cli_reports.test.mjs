@@ -133,13 +133,50 @@ test('CLI rejects options outside command scope and init uses exclusive creation
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-init-race-'));
   try {
-    const starts = await Promise.all([
-      new Promise((resolve) => setTimeout(() => resolve(cli(['init', '--target', dir])), 0)),
-      new Promise((resolve) => setTimeout(() => resolve(cli(['init', '--target', dir])), 0)),
-    ]);
+    const start = () => new Promise((resolve, reject) => {
+      const child = spawn(NODE, [CLI, 'init', '--target', dir], { stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('close', status => resolve({status}));
+    });
+    const starts = await Promise.all([start(), start()]);
     assert.deepEqual(starts.map((entry) => entry.status).sort(), [0, 2]);
     assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'solid.config.json'), 'utf8')).failOn, 'none');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Source is confined to the requested preparation bundle and incomplete preparation exits 2', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-outputs-'));
+  t.after(() => fs.rm(root, {recursive:true, force:true}));
+  const dir = path.join(root,'repo');
+  await fs.mkdir(dir);
+  const primary = path.join(root,'report.json');
+  const prepared = path.join(root,'signals.json');
+  const sarif = path.join(root,'check.sarif');
+  await fs.writeFile(path.join(dir,'sample.ts'),'export const example = "controlled source excerpt"');
+  const result = cli(['check','--target',dir,'--all','--json-out',primary,'--prepare-out',prepared,'--sarif-out',sarif]);
+  assert.equal(result.status,0,result.stderr);
+  const ordinary = await fs.readFile(primary,'utf8');
+  assert.equal(JSON.parse(ordinary).reportType,'mechanical');
+  assert.doesNotMatch(ordinary,/controlled source excerpt|reviewPolicy|prepareContext/);
+  const bundle = JSON.parse(await fs.readFile(prepared,'utf8'));
+  assert.equal(bundle.reportType,'preparation');
+  assert.match(bundle.prepareContext.changedContext['sample.ts'].sourceLines[0].text,/controlled source excerpt/);
+  const pkg = JSON.parse(await fs.readFile(path.join(ROOT,'package.json'),'utf8'));
+  assert.equal(JSON.parse(await fs.readFile(sarif,'utf8')).runs[0].tool.driver.version,pkg.version);
+  const conflict = cli(['check','--target',dir,'--json-out',primary,'--prepare-out',primary]);
+  assert.equal(conflict.status,2);
+  assert.match(conflict.stderr,/distinct path/);
+  await fs.writeFile(path.join(dir,'sample.ts'),'export const x = ;');
+  const partial = cli(['prepare','--target',dir,'--all']);
+  assert.equal(partial.status,2,partial.stderr);
+  assert.equal(JSON.parse(partial.stdout).analysisStatus,'incomplete');
+});
+
+test('Warning thresholds count hidden warnings and never treat advisory filters as a gate', () => {
+  const report = {findings:[{tier:'rule',principle:'O'},{tier:'law',principle:'D'}],summary:{suppressed:0}};
+  for (const [failOn,want] of [['none',0],['error',1],['warning',2]]) {
+    assert.equal(filterCheckResult({...report,failOn},{principles:['S']}).filters.hiddenBlockers,want);
   }
 });

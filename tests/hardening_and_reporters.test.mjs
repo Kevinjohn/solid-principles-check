@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { postOrUpdatePrComment } from '../scripts/post-pr-comment.mjs';
+import { postOrUpdatePrComment, scopedCommentMarker } from '../scripts/post-pr-comment.mjs';
 import { mergeConfig } from '../src/core/config.mjs';
 import { globToRegExp } from '../src/core/glob.mjs';
 import { formatReport, STICKY_COMMENT_MARKER } from '../src/index.mjs';
@@ -141,6 +141,12 @@ test('postOrUpdatePrComment handles fork 403, pagination, human quote spoofing, 
       const bodyStr = Buffer.concat(chunks).toString('utf8');
       calls.push({ method: req.method, url: req.url, body: bodyStr });
 
+      if (req.method === 'GET' && req.url.startsWith('/repos/o/r/pulls/')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ head: { sha: 'current-head' } }));
+        return;
+      }
+
       if (mode === 'fork-403' && req.method === 'POST') {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ message: 'Resource not accessible by integration' }));
@@ -157,7 +163,7 @@ test('postOrUpdatePrComment handles fork 403, pagination, human quote spoofing, 
           // Page 1 contains a HUMAN quoting the marker -> MUST be ignored!
           res.end(
             JSON.stringify([
-              { id: 10, user: { login: 'alice', type: 'User' }, body: `${STICKY_COMMENT_MARKER}\nquoted by human` },
+              { id: 10, user: { login: 'alice', type: 'User' }, body: `${scopedCommentMarker(".", "")}\nquoted by human` },
             ]),
           );
           return;
@@ -166,7 +172,7 @@ test('postOrUpdatePrComment handles fork 403, pagination, human quote spoofing, 
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify([
-              { id: 99, user: { login: 'github-actions[bot]', type: 'Bot' }, body: `${STICKY_COMMENT_MARKER}\nold bot comment` },
+              { id: 99, user: { login: 'github-actions[bot]', type: 'Bot' }, body: `${scopedCommentMarker(".", "")}\nold bot comment` },
             ]),
           );
           return;
@@ -197,6 +203,8 @@ test('postOrUpdatePrComment handles fork 403, pagination, human quote spoofing, 
     const updated = await postOrUpdatePrComment({
       token: 'tok',
       repo: 'o/r',
+      expectedHead: 'current-head',
+      expectedLogin: 'github-actions[bot]',
       prNumber: '1',
       body: hugeBody,
       totalActive: 1,
@@ -214,6 +222,8 @@ test('postOrUpdatePrComment handles fork 403, pagination, human quote spoofing, 
     const forkOutcome = await postOrUpdatePrComment({
       token: 'tok',
       repo: 'o/r',
+      expectedHead: 'current-head',
+      expectedLogin: 'github-actions[bot]',
       prNumber: '2',
       body: `${STICKY_COMMENT_MARKER}\nhello`,
       totalActive: 1,
@@ -227,6 +237,8 @@ test('postOrUpdatePrComment handles fork 403, pagination, human quote spoofing, 
     const cleanOutcome = await postOrUpdatePrComment({
       token: 'tok',
       repo: 'o/r',
+      expectedHead: 'current-head',
+      expectedLogin: 'github-actions[bot]',
       prNumber: '3',
       body: `${STICKY_COMMENT_MARKER}\nclean`,
       totalActive: 0,

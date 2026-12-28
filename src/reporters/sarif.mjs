@@ -1,11 +1,12 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { ruleDocUrl } from '../core/explain.mjs';
 import { RULE_CATALOG } from '../core/ir.mjs';
 
 const PKG_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-    return typeof pkg.version === 'string' ? pkg.version : '0.1.0';
+    return typeof pkg.version === 'string' ? pkg.version : 'unknown';
   } catch {
     return 'unknown';
   }
@@ -18,14 +19,14 @@ function mapSarifLevel(tier) {
 }
 
 export function encodeArtifactUri(relPath) {
-  return String(relPath)
-    .replaceAll('\\', '/')
+  return (path.sep === '\\' ? String(relPath).replaceAll('\\', '/') : String(relPath))
     .split('/')
     .map((segment) => encodeURIComponent(segment))
     .join('/');
 }
 
-export function formatSarifReport(result, toolVersion = PKG_VERSION) {
+export function formatSarifReport(result, options = {}) {
+  const toolVersion = typeof options === 'string' ? options : PKG_VERSION;
   const rules = Object.values(RULE_CATALOG).map((meta) => ({
     id: meta.id,
     name: meta.title.replace(/[^A-Za-z0-9]/g, ''),
@@ -101,6 +102,9 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
           exitCode: result.exitCode ?? null,
           shouldFail: result.shouldFail ?? null,
           coverage: result.coverage ?? null,
+          comparison: result.diff ?? null,
+          policyImpacts: result.policyImpacts ?? [],
+          reviewIncomplete: result.llmReview?.incomplete ?? null,
         },
       },
     ],

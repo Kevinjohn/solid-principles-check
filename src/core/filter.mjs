@@ -84,6 +84,9 @@ export function filterCheckResult(result, { tiers = null, principles = null, top
   });
 
   const shown = top !== null ? matching.slice(0, top) : matching;
+  const visible = new Set(shown);
+  const blocking = f => result.failOn !== 'none' &&
+    (f.tier === 'law' || (result.failOn === 'warning' && f.tier === 'rule'));
   const matchingSummary = summarize(matching, result.summary.suppressed, result.summary.resolved ?? 0);
 
   return {
@@ -99,7 +102,7 @@ export function filterCheckResult(result, { tiers = null, principles = null, top
       shownCount: shown.length,
       unfilteredTotal: result.findings.length,
       matchingSummary,
-      hiddenBlockers: result.findings.filter((f) => f.tier === 'law' && !shown.includes(f)).length,
+      hiddenBlockers: result.findings.filter(f => blocking(f) && !visible.has(f)).length,
     },
   };
 }
