@@ -330,19 +330,6 @@ function buildFullScanScope({ gitRoot, rootForFiles, targetPrefix, allFiles }) {
   };
 }
 
-export function getDiffExcerpt(scope, relPath, maxLines = 120) {
-  if (scope.mode !== 'diff' || !scope.gitDiffArgs || !scope.gitRoot) return null;
-  const out = runGit(
-    scope.gitRoot,
-    ['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=3', ...scope.gitDiffArgs, '--', relPath],
-    { allowFailure: true },
-  );
-  if (!out) return null;
-  const lines = out.split(/\r?\n/);
-  if (lines.length <= maxLines) return out;
-  return `${lines.slice(0, maxLines).join('\n')}\n... [truncated ${lines.length - maxLines} lines]`;
-}
-
 export async function resolveScope({ repoRoot, diffSpec = null, scanAll = false, ignorePatterns = [] }) {
   const resolvedTarget = await fs.realpath(path.resolve(repoRoot));
   const rawGitRoot = getGitRoot(resolvedTarget);

@@ -28,6 +28,9 @@ test('loadSnapshots reads policy and source from selected refs, independent of d
   await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
   await fs.writeFile(path.join(root, 'tsconfig.custom.json'), '{"compilerOptions":{"strict":true}}\n');
   await fs.writeFile(path.join(root, 'jsconfig.json'), '{"compilerOptions":{"checkJs":true}}\n');
+  await fs.mkdir(path.join(root, 'compiler'), { recursive: true });
+  await fs.writeFile(path.join(root, 'compiler', 'base.json'), '{"compilerOptions":{"strict":true}}\n');
+  await fs.writeFile(path.join(root, 'tsconfig.json'), '{"extends":"./compiler/base.json"}\n');
   await fs.writeFile(path.join(root, 'src', 'keep.ts'), 'export const x = 1;\n');
   await fs.writeFile(path.join(root, 'src', 'skip.ts'), 'export const ignored = 1;\n');
   git('add', '.'); git('commit', '-qm', 'base');
@@ -46,6 +49,8 @@ test('loadSnapshots reads policy and source from selected refs, independent of d
   assert.equal(result.head.sources.get('package.json'), '{"type":"module"}\n');
   assert.equal(result.head.sources.get('tsconfig.custom.json'), '{"compilerOptions":{"strict":true}}\n');
   assert.equal(result.base.sources.get('jsconfig.json'), '{"compilerOptions":{"checkJs":true}}\n');
+  assert.equal(result.head.sources.get('compiler/base.json'), '{"compilerOptions":{"strict":true}}\n');
+  assert.equal(result.base.sources.get('compiler/base.json'), '{"compilerOptions":{"strict":true}}\n');
   assert.equal(result.head.sources.has('src/skip.ts'), false);
   assert.ok(result.head.omissions.some((item) => item.file === 'src/skip.ts' && item.reason === 'ignored-by-policy' && !item.required));
   await assert.rejects(loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${head}..HEAD`, registry }), /Invalid diff range/);
@@ -74,6 +79,7 @@ test('missing snapshot config uses defaults and explicit config and failOn overr
 test('loadSnapshots keeps deleted paths and uses repository scope for a nested target', async (t) => {
   const { root, git } = await fixture(t);
   await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });
+  await fs.mkdir(path.join(root, 'packages', 'other'), { recursive: true });
   await fs.writeFile(path.join(root, 'packages', 'app', 'gone.ts'), 'export const gone = true;\n');
   await fs.writeFile(path.join(root, 'outside.ts'), 'export const outside = true;\n');
   git('add', '.'); git('commit', '-qm', 'base');
@@ -88,19 +94,65 @@ test('loadSnapshots keeps deleted paths and uses repository scope for a nested t
   assert.ok(result.head.files.includes('outside.ts'), 'root policy and dependency context remain available');
 });
 
+test('explicit refs accept a nested target removed from the current worktree when it exists in the base', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.mkdir(path.join(root, 'packages', 'retired'), { recursive: true });
+  await fs.writeFile(path.join(root, 'packages', 'retired', 'entry.ts'), 'export const entry = true;\n');
+  git('add', '.'); git('commit', '-qm', 'package exists');
+  const base = git('rev-parse', 'HEAD');
+  await fs.rm(path.join(root, 'packages', 'retired'), { recursive: true });
+  git('add', '-A'); git('commit', '-qm', 'package removed');
+  const head = git('rev-parse', 'HEAD');
+  const result = await loadSnapshots({ resolvedRoot: path.join(root, 'packages', 'retired'), diffSpec: `${base}..${head}`, registry });
+  assert.equal(result.scope.targetPrefix, 'packages/retired/');
+  assert.ok(result.base.files.includes('packages/retired/entry.ts'));
+  assert.equal(result.head.files.some((file) => file.startsWith('packages/retired/')), false);
+});
+
 test('nested package layer config is scoped and default dependency ignores are effective', async (t) => {
   const { root, git } = await fixture(t);
   await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });
+  await fs.mkdir(path.join(root, 'packages', 'other'), { recursive: true });
   await fs.mkdir(path.join(root, 'node_modules', 'dep'), { recursive: true });
   await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ layers: [{ name: 'infra', include: ['infra/**'] }] }));
   await fs.writeFile(path.join(root, 'packages', 'app', 'solid.config.json'), JSON.stringify({ layers: [{ name: 'domain', include: ['src/**'], disallowTypes: ['infra'] }] }));
+  await fs.writeFile(path.join(root, 'packages', 'other', 'solid.config.json'), JSON.stringify({ layers: [{ name: 'service', include: ['src/**'], disallow: ['domain'] }] }));
   await fs.writeFile(path.join(root, 'packages', 'app', 'src.ts'), 'export const ok = true;\n');
   await fs.writeFile(path.join(root, 'node_modules', 'dep', 'index.js'), 'module.exports = {};\n');
   git('add', '.'); git('commit', '-qm', 'head');
   const result = await loadSnapshots({ resolvedRoot: root, diffSpec: null, scanAll: true, registry });
   assert.ok(result.head.config.layers.some((layer) => layer.scopeRoot === 'packages/app' && layer.include[0] === 'src/**' && layer.disallowTypes.includes('infra')));
+  assert.ok(result.head.config.layers.some((layer) => layer.scopeRoot === 'packages/other' && layer.disallow.includes('domain')));
   assert.equal(result.head.sources.has('node_modules/dep/index.js'), false);
   assert.ok(result.head.omissions.some((item) => item.file === 'node_modules/dep/index.js' && item.reason === 'ignored-by-policy'));
+});
+
+test('nested package policy errors instead of dropping repository-wide settings', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });
+  await fs.writeFile(path.join(root, 'packages', 'app', 'solid.config.json'), JSON.stringify({ rules: { 'SOLID-S01': 'off' } }));
+  await fs.writeFile(path.join(root, 'packages', 'app', 'index.ts'), 'export const value = true;\n');
+  git('add', '.'); git('commit', '-qm', 'nested unsupported policy');
+  await assert.rejects(loadSnapshots({ resolvedRoot: root, diffSpec: null, scanAll: true, registry }), /nested policy does not support rules/);
+});
+
+test('duplicate departure identities across root and nested policy fail explicitly', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });
+  const departure = { id: 'shared', rule: 'SOLID-S01', path: '**/*.ts', reason: 'known debt' };
+  await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ departures: [departure] }));
+  await fs.writeFile(path.join(root, 'packages', 'app', 'solid.config.json'), JSON.stringify({ departures: [departure] }));
+  await fs.writeFile(path.join(root, 'packages', 'app', 'index.ts'), 'export const value = true;\n');
+  git('add', '.'); git('commit', '-qm', 'duplicate nested departure');
+  await assert.rejects(loadSnapshots({ resolvedRoot: root, diffSpec: null, scanAll: true, registry }), /Duplicate departure policy id/);
+});
+
+test('unreadable selected root config cannot silently fall back to default policy', async (t) => {
+  const { root, git } = await fixture(t);
+  await fs.writeFile(path.join(root, 'solid.config.json'), `${' '.repeat(2 * 1024 * 1024)}{}`);
+  await fs.writeFile(path.join(root, 'index.ts'), 'export const value = true;\n');
+  git('add', '.'); git('commit', '-qm', 'oversized config');
+  await assert.rejects(loadSnapshots({ resolvedRoot: root, diffSpec: 'HEAD', registry }), /Failed to load required worktree config/);
 });
 
 test('config rejects unknown layer properties and retains validated departure expiry', () => {
