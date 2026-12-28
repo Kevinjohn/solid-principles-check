@@ -215,9 +215,17 @@ export function formatMarkdownReport(result) {
     append('### Coverage and excluded inputs', 'coverage', false);
     for (const block of coverage) append(block, 'coverage');
   }
-  if ((result.suppressed ?? []).length) append(`### Documented Departures (${result.suppressed.length})`, 'suppressed', false);
-  for (const item of result.suppressed ?? []) {
-    append(`- ${formatRuleLink(item.ruleId)} · suppressed · ${formatLocation(item, result)} — ${sanitizeText(item.departure?.reason ?? 'documented departure')}`, 'suppressed');
+  const suppressed = Array.isArray(result.suppressed) ? result.suppressed : [];
+  if (suppressed.length) append(`### Documented Departures (${suppressed.length})`, 'suppressed', false);
+  for (const item of suppressed) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      append('- Unavailable suppressed report item (invalid entry).', 'suppressed');
+      continue;
+    }
+    const rule = typeof item.ruleId === 'string' && item.ruleId.trim()
+      ? formatRuleLink(item.ruleId)
+      : formatCodeSpan('unknown rule');
+    append(`- ${rule} · suppressed · ${formatLocation(item, result)} — ${sanitizeText(item.departure?.reason ?? 'documented departure')}`, 'suppressed');
   }
   if (result.llmReview) {
     const llm = result.llmReview;

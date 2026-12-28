@@ -72,6 +72,10 @@ function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars =
   const mechanicalFindings = baseResult.findings
     .filter((f) => !allowedFileSet || allowedFileSet.has(f.file))
     .map((f) => ({ ruleId: f.ruleId, principle: f.principle, tier: f.tier, file: f.file, line: f.line, symbol: f.symbol, message: f.message }));
+  const deletedSourceOmissions = (prep.omittedFiles ?? []).filter(item =>
+    item.reason === 'deleted-source-unavailable' && (!allowedFileSet || baseResult.findings.some(f =>
+      allowedFileSet.has(f.file) && f.cause?.files?.includes(item.file))),
+  );
   const filesPayload = [];
   const truncatedFiles = [];
   const omissions = [];
@@ -112,7 +116,10 @@ function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars =
       mechanicalFindings,
       changedFiles: filesPayload,
       deletedFiles: prep.deletedFiles ?? [],
-      omissions: omissions.filter(item => item.stage === 'source').map(({file, reason, count}) => ({file, reason, count})),
+      omissions: [
+        ...deletedSourceOmissions.map(({ file, reason }) => ({ file, reason })),
+        ...omissions.filter(item => item.stage === 'source').map(({file, reason, count}) => ({file, reason, count})),
+      ],
     },
     truncatedFiles,
     omissions,

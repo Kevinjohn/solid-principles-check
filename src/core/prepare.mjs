@@ -1,5 +1,8 @@
+import { isTestFilePath } from './ir.mjs';
+
 const NON_CODE_FILE_RE =
   /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|ini|cfg|env|patch|diff|map|log|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv|lock|snap)$|(?:^|\/)(?:\.env(?:\.[^/]+)?|\.gitignore|\.prettierignore|\.eslintignore|\.gitleaksignore|\.gitattributes|\.npmrc|\.nvmrc|LICENSE|Makefile|Dockerfile)$/i;
+const SOURCE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 
 export function partitionUnsupportedFiles(unsupportedChangedFiles = []) {
   const nonCodeChangedFiles = [];
@@ -123,6 +126,11 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
   const changedContext = Object.create(null);
   const omittedFiles = findings.filter(item => !item.file.startsWith(scope.targetPrefix))
     .map(item => ({file: item.file, reason: 'outside-target'}));
+  for (const file of scope.deletedFiles) {
+    if (file.startsWith(scope.targetPrefix) && SOURCE_FILE_RE.test(file) && !isTestFilePath(file)) {
+      omittedFiles.push({ file, reason: 'deleted-source-unavailable' });
+    }
+  }
   const production = [];
   for (const file of new Set([...byFile.keys(), ...changed])) {
     const ir = headIR.byPath.get(file);
