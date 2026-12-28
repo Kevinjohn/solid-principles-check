@@ -364,3 +364,40 @@ test('each reviewer is limited to the exact paths in its own shard', async () =>
   assert.equal(result.llmReview.incomplete, true);
   assert.equal(result.llmReview.verifierShards, 0);
 });
+
+test('missing or empty packaged rubrics stop optional review before transmission and preserve the gate', async t => {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-missing-rubric-'));
+  t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
+  await fs.writeFile(path.join(repoRoot, 'a.ts'), "import './b';");
+  await fs.writeFile(path.join(repoRoot, 'b.ts'), "import './a';");
+  const readFile = fs.readFile;
+  let mode = 'missing';
+  t.mock.method(fs, 'readFile', async (file, ...args) => {
+    if (file instanceof URL && file.pathname.endsWith('/solid-pr-review/rubrics.md')) {
+      if (mode === 'empty') return '   ';
+      throw Object.assign(new Error('private read detail'), { code: mode === 'missing' ? 'ENOENT' : 'EACCES' });
+    }
+    return readFile(file, ...args);
+  });
+  const calls = [];
+  const llmClient = { async callJson(request) { calls.push(request); return { candidates: [] }; } };
+  const options = { repoRoot, scanAll: true, forceLlm: true, failOn: 'error', llmClient };
+  for (mode of ['missing', 'denied', 'empty']) {
+    const report = await reviewSolid(options);
+    assert.equal(report.exitCode, 1);
+    assert.ok(report.findings.some(item => item.ruleId === 'SOLID-D01'));
+    assert.equal(report.llmReview.reason, 'rubrics-unavailable');
+    assert.equal(report.llmReview.incomplete, true);
+    assert.equal(report.llmReview.skipped, true);
+    assert.equal(calls.length, 0);
+    for (const format of ['json', 'markdown', 'terminal']) {
+      const rendered = formatReport(format, report);
+      assert.match(rendered, /rubrics-unavailable/);
+      assert.doesNotMatch(rendered, /private read detail/);
+    }
+  }
+  const supplied = await reviewSolid({ ...options, rubricsText: 'Explicit review method' });
+  assert.equal(supplied.llmReview.incomplete, false);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].system, /Explicit review method/);
+});

@@ -122,6 +122,7 @@ function impactBlock(impact, result) {
 function reviewNotices(llmReview) {
   if (!llmReview) return [];
   const blocks = [];
+  if (llmReview.skipped && llmReview.reason) blocks.push('- Review skipped — ' + formatCodeSpan(llmReview.reason));
   for (const shard of llmReview.failedShards ?? []) {
     if (!shard || typeof shard !== 'object') continue;
     blocks.push(`- Failed review shard ${formatCodeSpan(shard.name ?? 'unknown')}: ${sanitizeText(shard.reason ?? shard.error ?? 'review failed')}`);

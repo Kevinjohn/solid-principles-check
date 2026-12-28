@@ -57,11 +57,7 @@ Return strict JSON ONLY matching:
 }`;
 
 export async function loadDefaultRubrics() {
-  try {
-    return await fs.readFile(new URL('../../skills/solid-pr-review/rubrics.md', import.meta.url), 'utf8');
-  } catch {
-    return '';
-  }
+  return fs.readFile(new URL('../../skills/solid-pr-review/rubrics.md', import.meta.url), 'utf8');
 }
 
 function buildCompactReviewPayload(baseResult, allowedFileSet = null, maxChars = MAX_CONTEXT_CHARS) {

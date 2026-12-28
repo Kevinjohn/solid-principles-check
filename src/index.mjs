@@ -89,6 +89,20 @@ export async function reviewSolid(options = {}) {
     }
   }
 
+  let rubricsText = options.rubricsText;
+  if (rubricsText == null) {
+    try {
+      rubricsText = await loadDefaultRubrics();
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EISDIR', 'EACCES', 'EPERM', 'EIO'].includes(error.code)) throw error;
+    }
+    if (!rubricsText?.trim()) {
+      return buildSkippedLlmResult(baseResult, {
+        provider: llmClient.provider, model: llmClient.model, reason: 'rubrics-unavailable', incomplete: true,
+      });
+    }
+  }
+
   if (typeof options.onReviewDestination === 'function') {
     await options.onReviewDestination({
       provider: llmClient.provider,
@@ -97,7 +111,6 @@ export async function reviewSolid(options = {}) {
       eligibleFiles: Object.keys(baseResult.prepareContext.changedContext).length,
     });
   }
-  const rubricsText = options.rubricsText ?? (await loadDefaultRubrics());
   return runTwoPassReview({
     baseResult,
     llmClient,

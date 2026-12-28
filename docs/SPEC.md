@@ -33,7 +33,7 @@ The [rule reference](RULES.md) and [fixture projects](../tests/project_examples.
 | D01–D02 | Resolved loads use project emit behavior. D01 requires an eager cycle. D02 uses configured runtime or type-only boundaries. | Literal module loads, re-exports and unshadowed CommonJS calls are eligible. Computed module names are outside the static graph. |
 | D03–D06 | Constructor and ambient use, graph instability and module mutation use recognized bindings. | Same evidence requirements. Graph instability is a local fan-out ratio and does not measure historical churn. |
 
-The checker builds a TypeScript program from the supplied snapshot, using the nearest conventional project config where available. It follows local extended configuration files. Module resolution uses compiler evidence and local package mappings. A bundler plugin, an external declaration package, an arbitrary runtime loader or a generated project-reference output can behave differently. The checker does not run the consumer build.
+The checker builds a TypeScript program from the supplied snapshot, using the nearest conventional project config where available. It follows local extended configuration files. Module resolution uses compiler evidence and local package mappings. A bundler plugin, an external declaration package, an arbitrary runtime loader or a generated project-reference output can behave differently. The checker does not run the consumer build. For package target arrays, an inactive or invalid alternative can lead to the next entry. A selected local target with no matching source leaves required coverage incomplete. Successful compiler path aliases take precedence.
 
 ## Policy and comparison
 
@@ -47,6 +47,8 @@ The checker builds a TypeScript program from the supplied snapshot, using the ne
 - Exceptions expire at the UTC instant stated by `expiresAt`. The head evaluation uses the current time. When the base contains expiries, its default evaluation time is the base commit time. Supply `evaluatedAt` and `baseEvaluatedAt` to `checkSolid` to replay a decision.
 
 ## Outputs and failure handling
+
+An eligible native review needs the packaged rubrics or an explicitly supplied method. When the default file is missing, denied or empty, the review reports `rubrics-unavailable` and sends no requests. The mechanical gate remains in effect.
 
 `schemaVersion: "1.0"` identifies the JSON report family. The mechanical CLI report carries `reportType: "mechanical"`. `findings`, `suppressed`, `resolved` and `policyImpacts` are distinct arrays. `coverage` includes omissions by side, stage and reason. On POSIX, a literal backslash in a source path is reported as an unsupported path because the compiler normalizes it to a separator. A file over 2 MiB, a required unreadable file, parse failure or missing required local dependency can invalidate analysis. A mixed-language change can be complete for the supported languages while listing unsupported paths. `shouldFail` is the mechanical threshold flag. `exitCode` additionally accounts for missing coverage. Invalid options, configuration and unavailable Git comparisons can stop before a report is available.
 
