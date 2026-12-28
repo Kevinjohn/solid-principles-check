@@ -212,6 +212,7 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         GITHUB_TOKEN: ${{ inputs.token }}
+        USE_ACTIONS_BOT: ${{ inputs.token == github.token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         TARGET: ${{ inputs.target }}

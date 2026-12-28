@@ -273,6 +273,8 @@ async function runCli() {
       totalActive: report?.summary?.totalActive ?? 1,
       totalResolved: report?.summary?.resolved ?? 0,
       commentOnClean,
+      // The workflow installation token has a fixed actor and no user endpoint.
+      expectedLogin: process.env.USE_ACTIONS_BOT === 'true' ? 'github-actions[bot]' : null,
       apiBase,
       expectedHead,
       target,

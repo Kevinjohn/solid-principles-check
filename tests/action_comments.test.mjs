@@ -235,6 +235,39 @@ test('stalled requests terminate at the configured deadline', async (t) => {
   await assert.rejects(postOrUpdatePrComment({ token: 'token', repo: 'owner/repo', prNumber: 7, body: 'summary', expectedHead: 'head-1', apiBase: 'http://test.local', timeoutMs: 10 }), (error) => error.reason === 'request-timeout');
 });
 
+test('the default workflow token updates only its own comment without the user endpoint', async t => {
+  const action = await fs.readFile(path.join(ROOT, 'action.yml'), 'utf8');
+  assert.ok(action.includes('USE_ACTIONS_BOT: ${{ inputs.token == github.token }}'));
+  const marker = scopedCommentMarker('.', 'solid.config.json');
+  const api = await startApi({ userStatus: 403, comments: [
+    { id: 1, body: marker, user: { login: 'other[bot]', type: 'Bot' } },
+    { id: 2, body: marker, user: { login: 'github-actions[bot]', type: 'Bot' } },
+  ] });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-workflow-actor-'));
+  t.after(async () => { await api.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const env = {
+    ...process.env, GITHUB_TOKEN: 'synthetic', GITHUB_REPOSITORY: 'owner/repo', PR_NUMBER: '7',
+    PR_HEAD_SHA: 'head-1', GITHUB_API_URL: api.apiBase, GITHUB_OUTPUT: path.join(dir, 'output'),
+    JSON_FILE: path.join(dir, 'report.json'), MARKDOWN_FILE: path.join(dir, 'report.md'),
+    TARGET: '.', CONFIG: '', USE_ACTIONS_BOT: 'true',
+  };
+  await fs.writeFile(env.JSON_FILE, JSON.stringify({
+    schemaVersion: '1.0', reportType: 'mechanical', analysisStatus: 'complete',
+    targetPrefix: '', configPath: 'solid.config.json', diff: { headCommit: 'head-1' },
+    summary: { totalActive: 1, resolved: 0 },
+  }));
+  await fs.writeFile(env.MARKDOWN_FILE, 'changed');
+  const result = await runCli(env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await fs.readFile(env.GITHUB_OUTPUT, 'utf8'), 'status=updated\n');
+  assert.deepEqual(api.writes.map(w => [w.method, w.url]), [['PATCH', '/repos/owner/repo/issues/comments/2']]);
+  await fs.writeFile(env.GITHUB_OUTPUT, '');
+  const custom = await runCli({ ...env, USE_ACTIONS_BOT: 'false' });
+  assert.equal(custom.status, 0, custom.stderr);
+  assert.equal(await fs.readFile(env.GITHUB_OUTPUT, 'utf8'), 'status=missing-authenticated-actor\n');
+  assert.equal(api.writes.length, 1);
+});
+
 test('CLI validates report scope and writes a status output for a successful post', async (t) => {
   const api = await startApi();
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-comment-cli-'));
