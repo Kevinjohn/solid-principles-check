@@ -27,6 +27,7 @@ export async function checkSolid(options = {}) {
     baseEvaluatedAt: options.baseEvaluatedAt,
     registry,
     rules,
+    reuseIdenticalSnapshots: options.registry === undefined && options.rules === undefined,
   });
 }
 

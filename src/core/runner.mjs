@@ -120,6 +120,22 @@ function selectionFor(snapshot) {
   };
 }
 
+const REUSABLE_INPUT = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
+function reusableInputsMatch(base, head, scope) {
+  if (!base || base.reference || scope.deletedFiles.length || scope.renameMap.size) return false;
+  if (base.evaluatedAt !== head.evaluatedAt || JSON.stringify(base.expired) !== JSON.stringify(head.expired)) return false;
+  if (JSON.stringify(base.config) !== JSON.stringify(head.config)) return false;
+  if (base.omissions.some(item => item.required) || head.omissions.some(item => item.required)) return false;
+  if (scope.changedFiles.some(file => REUSABLE_INPUT.test(file) || file.endsWith('.json'))) return false;
+  const baseSources = [...base.sources.keys()].sort();
+  const headSources = [...head.sources.keys()].sort();
+  if (JSON.stringify(baseSources) !== JSON.stringify(headSources)) return false;
+  if (baseSources.some(file => base.sources.get(file) !== head.sources.get(file))) return false;
+  const baseFiles = base.files.filter(file => REUSABLE_INPUT.test(file)).sort();
+  const headFiles = head.files.filter(file => REUSABLE_INPUT.test(file)).sort();
+  return JSON.stringify(baseFiles) === JSON.stringify(headFiles);
+}
+
 function coverageStatus({ head, base, scope, registry, rules }) {
   const inTarget = file => file.startsWith(scope.targetPrefix);
   const omissions = [
@@ -150,6 +166,7 @@ function coverageStatus({ head, base, scope, registry, rules }) {
 export async function runSolidCheck({
   repoRoot, diffSpec = null, scanAll = false, configPath = null, failOnOverride,
   includePrepareContext = false, registry, rules, evaluatedAt, baseEvaluatedAt,
+  prepareContextBuilder = buildPrepareContext, reuseIdenticalSnapshots = false,
 }) {
   const started = performance.now();
   const { head, base, scope } = await loadSnapshots({
@@ -173,10 +190,18 @@ export async function runSolidCheck({
       await analyzeSnapshot(base.reference, scope.rootForFiles, registry);
     }
   }
-  await analyzeSnapshot(head, scope.rootForFiles, registry);
+  const reusedBaseAnalysis = reuseIdenticalSnapshots && reusableInputsMatch(base, head, scope);
+  if (reusedBaseAnalysis) {
+    head.ir = base.ir;
+    head.lines = new Map();
+    head.omissions.push(...base.omissions.filter(item => item.stage === 'project'));
+  } else {
+    await analyzeSnapshot(head, scope.rootForFiles, registry);
+  }
   const { coverage, analysisStatus, unsupported } = coverageStatus({ head, base, scope, registry, rules });
   const { items, resolved, policyImpacts } = compareSnapshots({
     head, base, scope, rules, complete: analysisStatus === 'complete',
+    reuseIdenticalInputs: reusedBaseAnalysis,
   });
   const inTarget = file => file.startsWith(scope.targetPrefix);
   const local = items.filter(item => inTarget(item.file) || item.metrics?.cycleMembers?.some(inTarget));
@@ -210,9 +235,10 @@ export async function runSolidCheck({
     evaluatedAt: head.evaluatedAt, baseEvaluatedAt: base?.evaluatedAt ?? null,
     expiredDepartures: head.expired, disabledRuleIds, effectiveRules: head.config.rules,
   };
+  if (reusedBaseAnalysis) result.analysisReuse = 'identical-base-inputs';
   if (includePrepareContext) {
     result.reviewPolicy = departurePolicy(head, disabledRuleIds, inTarget);
-    result.prepareContext = buildPrepareContext({
+    result.prepareContext = await prepareContextBuilder({
       scope: { ...scope, allFiles: scope.allFiles.filter(inTarget), changedFiles, deletedFiles, renameMap }, headIR: head.ir, headSources: head.sources,
       unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings, analysisStatus,
     });

@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import ts from 'typescript';
 import { loadConfig, mergeConfig, parseConfigJson } from './config.mjs';
 import { listFilesAtRef, readFilesAtRefBatch, resolveScope } from './diff.mjs';
 import { getGitRoot, getTreeBlobsAtRef } from './git.mjs';
@@ -116,6 +115,8 @@ function filteredScope(scope, config, candidateFiles) {
 // Follow only local names present in this snapshot, one frontier per read.
 async function readExtendedConfigs(scope, commit, files, sources, omissions, treeBlobs) {
   let frontier = [...sources.keys()].filter(file => /^(?:ts|js)config(?:\.[^/]+)?\.json$/i.test(path.posix.basename(file)));
+  if (!frontier.length) return;
+  const { default: ts } = await import('typescript');
   const visited = new Set(frontier);
   while (frontier.length) {
     const next = new Set();

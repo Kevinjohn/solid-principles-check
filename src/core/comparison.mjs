@@ -167,7 +167,7 @@ function classRenames(base, head, scope) {
   return names;
 }
 
-export function compareSnapshots({ head, base, rules, scope, complete }) {
+export function compareSnapshots({ head, base, rules, scope, complete, reuseIdenticalInputs = false }) {
   const renamed = new Map([...scope.renameMap].map(([to, from]) => [from, to]));
   const changedFileSet = new Set(scope.changedFiles);
   const touched = new Set([...scope.changedFiles, ...scope.deletedFiles]);
@@ -184,7 +184,8 @@ export function compareSnapshots({ head, base, rules, scope, complete }) {
   const samePolicy = JSON.stringify(base.config) === JSON.stringify(head.config);
   const referenceSnapshot = base.reference ?? base;
   const reference = samePolicy ? old : evaluate(referenceSnapshot, stable, head.config, context);
-  const current = evaluate(head, stable, head.config, { ...context, previous: base });
+  const sameInputs = reuseIdenticalInputs && samePolicy;
+  const current = sameInputs ? reference : evaluate(head, stable, head.config, { ...context, previous: base });
   const policyImpacts = samePolicy ? [] : policyChanges(old, reference);
   // The head policy establishes which sites to compare, but the old policy
   // establishes whether each existing occurrence was active or excepted.
