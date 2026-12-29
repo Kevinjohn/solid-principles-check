@@ -91,7 +91,7 @@ function totalArea(shapes: Shape[]) { return shapes.reduce((s, x) => s + x.area(
 else if (driver === 'gcs') await uploadGcs(file);
 else await writeLocal(file);`,
     goodExample: `await this.storagePort.put(file.key, file.bytes); // concrete adapter chosen in composition root`,
-    exceptions: 'Explicit adapter factories, provider registries, and bootstrap wiring files.',
+    exceptions: 'The rule skips recognized composition roots and boundary paths, including UI files. All .jsx and .tsx files count as UI, regardless of directory.',
   },
   'SOLID-L01': {
     why: 'Throwing NotImplementedError/UnsupportedOperationError from an overridden contract method breaks callers that rely on the base contract.',
@@ -255,7 +255,7 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
     goodExample: `export function calculateExpiry(now: Date, sessionTtlMs: number) {
   return new Date(now.getTime() + sessionTtlMs);
 }`,
-    exceptions: 'Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored. A detector fixture must place the direct dependency in a domain module and pair it with an injected near miss.',
+    exceptions: 'Boundary, infra, config, UI and CLI modules are skipped. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored. A detector fixture must place the direct dependency in a domain module and pair it with an injected near miss.',
   },
   'SOLID-D06': {
     why: 'Mutating top-level module variables (`let` bindings) or top-level mutable collections (`Map`/`Set`) inside module functions creates hidden global state that leaks between tests and concurrent requests.',

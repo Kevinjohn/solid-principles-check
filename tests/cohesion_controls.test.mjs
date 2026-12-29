@@ -201,6 +201,23 @@ test('O03 requires concrete known provider clients and ignores labels, path excl
   assert.equal(findings.filter(({ ruleId }) => ruleId === 'SOLID-O03').length, 0);
 });
 
+test('O03 and D05 classify JSX and TSX as UI even in a domain directory', async () => {
+  const source = `import { Client } from 'pg';
+import { S3Client } from '@aws-sdk/client-s3';
+export function connect(provider) {
+  const region = process.env.REGION_OVERRIDE;
+  if (provider === 'pg') return new Client();
+  else if (provider === 's3') return new S3Client({ region });
+}`;
+  const files = Object.fromEntries(['js', 'ts', 'jsx', 'tsx'].map(ext => [`src/domain/choose-${ext}.${ext}`, source]));
+  const report = await scan(files);
+  assert.equal(report.analysisStatus, 'complete');
+  for (const id of ['SOLID-O03', 'SOLID-D05']) {
+    assert.deepEqual(report.findings.filter(f => f.ruleId === id).map(f => f.file).sort(),
+      ['src/domain/choose-js.js', 'src/domain/choose-ts.ts']);
+  }
+});
+
 test('initializer nested switch and I/O effects are attributed once to their execution owner', async () => {
   const { findings } = await scan({
     'src/domain/initialize.ts': `import { PrismaClient } from '@prisma/client';

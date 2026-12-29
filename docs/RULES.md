@@ -184,7 +184,7 @@ A domain or service module branches on recognized provider names and uses distin
 
 - **Why it hurts:** Selecting between infrastructure dependencies inside a service can force business logic to change whenever a new option appears. A provider name on its own is insufficient evidence.
 - **Minimal refactor:** Define a narrow port (e.g., StoragePort) and select the concrete adapter once in your composition root or factory.
-- **Anti-dogma exceptions:** Explicit adapter factories, provider registries, and bootstrap wiring files.
+- **Anti-dogma exceptions:** The rule skips recognized composition roots and boundary paths, including UI files. All .jsx and .tsx files count as UI, regardless of directory.
 
 ```ts
 // Example before a change
@@ -501,7 +501,7 @@ Domain or service module directly reads process.env or calls concrete I/O/framew
 
 - **Why it hurts:** Reading process.env or calling concrete I/O/framework singletons directly inside business-logic modules (outside boundary, infra, config, and UI layers) creates hidden global dependencies and brittle tests.
 - **Minimal refactor:** Read environment variables once in a config loader at startup and inject plain config values or port abstractions into domain logic.
-- **Anti-dogma exceptions:** Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored. A detector fixture must place the direct dependency in a domain module and pair it with an injected near miss.
+- **Anti-dogma exceptions:** Boundary, infra, config, UI and CLI modules are skipped. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored. A detector fixture must place the direct dependency in a domain module and pair it with an injected near miss.
 
 ```ts
 // Example before a change

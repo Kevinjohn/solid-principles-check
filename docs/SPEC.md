@@ -37,6 +37,8 @@ The [rule reference](RULES.md) and [fixture projects](../tests/project_examples.
 
 S01 and S06 look for groups connected by recognized fields, imports or calls to local helpers. Stateless functions and isolated singletons can be absent. S02 counts recognized categories of directly used runtime imports. Replacing a package without increasing that count can go unreported. O01 recognizes literal equality chains, including numbers, but excludes enum-member chains. Its typed switch exception requires a bound `satisfies never` or `assertNever` check. O03 needs a recognized selection in a domain or service path and distinct resolved volatile dependencies. Unlisted vendors can be missed.
 
+O03 and D05 use the file path to identify business logic. Both treat every `.jsx` and `.tsx` file as UI, including files inside `src/domain/`. The checker still parses these files and runs other applicable checks. A clean O03 or D05 result cannot establish that these files contain no business logic.
+
 The checker builds a TypeScript program from the supplied snapshot, using the nearest conventional project config where available. It follows local extended configuration files. Module resolution uses compiler evidence and local package mappings. A bundler plugin, an external declaration package, an arbitrary runtime loader or a generated project-reference output can behave differently. The checker does not run the consumer build. For package target arrays, an inactive or invalid alternative can lead to the next entry. A selected local target with no matching source leaves required coverage incomplete. Successful compiler path aliases take precedence.
 
 ## Policy and comparison
