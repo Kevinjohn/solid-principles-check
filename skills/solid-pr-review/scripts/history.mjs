@@ -1,3 +1,4 @@
+import { checkCitation } from './review.mjs';
 import { assessments, digest, record, requireThat, words } from './scope.mjs';
 
 // A source anchor survives line shifts and wording changes in a review. Duplicate
@@ -128,8 +129,9 @@ function confirmations(value, previous, scope, entries, omissions) {
     const source = scope.context.changedContext[file];
     const covered = source && !limited(omissions, file);
     requireThat(Array.isArray(row.citations) && row.citations.length, 'Resolution needs citations');
-    for (const citation of row.citations) record(citation, ['file', 'line', 'text'], 'resolution citation');
+    for (const citation of row.citations.slice(1)) checkCitation(scope.context, citation);
     const primary = row.citations[0];
+    record(primary, ['file', 'line', 'text'], 'resolution citation');
     const changed = primary && (source?.sourceKind === 'snapshot' || (source?.sourceKind === 'changed' &&
       source.changeRanges.some(range => range.start <= primary.line && primary.line <= range.end)));
     requireThat(entry.verdict === 'verified' && lineage(entry.origin, origin) &&
@@ -137,9 +139,8 @@ function confirmations(value, previous, scope, entries, omissions) {
       anchorOf(primary.text) !== entry.anchor && scope.bundle.analysisStatus === 'complete' && covered && changed &&
       entry.evidenceHash && digest(source.sourceLines) !== entry.evidenceHash &&
       group && reviewGroup.reviewer === row.reviewer && assessment?.status === 'pass' &&
-      row.citations.every(c =>
-        c.file === file && source.sourceLines.some(
-          line => line.line === c.line && line.text === c.text && typeof c.text === 'string' && c.text.trim())),
+      primary.file === file && primary.text.trim() &&
+      source.sourceLines.some(line => line.line === primary.line && line.text === primary.text),
     'Resolution needs complete in-scope review, a passing assessment and exact same-file evidence on a changed line');
     result.set(row.key, row);
   }

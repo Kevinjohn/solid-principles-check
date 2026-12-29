@@ -99,7 +99,7 @@ Leave `candidates` empty for the first three statuses. Each candidate needs a sp
 
 Review the new evidence first. Compare against `previous.json` using each finding's stable `key`. A unique matching primary line survives line moves and proven renames. Never copy a prior verdict. A missing candidate, reviewer disagreement or an absent file cannot demonstrate a fix.
 
-For each **verified** prior issue actually fixed, add one entry to the prefilled `resolutions` array in `resolutions.json` before resuming. Keep the generation and previous report hash. Use the assigned reviewer, a passing assessment and an exact changed or inventory line in that file. Require a changed snapshot and source excerpt. Do not reuse the original offending line. Explain how the new behavior rules out the original harm.
+For each **verified** prior issue actually fixed, add one entry to the prefilled `resolutions` array in `resolutions.json` before resuming. Keep the generation and previous report hash. Use the assigned reviewer, a passing assessment and an exact changed or inventory line in that file. Require a changed snapshot and source excerpt. Do not reuse the original offending line. After that primary citation, include exact supporting lines from the bundle, including approved additional context. Explain how the new behavior rules out the original harm.
 
 ```json
 {

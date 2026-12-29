@@ -223,3 +223,19 @@ test('a change in another file cannot resolve an unchanged inventory finding', (
   const resolutions = confirm(previous, next, { citations: [{ file, line: 3, text: 'return gateway.quote();' }] });
   assert.throws(() => build(next, { previous, resolutions }), /Resolution needs/);
 });
+
+test('approved caller evidence can support a resolution but cannot serve as its primary proof', () => {
+  const prior = build(fixture());
+  const current = fixture({ found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c' });
+  const caller = { file: 'src/caller.ts', line: 42, text: 'const gateway = injected;' };
+  current.scope.context.additionalContext = { [caller.file]: { sourceLines: [{ line: caller.line, text: caller.text }] } };
+  const resolutions = confirm(prior, current);
+  const citations = resolutions.resolutions[0].citations;
+  citations.push(caller);
+  assert.deepEqual(build(current, { previous: prior, resolutions }).history.records[0].resolution.citations, citations);
+  caller.text = 'invented';
+  assert.throws(() => build(current, { previous: prior, resolutions }), /Citation must match/);
+  caller.text = 'const gateway = injected;';
+  citations.reverse();
+  assert.throws(() => build(current, { previous: prior, resolutions }), /Resolution needs/);
+});

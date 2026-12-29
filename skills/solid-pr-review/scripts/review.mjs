@@ -1,6 +1,6 @@
 import { assessments, digest, record, requireThat, words } from './scope.mjs';
 
-function checkCitation(context, citation) {
+export function checkCitation(context, citation) {
   record(citation, ['file', 'line', 'text'], 'citation');
   const { file, line, text } = citation;
   words(file, 'citation path');
