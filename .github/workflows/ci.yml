@@ -22,13 +22,35 @@ jobs:
         with:
           node-version: 24
       - name: Check the consumer's layer policy
-        uses: Kevinjohn/solid-principles-check@842269c75713e80cc691fe52a110cfbcaa697c02
+        uses: Kevinjohn/solid-principles-check@ce9ec3546300913fcb7f6f8bdc32687f109cfebd
         id: solid
         with:
           target: consumer
           all: ${{ github.event_name == 'push' }}
           comment: 'false'
           fail-on: error
+          prepare: 'true'
+      - name: Verify the same-job preparation and mechanical result
+        if: always()
+        env:
+          BUNDLE: ${{ steps.solid.outputs.prepare-file }}
+          REPORT: ${{ steps.solid.outputs.json-file }}
+          EXIT_CODE: ${{ steps.solid.outputs.exit-code }}
+        run: |
+          test -s "$BUNDLE"
+          test -s "$REPORT"
+          node -e '
+            const fs = require("node:fs");
+            const assert = require("node:assert/strict");
+            const report = JSON.parse(fs.readFileSync(process.env.REPORT, "utf8"));
+            let bundle;
+            try { bundle = JSON.parse(fs.readFileSync(process.env.BUNDLE, "utf8")); }
+            catch { throw new Error("Unreadable preparation bundle"); }
+            assert.ok(bundle.reportType === "preparation" && bundle.prepareContext && bundle.reviewPolicy);
+            assert.ok(bundle.exitCode === report.exitCode && report.exitCode === Number(process.env.EXIT_CODE));
+            assert.ok(JSON.stringify(bundle.findings) === JSON.stringify(report.findings));
+            assert.ok(!report.prepareContext && !report.reviewPolicy);
+          '
       - name: Upload the analysis even if the threshold failed
         if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('solid-principles-check.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
