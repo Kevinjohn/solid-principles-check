@@ -221,11 +221,24 @@ export function one() { return process.env.REGION; }
 export function two() { return process.env.REGION; }
 export function local() { const fetch = (url: string) => url; return fetch('x'); }
 export function injected(process: { env: { REGION: string } }) { return process.env.REGION; }`,
+    'src/billing/preferences.ts': `export function readRegion() { return process.env.REGION; }`,
+    'lib/config-options.js': `function optionsFromEnv(key) { return process.env[key]; }`,
   });
   const ambient = findings.filter(({ ruleId }) => ruleId === 'SOLID-D05');
-  assert.deepEqual(ambient.map(({ symbol, metrics, line }) => [symbol, metrics.classification, line]), [
-    ['<module>', 'domain/service', 1], ['one', 'domain/service', 2], ['two', 'domain/service', 3],
+  assert.deepEqual(ambient.map(({ file, symbol, metrics, line }) =>
+    [file, symbol, metrics.classification, metrics.access, line]), [
+    ['lib/config-options.js', 'optionsFromEnv', undefined, 'process.env[computed]', 1],
+    ['src/billing/preferences.ts', 'readRegion', undefined, 'process.env.REGION', 1],
+    ['src/domain/preferences.ts', '<module>', 'domain/service', 'process.env.REGION', 1],
+    ['src/domain/preferences.ts', 'one', 'domain/service', 'process.env.REGION', 2],
+    ['src/domain/preferences.ts', 'two', 'domain/service', 'process.env.REGION', 3],
   ]);
+  for (const { message, minimalRefactor, metrics } of ambient) {
+    assert.equal(metrics.ambientKind, 'process.env');
+    assert.ok(message.includes(metrics.access));
+    assert.doesNotMatch(message, /domain|service/i);
+    assert.match(minimalRefactor, /intentional config or boundary/);
+  }
 });
 
 test('I05 gives equivalent identities to exported callable implementations across ESM and CommonJS forms', async () => {

@@ -193,8 +193,8 @@ export const RULE_CATALOG = Object.freeze({
     principle: 'D',
     tier: 'signal',
     severity: 'note',
-    title: 'Direct Ambient / Infrastructure Coupling in Domain Logic',
-    shortDescription: 'Domain or service module directly reads process.env or calls concrete I/O/framework singletons instead of injecting abstractions.',
+    title: 'Direct Ambient Infrastructure Access',
+    shortDescription: 'Code outside recognized boundary paths reads process.env, calls global fetch or imports a framework singleton.',
   },
   'SOLID-D06': {
     id: 'SOLID-D06',
@@ -297,6 +297,7 @@ export function createFinding({
 }
 
 export function isTestFilePath(relPath) {
+  if (/^typings\/[^/]+-tests\.tsx?$/i.test(relPath)) return true;
   return /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures|spec)(?:\/|$)|(?:\.|_)(?:test|spec)\.[^.]+$|(?:^|\/)test_[^/]+\.py$|(?:^|\/)(?:.*Tests?)\.(?:swift|java|kt|cs)$/i.test(
     relPath,
   );

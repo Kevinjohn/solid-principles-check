@@ -233,7 +233,7 @@ const expectedReasons = {
   'SOLID-D02': 'This import crosses an explicitly configured architecture boundary.',
   'SOLID-D03': 'Hard-coding volatile I/O or external client construction inside business logic makes unit testing brittle and prevents swapping adapters.',
   'SOLID-D04': 'Instability is the fraction of outgoing local runtime edges among incoming and outgoing local edges. It does not measure observed change frequency. Check whether this dependency belongs behind a stable interface.',
-  'SOLID-D05': 'Reading process.env, calling global fetch, or importing concrete framework singletons inside domain/service logic makes behavior hidden and hard to test in isolation.',
+  'SOLID-D05': 'Reading process.env, calling global fetch, or importing concrete framework singletons can hide a runtime dependency from callers.',
   'SOLID-D06': 'A write to a module binding can share data between callers. Lazy initialization of a stateless helper does not by itself establish a leak.',
 };
 
@@ -277,7 +277,7 @@ const expectedMetrics = {
   'SOLID-I02': { interfaceMembers: 10, membersUsed: 1, used: ['currentUser'] },
   'SOLID-I05': { booleanParamCount: 3, branchFlags: ['includeDeleted', 'maskEmails'] },
   'SOLID-D03': { detailKey: 'new:PrismaClient' },
-  'SOLID-D05': { classification: 'domain/service' },
+  'SOLID-D05': { classification: 'domain/service', ambientKind: 'process.env', access: 'process.env.SESSION_TTL_MS' },
 };
 
 async function writeProject(root, project) {

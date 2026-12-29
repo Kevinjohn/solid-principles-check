@@ -263,6 +263,7 @@ export const dipAmbientCouplingRule = Object.freeze({
       if (file.isTest || file.isGenerated || file.isCompositionRoot) continue;
       if (isInfraLayer(file.path, config.layers)) continue;
       if (!isDomainOrServicePath(file.path)) continue;
+      const explicitDomainPath = /(?:^|\/)(?:domain|domains|service|services)(?:\/|$)/i.test(file.path);
 
       const seen = new Set();
       for (const amb of file.ambientCouplings ?? []) {
@@ -278,12 +279,15 @@ export const dipAmbientCouplingRule = Object.freeze({
             line: amb.line,
             symbol: amb.owner ?? file.path,
             detailKey: key,
-            metrics: { classification: 'domain/service', condition: amb.condition ?? null },
-            message: `Domain/service module directly couples to ambient infrastructure (${amb.detail}).`,
-            whyItHurts:
-              'Reading process.env, calling global fetch, or importing concrete framework singletons inside domain/service logic makes behavior hidden and hard to test in isolation.',
-            minimalRefactor:
-              'Inject typed configuration or a narrow port/abstraction instead of accessing ambient globals directly.',
+            metrics: {
+              ...(explicitDomainPath ? { classification: 'domain/service' } : {}),
+              condition: amb.condition ?? null,
+              ambientKind: amb.kind,
+              access: amb.detail,
+            },
+            message: `Direct ambient infrastructure access detected (${amb.detail}).`,
+            whyItHurts: RULE_GUIDES['SOLID-D05'].why,
+            minimalRefactor: RULE_GUIDES['SOLID-D05'].fix,
           }),
         );
       }

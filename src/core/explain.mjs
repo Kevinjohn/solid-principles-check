@@ -246,8 +246,8 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
     exceptions: 'Intentional top-level facades or entrypoints.',
   },
   'SOLID-D05': {
-    why: 'Reading process.env or calling concrete I/O/framework singletons directly inside business-logic modules (outside boundary, infra, config, and UI layers) creates hidden global dependencies and brittle tests.',
-    fix: 'Read environment variables once in a config loader at startup and inject plain config values or port abstractions into domain logic.',
+    why: 'Reading process.env, calling global fetch, or importing concrete framework singletons can hide a runtime dependency from callers.',
+    fix: 'If this is business or domain logic, pass the needed value or a narrow port in from its caller. If this is an intentional config or boundary module, keep the ambient access there and pass resolved values inward.',
     badExample: `export function calculateExpiry(now: Date) {
   const ttl = Number(process.env.SESSION_TTL_MS);
   return new Date(now.getTime() + ttl);
@@ -255,7 +255,7 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
     goodExample: `export function calculateExpiry(now: Date, sessionTtlMs: number) {
   return new Date(now.getTime() + sessionTtlMs);
 }`,
-    exceptions: 'Boundary, infra, config, UI and CLI modules are skipped. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored. A detector fixture must place the direct dependency in a domain module and pair it with an injected near miss.',
+    exceptions: 'Recognized boundary, infrastructure, configuration, UI and CLI paths are skipped. Other paths can still contain intentional boundaries. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.',
   },
   'SOLID-D06': {
     why: 'A write to a module binding can share data between callers. Lazy initialization of a stateless helper does not by itself establish a leak.',

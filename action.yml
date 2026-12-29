@@ -62,7 +62,7 @@ outputs:
     description: 'Number of findings suppressed by documented departures.'
     value: ${{ steps.run.outputs.suppressed }}
   resolved:
-    description: 'Number of pre-existing SOLID findings eliminated by this PR.'
+    description: 'Number of previously active mechanical findings no longer detected in the comparison.'
     value: ${{ steps.run.outputs.resolved }}
   analysis-status:
     description: 'Mechanical analysis status: complete, incomplete, or unsupported.'

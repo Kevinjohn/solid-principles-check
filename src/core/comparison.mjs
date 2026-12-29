@@ -183,6 +183,35 @@ function annotate(item, scope, touched) {
     ...(!direct.length && files.length > 1 ? { attribution: 'candidate paths' } : {}) } };
 }
 
+// A new helper can replace several named reads with one computed lookup.
+// Keep the new finding, but the original keys cannot be proven absent.
+function environmentReads(items) {
+  const reads = new Map();
+  for (const item of items) {
+    if (item.ruleId !== 'SOLID-D05' || item.metrics?.ambientKind !== 'process.env') continue;
+    if (!reads.has(item.file)) reads.set(item.file, new Set());
+    reads.get(item.file).add(item.metrics.access);
+  }
+  return reads;
+}
+
+function mayHaveMovedRead(item, file, reads, previous, renamed) {
+  if (item.ruleId !== 'SOLID-D05' || item.metrics?.ambientKind !== 'process.env') return false;
+  const access = item.metrics.access;
+  const dynamic = access === 'process.env[computed]' || access === 'process.env';
+  const overlaps = keys => keys && (dynamic || keys.has('process.env[computed]') || keys.has('process.env'));
+  if (overlaps(reads.added.get(file.path))) return true;
+  const priorImports = new Set(previous.byPath.get(item.file).imports
+    .filter(imp => !imp.isTypeOnly).map(imp => renamed.get(imp.resolvedPath) ?? imp.resolvedPath));
+  return file.imports.some(imp => {
+    if (imp.isTypeOnly || !imp.resolvedPath) return false;
+    // A newly imported helper may have read the environment before this change.
+    const source = priorImports.has(imp.resolvedPath) ? reads.added : reads.all;
+    const keys = source.get(imp.resolvedPath);
+    return keys?.has(access) || overlaps(keys);
+  });
+}
+
 function isSymbolRename(old, items, base, head) {
   const prior = sourceLine(base,old).replaceAll(old.symbol, '<binding>');
   return items.some(item => item.ruleId === old.ruleId && item.symbol &&
@@ -271,10 +300,12 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
 
   const resolved = [];
   if (complete) {
+    const reads = { added: environmentReads(items), all: environmentReads(current) };
     for (const item of removed) {
       const path = renamed.get(item.file) ?? item.file;
       const file = head.ir.byPath.get(path);
       if (!file || file.isGenerated || file.isTest || item.departure || introduced.has(item.id)) continue;
+      if (mayHaveMovedRead(item, file, reads, referenceSnapshot.ir, renamed)) continue;
       if (item.ruleId === 'SOLID-D06' && isSymbolRename(item, current.filter(other => other.file === path), base, head)) continue;
       resolved.push({ ...item, baseCommit: scope.baseCommit, delta: 'resolved', headFile: path });
     }

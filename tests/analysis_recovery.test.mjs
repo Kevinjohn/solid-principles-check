@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { checkSolid, formatReport } from '../src/index.mjs';
+import { createFinding } from '../src/core/ir.mjs';
 
 async function writeProject(repoRoot, files) {
   await Promise.all(Object.entries(files).map(async ([name, contents]) => {
@@ -14,7 +15,7 @@ async function writeProject(repoRoot, files) {
   }));
 }
 
-async function scan(files, updates) {
+async function scan(files, updates, rules) {
   const repoRoot = await mkdtemp(path.join(tmpdir(), 'solid-analysis-'));
   try {
     await writeProject(repoRoot, files);
@@ -24,7 +25,7 @@ async function scan(files, updates) {
     git('add', '.');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'Fixture baseline');
     await writeProject(repoRoot, updates);
-    return await checkSolid({ repoRoot, diffSpec: 'HEAD', failOn: 'warning' });
+    return await checkSolid({ repoRoot, diffSpec: 'HEAD', failOn: 'warning', rules });
   } finally {
     await rm(repoRoot, { recursive: true, force: true });
   }
@@ -434,4 +435,81 @@ export class Adapter implements Port {
       .map(({ symbol, tier, metrics }) => [symbol, tier, metrics?.contractFile]), expectedLaw);
     assert.deepEqual(result.suppressed, []);
   }
+});
+
+test('D05 withholds resolution credit when a helper takes over named environment reads', async () => {
+  const before = {
+    'lib/main.js': `exports.read = function read() {
+  return [process.env.COLOR, process.env.WIDTH];
+};`,
+  };
+  const helper = `exports.option = function option(name) { return process.env[name]; };`;
+  const after = {
+    'lib/main.js': `const {option} = require('./config-options');
+exports.read = function read() { return [option('COLOR'), option('WIDTH')]; };`,
+    'lib/config-options.js': helper,
+  };
+  const moved = await scan(before, after);
+  assert.equal(moved.analysisStatus, 'complete');
+  assert.deepEqual(moved.findings.map(f => [f.ruleId, f.file, f.line]), [['SOLID-D05', 'lib/config-options.js', 1]]);
+  assert.deepEqual(moved.resolved, []);
+
+  const reused = await scan({ ...before, 'lib/config-options.js': helper }, after);
+  assert.equal(reused.analysisStatus, 'complete');
+  assert.deepEqual(reused.findings, []);
+  assert.deepEqual(reused.resolved, []);
+
+  const injected = await scan(before, {
+    'lib/main.js': `exports.read = function read(options) { return [options.color, options.width]; };`,
+    'lib/unrelated.js': helper,
+  });
+  assert.equal(injected.analysisStatus, 'complete');
+  assert.deepEqual(injected.resolved.map(f => [f.ruleId, f.file, f.line]), [
+    ['SOLID-D05', 'lib/main.js', 2], ['SOLID-D05', 'lib/main.js', 2],
+  ]);
+});
+
+test('D05 distinguishes a relocated key from a different read and a type-only dependency', async () => {
+  const before = {
+    'src/business.ts': `export function settings() { return [process.env.AREA, process.env.COLOR]; }`,
+  };
+  const after = {
+    'src/business.ts': `import { color } from './settings';
+import type { Options } from './types';
+export function settings(options: Options) { return [options.area, color()]; }`,
+    'src/settings.ts': `export function color() { return process.env.COLOR; }`,
+    'src/types.ts': `export type Options = { area: string };
+export function fallback() { return process.env.AREA; }`,
+  };
+  const partial = await scan(before, after);
+  assert.equal(partial.analysisStatus, 'complete');
+  assert.deepEqual(partial.findings.map(f => [f.ruleId, f.file]), [
+    ['SOLID-D05', 'src/settings.ts'], ['SOLID-D05', 'src/types.ts'],
+  ]);
+  assert.deepEqual(partial.resolved.map(f => f.detailKey), ['process.env:process.env.AREA']);
+});
+
+test('D05 keeps credit for a removed read alongside an unrelated existing import', async () => {
+  const unchanged = `import { color } from './colors';
+export const accent = color('ACCENT');`;
+  const report = await scan({
+    'preferences.ts': unchanged + `\nexport const region = process.env.REGION;`,
+    'colors.ts': `export function color(name: string) { return process.env[name]; }`,
+  }, { 'preferences.ts': unchanged });
+  assert.equal(report.analysisStatus, 'complete');
+  assert.deepEqual(report.findings, []);
+  assert.deepEqual(report.resolved.map(item => item.detailKey), ['process.env:process.env.REGION']);
+});
+
+test('custom D05 rules can omit optional ambient metrics', async () => {
+  const rule = {
+    id: 'SOLID-D05',
+    evaluate({ headIR }) {
+      const file = headIR.byPath.has('b.js') ? 'b.js' : 'a.js';
+      return [createFinding({ ruleId: this.id, file, line: 1, message: 'Check the source of the value.' })];
+    },
+  };
+  const report = await scan({ 'a.js': 'export const a = 1;' }, { 'b.js': 'export const b = 2;' }, [rule]);
+  assert.deepEqual(report.findings.map(item => item.file), ['b.js']);
+  assert.deepEqual(report.resolved.map(item => item.file), ['a.js']);
 });
