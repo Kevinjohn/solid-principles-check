@@ -1,170 +1,48 @@
-name: CI
+name: Check consumer report delivery
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches: [checks/report-baseline]
+  push:
+    branches: [checks/report-baseline]
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
-  test-and-dogfood:
+  solid:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node: [20, 22, 24]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: ${{ matrix.node }}
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
-        with:
-          run_install: false
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-      - run: pnpm run docs:rules && git diff --exit-code -- docs/RULES.md
-      - name: Exercise the packed CLI and public API in an isolated consumer
-        run: |
-          project=$(mktemp -d "$RUNNER_TEMP/solid-installed-XXXXXX")
-          pnpm pack --pack-destination "$project"
-          printf '{"private":true,"packageManager":"pnpm@10.21.0"}\n' > "$project/package.json"
-          pnpm --dir "$project" add --save-dev --save-exact --ignore-scripts "$project"/*.tgz
-          node tests/installed-consumer.mjs "$project"
-      - name: Dogfood solid-principles-check on itself
-        run: pnpm run check:self
-
-  dogfood-action:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
-      - uses: ./
+      - name: Check the consumer's layer policy
+        uses: Kevinjohn/solid-principles-check@842269c75713e80cc691fe52a110cfbcaa697c02
         id: solid
         with:
+          target: consumer
+          all: ${{ github.event_name == 'push' }}
           comment: 'false'
-          fail-on: 'none'
-      - name: Upload SARIF
+          fail-on: error
+      - name: Upload the analysis even if the threshold failed
         if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('solid-principles-check.sarif') != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           sarif_file: ${{ steps.solid.outputs.sarif-file }}
-      - name: Retain mechanical reports
+          category: solid-consumer-validation
+      - name: Retain the three mechanical reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: solid-principles-check-reports
-          path: |
-            ${{ steps.solid.outputs.sarif-file }}
-            ${{ steps.solid.outputs.json-file }}
-            ${{ steps.solid.outputs.markdown-file }}
-          if-no-files-found: warn
-          retention-days: 14
-
-  verify-threshold-report-retention:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
-      - name: Create a committed dependency-cycle fixture
-        run: |
-          mkdir -p .solid-failure-fixture
-          printf "import { helper } from './helper.js';\nexport const root = () => helper();\n" > .solid-failure-fixture/index.ts
-          printf "import { root } from './index.js';\nexport const helper = () => root();\n" > .solid-failure-fixture/helper.ts
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add .solid-failure-fixture
-          git commit -m 'Add temporary threshold fixture'
-      - name: Run Action against intentional threshold breach
-        id: solid
-        continue-on-error: true
-        uses: ./
-        with:
-          target: .solid-failure-fixture
-          all: 'true'
-          comment: 'false'
-          fail-on: error
-          sarif-file: threshold-report.sarif
-      - name: Verify threshold failure and retained source-free reports
-        env:
-          STEP_OUTCOME: ${{ steps.solid.outcome }}
-          EXIT_CODE: ${{ steps.solid.outputs.exit-code }}
-          SHOULD_FAIL: ${{ steps.solid.outputs.should-fail }}
-          JSON_FILE: ${{ steps.solid.outputs.json-file }}
-          MARKDOWN_FILE: ${{ steps.solid.outputs.markdown-file }}
-          SARIF_FILE: ${{ steps.solid.outputs.sarif-file }}
-        run: |
-          test "$STEP_OUTCOME" = failure
-          test "$EXIT_CODE" = 1
-          test "$SHOULD_FAIL" = true
-          test -s "$JSON_FILE"
-          test -s "$MARKDOWN_FILE"
-          test -s "$SARIF_FILE"
-          grep -q SOLID-D01 "$MARKDOWN_FILE"
-          node --input-type=module -e '
-            import fs from "node:fs";
-            const report = JSON.parse(fs.readFileSync(process.env.JSON_FILE, "utf8"));
-            if (!report.shouldFail || report.exitCode !== 1 || report.analysisStatus !== "complete") process.exit(1);
-            if (report.prepareContext !== undefined) throw new Error("Mechanical JSON must not contain source-bearing preparation context");
-            if (!report.findings.some((finding) => finding.ruleId === "SOLID-D01")) throw new Error("Expected D01 in retained JSON report");
-            const sarif = JSON.parse(fs.readFileSync(process.env.SARIF_FILE, "utf8"));
-            if (!sarif.runs?.[0]?.results?.some((finding) => finding.ruleId === "SOLID-D01")) throw new Error("Expected D01 in retained SARIF report");
-          '
-      - name: Retain reports after the threshold breach
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: solid-principles-check-threshold-reports
+          name: consumer-reports
           path: |
             ${{ steps.solid.outputs.sarif-file }}
             ${{ steps.solid.outputs.json-file }}
             ${{ steps.solid.outputs.markdown-file }}
           if-no-files-found: error
-          retention-days: 14
-
-  verify-pnpm-version-pinning:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          path: checker
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
-      - name: Create consumer package with a conflicting pnpm pin
-        run: |
-          mkdir -p app
-          printf '{"name":"consumer-fixture","packageManager":"pnpm@9.15.9"}\n' > package.json
-          printf 'export const value = 42;\n' > app/example.ts
-      - uses: ./checker
-        id: consumer
-        with:
-          target: app
-          all: 'true'
-      - name: Verify the consumer ran with the checker installation
-        working-directory: checker
-        env:
-          ANALYSIS: ${{ steps.consumer.outputs.analysis-status }}
-        run: |
-          test "$ANALYSIS" = complete
-          test "$(pnpm --version)" = '10.21.0'
+          retention-days: 7

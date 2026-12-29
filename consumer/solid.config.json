@@ -1,0 +1,6 @@
+{
+  "layers": [
+    { "name": "domain", "include": ["domain/**"], "disallow": ["infra"] },
+    { "name": "infra", "include": ["infra/**"] }
+  ]
+}
