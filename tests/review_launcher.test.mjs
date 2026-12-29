@@ -1,0 +1,317 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const workflow = fileURLToPath(new URL('../skills/solid-pr-review/scripts/workflow.mjs', import.meta.url));
+const checker = 'a'.repeat(40);
+const read = async file => JSON.parse(await fs.readFile(file, 'utf8'));
+const write = async (file, value) => fs.writeFile(file, JSON.stringify(value));
+
+async function fixture(run) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-launcher-test-'));
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  const env = { ...process.env, TMPDIR: root, TMP: root, TEMP: root };
+  delete env.SOLID_CHECKER_SHA;
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + path.join(root, 'no-hooks'), ...args,
+  ], { cwd: project, env, encoding: 'utf8' }).trim();
+  const put = async (file, source) => {
+    const target = path.join(project, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, source);
+  };
+  const invoke = (...args) => {
+    const result = spawnSync(process.execPath, [workflow, ...args], { cwd: project, env, encoding: 'utf8' });
+    if (result.error) throw result.error;
+    return result;
+  };
+  const stage = (...args) => {
+    const result = invoke(...args);
+    assert.ok(result.stdout, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.ok(output.directory, result.stdout);
+    assert.equal(result.status, output.analysisStatus === 'complete' ? 0 : 2, result.stderr || result.stdout);
+    return { ...output, status: result.status };
+  };
+  try {
+    git('init', '-q', '-b', 'main');
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    await run({ project, git, put, invoke, stage });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+function completeReview(review) {
+  for (const group of review.groups) {
+    group.reviewer = 'reviewer';
+    for (const item of group.items) {
+      item.status = 'pass';
+      item.reason = 'Reviewed the supplied source and contracts.';
+    }
+  }
+}
+
+const source = 'export function quote(amount: number) {\n  const gateway = new Gateway();\n  return gateway.quote(amount);\n}\n';
+
+test('clean working tree completes and a mechanically clean working change reaches review', async () => {
+  await fixture(async ({ project, put, stage }) => {
+    const target = ['--target', project, '--checker', checker];
+    const clean = stage(...target);
+    assert.equal(clean.stage, 'complete');
+    assert.equal(clean.exitCode, 0);
+    await put('price.ts', source);
+    const started = stage(...target);
+    assert.equal(started.stage, 'review');
+    const bundle = await read(path.join(started.directory, 'bundle.json'));
+    assert.deepEqual(bundle.findings, []);
+    const imported = stage('--bundle', path.join(started.directory, 'bundle.json'), '--checker', checker);
+    assert.equal(imported.stage, 'review');
+    assert.notEqual(imported.directory, started.directory);
+    const file = path.join(started.directory, 'review.json');
+    const review = await read(file);
+    assert.ok(review.groups.some(group => group.files.includes('price.ts')));
+    completeReview(review);
+    await write(file, review);
+    const completed = stage('--resume', started.directory);
+    assert.equal(completed.stage, 'complete');
+    const result = await read(path.join(started.directory, 'result/findings.json'));
+    assert.deepEqual(result.findings, []);
+    assert.equal(result.summary.assessments, 12);
+  });
+});
+
+test('branch review survives interruption and requires an independent verifier', async () => {
+  await fixture(async ({ project, git, put, invoke, stage }) => {
+    const base = git('rev-parse', 'HEAD');
+    await put('price.ts', source);
+    git('add', '.');
+    git('commit', '-qm', 'change');
+    const started = stage('--target', project, '--diff', base + '..HEAD', '--checker', checker);
+    assert.equal(started.stage, 'review');
+    const reviewFile = path.join(started.directory, 'review.json');
+    const review = await read(reviewFile);
+    assert.equal(stage('--resume', started.directory).stage, 'review');
+    assert.equal(invoke('--resume', started.directory, '--branch').status, 2);
+    completeReview(review);
+    const item = review.groups[0].items.find(entry => entry.id === 'SOLID-D03');
+    Object.assign(item, {
+      status: 'fail', reason: 'Construction couples the quote to a concrete gateway.',
+      candidates: [{
+        citations: [{ file: 'price.ts', line: 2, text: '  const gateway = new Gateway();' }],
+        harm: 'The quote cannot substitute a gateway in tests.',
+        correction: 'Pass the gateway as a dependency.',
+      }],
+    });
+    await write(reviewFile, review);
+    const queued = stage('--resume', started.directory);
+    assert.equal(queued.stage, 'verify');
+    assert.deepEqual(stage('--resume', started.directory), queued);
+    const verifyFile = path.join(started.directory, 'verify.json');
+    const verification = await read(verifyFile);
+    assert.equal(verification.decisions.length, 1);
+    verification.decisions[0].verifier = 'independent';
+    await write(verifyFile, verification);
+    assert.equal(stage('--resume', started.directory).stage, 'verify');
+    Object.assign(verification.decisions[0], { verifier: 'reviewer', verdict: 'verified', note: 'Construction prevents substitution.' });
+    await write(verifyFile, verification);
+    assert.equal(invoke('--resume', started.directory).status, 2, 'Reviewer cannot verify their own finding');
+    verification.decisions[0].verifier = 'independent';
+    await write(verifyFile, verification);
+    const reason = review.groups[0].items[0].reason;
+    review.groups[0].items[0].reason += ' Changed after queuing.';
+    await write(reviewFile, review);
+    assert.equal(invoke('--resume', started.directory).status, 2, 'Stale verification must be rejected');
+    review.groups[0].items[0].reason = reason;
+    await write(reviewFile, review);
+    const complete = stage('--resume', started.directory);
+    assert.equal(complete.stage, 'complete');
+    assert.deepEqual(stage('--resume', started.directory), complete);
+    const result = await read(path.join(started.directory, 'result/findings.json'));
+    assert.deepEqual(result.findings.map(finding => finding.ruleId), ['SOLID-D03']);
+    assert.equal(result.summary.verified, 1);
+    await write(complete.findings, {});
+    assert.match(invoke('--resume', started.directory).stderr, /Completed review changed/);
+    assert.match(await fs.readFile(path.join(started.directory, 'result/report.md'), 'utf8'), /SOLID-D03/);
+  });
+});
+
+test('required coverage gaps retain exit two through a completed review', async () => {
+  await fixture(async ({ project, put, stage }) => {
+    await put('entry.ts', "import './gone.js';\nexport const ping = () => true;\n");
+    const started = stage('--target', project, '--checker', checker);
+    const bundle = await read(path.join(started.directory, 'bundle.json'));
+    assert.equal(bundle.exitCode, 2);
+    if (started.stage === 'review') {
+      const file = path.join(started.directory, 'review.json');
+      const review = await read(file);
+      completeReview(review);
+      await write(file, review);
+      const completed = stage('--resume', started.directory);
+      assert.equal(completed.stage, 'complete');
+      assert.equal(completed.exitCode, 2);
+    } else {
+      assert.equal(started.stage, 'complete');
+      assert.equal(started.exitCode, 2);
+    }
+    const result = await read(path.join(started.directory, 'result/findings.json'));
+    assert.ok(result.omissions.some(item => item.required));
+  });
+});
+
+test('branch uses the default base even when the feature is already pushed, then rechecks a correction', async () => {
+  await fixture(async ({ project, git, put, invoke, stage }) => {
+    const base = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'feature');
+    git('update-ref', 'refs/remotes/origin/trunk', base);
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+    await put('counter.js', 'let value;\nexport async function echo(n) { value = n; await tick(); return value; }\n');
+    git('add', '.');
+    git('commit', '-qm', 'share a variable');
+    git('update-ref', 'refs/remotes/origin/feature', 'HEAD');
+    git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+    git('branch', '--set-upstream-to=origin/feature');
+    const longPin = 'b'.repeat(64);
+    const args = ['--branch', '--target', project, '--checker', longPin];
+    assert.equal(invoke(...args, '--all').status, 2);
+    const first = stage(...args);
+    assert.equal(first.base, base);
+    assert.equal(first.stage, 'review');
+    const review = await read(first.record);
+    completeReview(review);
+    const item = review.groups[0].items.find(i => i.id === 'SOLID-D06');
+    Object.assign(item, { status: 'fail', reason: 'One shared value across awaits.',
+      candidates: [{ citations: [{ file: 'counter.js', line: 1, text: 'let value;' }],
+        harm: 'Concurrent calls return another argument.', correction: 'Return n directly.' }] });
+    await write(first.record, review);
+    const verify = stage('--resume', first.directory);
+    const queue = await read(verify.record);
+    Object.assign(queue.decisions[0], { verifier: 'second', verdict: 'verified', note: 'B replaces A before A resumes.' });
+    await write(verify.record, queue);
+    const previous = stage('--resume', first.directory).findings;
+    const prior = await read(previous);
+    assert.equal(prior.checkerCommit, longPin);
+    assert.equal(prior.history.records[0].state, 'new');
+    const fixed = 'export async function echo(n) { await tick(); return n; }';
+    await put('counter.js', fixed + '\n');
+    await put('gateway.ts', 'export function quote() { return new Gateway(); }\n');
+    git('add', '.');
+    git('commit', '-qm', 'keep the argument local and add gateway use');
+    const next = stage(...args, '--previous', previous);
+    const current = await read(next.record);
+    completeReview(current);
+    const newCandidate = current.groups[0].items.find(item => item.id === 'SOLID-D03');
+    Object.assign(newCandidate, { status: 'fail', reason: 'The new call constructs a concrete gateway.',
+      candidates: [{ citations: [{ file: 'gateway.ts', line: 1, text: 'export function quote() { return new Gateway(); }' }],
+        harm: 'The caller cannot provide a test gateway.', correction: 'Pass the gateway to the function.' }] });
+    await write(next.record, current);
+    const confirmation = path.join(next.directory, 'resolutions.json');
+    const form = await read(confirmation);
+    const resolution = { key: prior.findings[0].key, reviewer: 'reviewer', reason: 'The result uses the local parameter.',
+      citations: [{ file: 'counter.js', line: 1, text: fixed }] };
+    form.resolutions.push(resolution);
+    await write(confirmation, form);
+    const queued = stage('--resume', next.directory);
+    assert.equal(queued.stage, 'verify');
+    const queuedResolutions = path.join(next.directory, 'resolutions.json');
+    const displacedResolutions = path.join(next.directory, 'resolutions.interrupted.json');
+    const originalResolutions = await read(queuedResolutions);
+    await fs.rename(queuedResolutions, displacedResolutions);
+    assert.match(invoke('--resume', next.directory).stderr, /Restore the original resolutions\.json/);
+    await write(queuedResolutions, originalResolutions);
+    await fs.rm(displacedResolutions);
+    assert.equal(stage('--resume', next.directory).stage, 'verify');
+    const currentVerification = await read(queued.record);
+    const construction = currentVerification.decisions.find(decision => decision.candidate.ruleId === 'SOLID-D03');
+    assert.ok(construction);
+    Object.assign(construction, { verifier: 'independent', verdict: 'verified', note: 'New construction evidence.' });
+    await write(queued.record, currentVerification);
+    const savedReason = resolution.reason;
+    resolution.reason += ' edited after queue';
+    await write(confirmation, form);
+    assert.match(invoke('--resume', next.directory).stderr, /resolution record changed or is missing/);
+    resolution.reason = savedReason;
+    await write(confirmation, form);
+    const original = path.join(next.directory, 'previous.json');
+    await write(original, {});
+    assert.match(invoke('--resume', next.directory).stderr, /Previous report changed/);
+    await write(original, prior);
+    const final = stage('--resume', next.directory);
+    assert.equal(final.stage, 'complete');
+    const result = await read(final.findings);
+    const resolved = result.history.records.find(entry => entry.key === prior.findings[0].key);
+    assert.equal(resolved?.state, 'resolved');
+    assert.equal(resolved?.key, prior.findings[0].key);
+    assert.match(await fs.readFile(final.report, 'utf8'), /uses the local parameter/);
+  });
+});
+
+test('snapshot-only deleted target launches and dangling origin default falls back to local main', async () => {
+  await fixture(async ({ project, git, put, invoke, stage }) => {
+    await put('src/index.ts', 'export const value = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'add target');
+    const base = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'feature');
+    git('rm', '-qr', 'src');
+    git('commit', '-qm', 'remove target');
+    const deleted = stage('--target', path.join(project, 'src'), '--diff', base + '..HEAD', '--checker', checker);
+    assert.equal(deleted.stage, 'complete');
+    assert.equal(deleted.base, base);
+    assert.equal(deleted.exitCode, 0);
+    const deletedBranch = stage('--branch', '--target', path.join(project, 'src'), '--checker', checker);
+    assert.equal(deletedBranch.stage, 'complete');
+
+    await put('counter.js', 'export const changed = true;\n');
+    git('add', '.');
+    git('commit', '-qm', 'feature change');
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/missing');
+    const branch = stage('--branch', '--target', project, '--checker', checker);
+    assert.equal(branch.base, base);
+    assert.equal(branch.stage, 'review');
+  });
+});
+
+test('failed start removes only its private staging directory', async () => {
+  await fixture(async ({ project, put }) => {
+    await put('private.ts', 'export const sensitiveValue = 42;\n');
+    const temp = path.join(path.dirname(project), 'launcher-temp');
+    await fs.mkdir(temp);
+    const departures = path.join(path.dirname(project), 'bad-departures.json');
+    await write(departures, {});
+    const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp };
+    const failed = spawnSync(process.execPath, [workflow, '--target', project, '--all', '--checker', checker,
+      '--departures', departures], { cwd: project, env, encoding: 'utf8' });
+    assert.equal(failed.status, 2);
+    assert.match(failed.stderr, /Expected an array of advisory departures/);
+    assert.equal(failed.stdout, '');
+    assert.deepEqual((await fs.readdir(temp)).filter(name => name.startsWith('solid-review-')), []);
+    assert.equal(await fs.readFile(departures, 'utf8'), '{}');
+  });
+});
+
+test('temporary evidence stays outside the whole Git project when the target is nested', async () => {
+  await fixture(async ({ project, put, stage }) => {
+    await put('src/index.js', 'export const ok = true;');
+    const temp = path.join(project, 'tmp');
+    await fs.mkdir(temp);
+    const attempt = spawnSync(process.execPath, [workflow, '--target', path.join(project, 'src'), '--all', '--checker', checker],
+      { cwd: project, env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp }, encoding: 'utf8' });
+    assert.equal(attempt.status, 2);
+    assert.match(attempt.stderr, /outside the target/);
+    const original = stage('--target', project, '--all', '--checker', checker);
+    const input = path.join(original.directory, 'bundle.json');
+    await write(input, { ...await read(input), repoRoot: '/other/checkout' });
+    const imported = spawnSync(process.execPath, [workflow, '--bundle', input, '--checker', checker],
+      { cwd: project, env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp }, encoding: 'utf8' });
+    assert.equal(imported.status, 2);
+    assert.match(imported.stderr, /outside the local Git/);
+    assert.deepEqual(await fs.readdir(temp), []);
+  });
+});

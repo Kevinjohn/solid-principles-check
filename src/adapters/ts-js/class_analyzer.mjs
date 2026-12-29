@@ -1,9 +1,9 @@
 import ts from 'typescript';
 import {
-  getLineNumber, isMemberPrivate, isThrowingNotImplemented,
+  getLineNumber, isMemberPrivate, isThrowingNotImplemented, unwrapTypeExprs,
 } from './ast_utils.mjs';
 import { analyzeMethodBody } from './body_analyzer.mjs';
-import { extractContractEvidence } from './contract_evidence.mjs';
+import { extractContractEvidence, isCallableProperty } from './contract_evidence.mjs';
 
 const PARAM_PROPERTY_MODIFIERS = new Set([
   ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
@@ -49,17 +49,24 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
     const memberName = member.name.getText(sourceFile);
     if (ts.isPropertyDeclaration(member)) {
       const initializer = member.initializer;
-      if (!initializer || !(ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) {
+      if (!isCallableProperty(member, checker)) {
         fields.push(memberName);
         if (initializer) addInstances(initializer, `field:${memberName}`);
         continue;
       }
-      executionOwners.set(initializer, `${name}.${memberName}`);
-      recordFunction(initializer, `${name}.${memberName}`, false, true, false, member);
+      const implementation = initializer && unwrapTypeExprs(initializer);
+      const hasBody = Boolean(implementation &&
+        (ts.isArrowFunction(implementation) || ts.isFunctionExpression(implementation)));
+      if (initializer && !hasBody) addInstances(initializer, `field:${memberName}`);
+      if (hasBody) {
+        executionOwners.set(implementation, `${name}.${memberName}`);
+        recordFunction(implementation, `${name}.${memberName}`, false, true, false, member);
+      }
       methods.push({ name: memberName, start: member.getStart(sourceFile), line: getLineNumber(sourceFile, member.getStart(sourceFile)),
         endLine: getLineNumber(sourceFile, member.end), isStatic: Boolean(member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)),
-        isPrivate: isMemberPrivate(member, sourceFile), isAbstract: false,
-        throwsNotImplemented: isThrowingNotImplemented(initializer.body, checker) });
+        isPrivate: isMemberPrivate(member, sourceFile),
+        isAbstract: Boolean(member.modifiers?.some(m => m.kind === ts.SyntaxKind.AbstractKeyword)),
+        throwsNotImplemented: hasBody && isThrowingNotImplemented(implementation.body, checker) });
       continue;
     }
     if (!(ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member))) continue;

@@ -1,7 +1,7 @@
 import { compilerInputMetadata, readCompilerInputs } from './compiler_inputs.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { loadConfig, mergeConfig, parseConfigJson } from './config.mjs';
+import { DEFAULT_CONFIG, loadConfig, mergeConfig, parseConfigJson } from './config.mjs';
 import { listFilesAtRef, readFilesAtRefBatch, resolveScope } from './diff.mjs';
 import { getGitRoot, getTreeBlobsAtRef } from './git.mjs';
 import { matchesAnyGlob, normalizePath } from './glob.mjs';
@@ -216,7 +216,8 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   const sourceCandidates = ownScope.allFiles.filter(file => registry.canAnalyzeFile(file) && !sources.has(file));
   // Declaration files participate in the project checker even when they are
   // excluded as standalone review targets. Respect all other ignore patterns.
-  const sourceIgnore = loadedConfig.config.ignore.filter(pattern => !['**/*.d.ts', '**/*.d.mts', '**/*.d.cts'].includes(pattern));
+  const sourceIgnore = loadedConfig.config.ignore.filter((pattern, index) =>
+    index >= DEFAULT_CONFIG.ignore.length || !['**/*.d.ts', '**/*.d.mts', '**/*.d.cts'].includes(pattern));
   const declarations = ignoredFiles.filter(file => /\.d\.[cm]?ts$/i.test(file) && !matchesAnyGlob(file, sourceIgnore));
   sourceCandidates.push(...declarations);
   const loadedSources = await readSelectedPaths(scope, commit, sourceCandidates, treeBlobs);

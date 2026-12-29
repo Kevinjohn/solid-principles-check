@@ -262,7 +262,8 @@ export function mergeConfig(userConfig = {}, cliOverrides = {}, knownLayerNames 
   }
 
   const extraIgnore = (userConfig.ignore ?? []).map((g) => g.trim());
-  const mergedIgnore = [...new Set([...DEFAULT_CONFIG.ignore, ...extraIgnore])];
+  // Keep the consumer's ordered rules, including a repeated default after a negation.
+  const mergedIgnore = [...DEFAULT_CONFIG.ignore, ...extraIgnore];
 
   return {
     ignore: mergedIgnore,

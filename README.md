@@ -2,7 +2,7 @@
 
 Review TypeScript and JavaScript changes for architectural problems such as a new import cycle, an import across a forbidden layer, or a method that refuses a required operation. The checker compares Git snapshots and produces terminal, Markdown, JSON and SARIF reports. The five commands run locally. Only the optional GitHub integration posts results.
 
-**Start in advisory mode.** This branch changes what can be reported or blocked. Calibrate it against changes your team has already reviewed before making it a required check. A zero exit alone does not establish that the project was fully analyzed.
+**Start in advisory mode.** An upgrade can change what gets reported or blocked. Calibrate it against changes your team has already reviewed before making it a required check. A zero exit alone does not establish that the project was fully analyzed.
 
 ## Try it on a branch
 
@@ -67,25 +67,32 @@ The [five mechanical checks](docs/RULES.md) use the TypeScript compiler and stru
 
 Use the [pinned workflow template](docs/ACTION.md). Supply the full reviewed checker SHA and fetch full history. Begin with `fail-on: 'none'` and `comment: 'false'`. Decide who may read retained reports. Enable comment permissions and SARIF upload separately if required.
 
-## Use the portable review skill
+## Review a branch for SOLID
 
-Run `prepare` with the same scope as your check. Successful preparation exits 0 even if the bundle records a threshold breach with `exitCode: 1`. Incomplete required analysis exits 2. To enforce a threshold and capture both reports from one comparison, use `check --prepare-out`.
+Make the [solid-pr-review skill](skills/solid-pr-review/SKILL.md) available to your review host from a clean, trusted checker checkout with the dependencies installed. Point the host at the skill directory or link it into the host's skills folder. Keep the checkout in place. Then ask in the project you want reviewed.
+
+> Review this branch for SOLID. Verify the findings independently and give me the report.
+
+To check a correction, add “Compare with `/private/last/findings.json`.” The skill runs preparation, checks every applicable assessment, queues candidates for independent verification and builds the report. An unavailable verifier leaves an open queue. No service credentials are needed. The checker itself never starts reviewers or sends source.
+
+The five mechanical checks can all pass while two overlapping requests still overwrite each other's totals. That change reaches all twelve [assessments](skills/solid-pr-review/rubrics.md). The [cookbook](skills/solid-pr-review/cookbook.md) shows when to flag a problem and when to leave the design alone.
+
+### Run the stages yourself
+
+From the target directory, start with one command. With a trusted installed package, set `SOLID_CHECKER_SHA` once to the full commit you installed. A clean checker checkout finds its own commit.
 
 ```sh
-reports=$(mktemp -d)
-pnpm exec solid-principles-check check --diff origin/main...HEAD --fail-on error \
-  --format json --out "$reports/check.json" --prepare-out "$reports/change.json"
+skill=node_modules/solid-principles-check/skills/solid-pr-review
+node "$skill/scripts/workflow.mjs" --branch
 ```
 
-Keep `change.json` private. It contains source and policy. The [Action](docs/ACTION.md#private-preparation) can produce the same bundle with `prepare: 'true'`. The checker never starts a reviewer or transmits that bundle.
+Use `--diff BASE...HEAD` for a specific base, `--all` for an inventory or no scope flag for local edits. `--branch` defaults to origin's default branch, then remote or local main or master. Check the returned commits. Use `--bundle FILE` to reuse a private [Action preparation](docs/ACTION.md#private-preparation) or `check --prepare-out` bundle.
 
-Use the [review workflow](skills/solid-pr-review/SKILL.md) with the full trusted checker SHA and matching installed skill directory. The [checklist](skills/solid-pr-review/checklist.json) covers the five mechanical checks and twelve advisory assessments. The [rubrics](skills/solid-pr-review/rubrics.md) define when each assessment applies. The [cookbook](skills/solid-pr-review/cookbook.md) gives examples, counterexamples and ways to verify a correction.
+Follow the returned `stage`. The [skill instructions](skills/solid-pr-review/SKILL.md) describe what the reviewer and verifier fill in. After each stage run `node "$skill/scripts/workflow.mjs" --resume "$directory"` with the returned directory. Empty queues finish automatically. A run with coverage gaps can produce a report and still exit 2.
 
-1. Initialize a private review with the skill's `scripts/report.mjs init`. A reviewer accounts for all twelve assessments in every group, including changes with zero mechanical findings.
-2. If a caller or contract is missing, the operator can approve a bounded [context request](skills/solid-pr-review/SKILL.md#3-request-evidence-only-when-needed) and prepare a fresh bundle.
-3. Run `queue` to validate coverage and exact citations. An independent verifier challenges each candidate. Run `build` for the Markdown report, machine-readable findings and questions.
+Open `result/report.md` and `result/unclear.md`. Save `result/findings.json` privately before temporary files expire. Pass it with `--previous FILE` next time. An issue missing from a partial review stays open. Marking it resolved requires current, cited evidence of the correction. These advisory decisions never change mechanical thresholds or the Action exit.
 
-The review is advisory. For example, two overlapping requests might read each other's shared total after an await. A reviewer can demonstrate that error even if none of the five checks fires. Keeping the total local can clear the concern. Neither verdict changes `check.json` or the Action exit.
+See [real project reviews](docs/REVIEW-EVIDENCE.md) for what the workflow caught, what it missed and how to repeat the comparisons.
 
 ## Development
 

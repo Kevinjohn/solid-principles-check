@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { migrationAdvice } from '../src/core/migration.mjs';
 import fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import module from 'node:module';
@@ -189,6 +190,30 @@ function withoutSourceBundle({ prepareContext, reviewPolicy, ...report }) {
   return report;
 }
 
+async function readContextRequest(file) {
+  const limit = 16_384;
+  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > limit) throw new Error('Context request must be a regular file of at most 16384 bytes.');
+    const buffer = Buffer.alloc(limit + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, size, buffer.length - size, null);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size > limit || size !== stat.size) throw new Error('Context request changed while reading or exceeds 16384 bytes.');
+    try { return JSON.parse(buffer.toString('utf8', 0, size)); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new Error('Context request must contain valid JSON.');
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 async function runAnalysisCommand(command, values) {
   if (values.all && values.diff) {
     process.stderr.write('Cannot combine --all with --diff. Choose one scope.\n');
@@ -198,14 +223,9 @@ async function runAnalysisCommand(command, values) {
 
   const isPrepare = command === 'prepare';
   let prepareContextRequest;
-  if (values.context) {
+  if (values.context !== undefined) {
     if (values.out && path.resolve(values.out) === path.resolve(values.context)) throw new Error('Context request and report paths must differ.');
-    const stat = await fs.stat(values.context);
-    if (!stat.isFile() || stat.size > 16_384) throw new Error('Context request must be a file of at most 16384 bytes.');
-    const contents = await fs.readFile(values.context);
-    if (contents.length > 16_384) throw new Error('Context request exceeds 16384 bytes.');
-    try { prepareContextRequest = JSON.parse(contents.toString('utf8')); }
-    catch { throw new Error('Context request must contain valid JSON.'); }
+    prepareContextRequest = await readContextRequest(values.context);
   }
   const primaryFormat = isPrepare ? 'json' : values.format;
   const baseOptions = {

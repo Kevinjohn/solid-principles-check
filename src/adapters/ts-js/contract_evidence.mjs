@@ -1,6 +1,15 @@
 import ts from 'typescript';
-import { getLineNumber } from './ast_utils.mjs';
+import { getLineNumber, unwrapTypeExprs } from './ast_utils.mjs';
 import { createSnapshotProject } from './project.mjs';
+
+export function isCallableProperty(node, checker) {
+  if (!ts.isPropertyDeclaration(node)) return false;
+  const initializer = node.initializer && unwrapTypeExprs(node.initializer);
+  if (initializer && (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) return true;
+  if (!checker) return false;
+  const type = checker.getTypeAtLocation(node.initializer ?? node);
+  return checker.getSignaturesOfType(type, ts.SignatureKind.Call).length > 0;
+}
 
 export function extractContractEvidence(node, ctx) {
   const checker = ctx.checker;
@@ -154,7 +163,7 @@ export function extractContractEvidence(node, ctx) {
           candidate.name?.getText(ctx.sourceFile) === member.getName() &&
           !candidate.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) &&
           (ts.isMethodDeclaration(candidate) || ts.isGetAccessorDeclaration(candidate) ||
-            ts.isSetAccessorDeclaration(candidate) || ts.isPropertyDeclaration(candidate)),
+            ts.isSetAccessorDeclaration(candidate) || isCallableProperty(candidate, checker)),
         );
         const incompatibilities = [];
         for (const own of ownDeclarations) {
@@ -169,7 +178,10 @@ export function extractContractEvidence(node, ctx) {
             code: diagnostic.code, start: diagnostic.start, length: diagnostic.length,
           });
         }
-        const property = member.declarations?.some(ts.isPropertySignature) ?? false;
+        const property = member.declarations?.some((declaration) => ts.isPropertySignature(declaration) ||
+          (ts.isPropertyDeclaration(declaration) && declaration.modifiers?.some(
+            (modifier) => modifier.kind === ts.SyntaxKind.AbstractKeyword,
+          ))) ?? false;
         const readonly = member.declarations?.some((declaration) =>
           declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword)) ?? false;
         members.push({

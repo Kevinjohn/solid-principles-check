@@ -1,0 +1,276 @@
+import { checkCitation } from './review.mjs';
+import { assessments, digest, isCommit, primaryAnchor, record, requireThat, words } from './scope.mjs';
+
+// A source anchor survives line shifts and wording changes in a review. Duplicate
+// anchors need the same snapshot and location for disambiguation.
+const anchorOf = text => digest(text.trim());
+const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const validPath = value => typeof value === 'string' && value.length > 0 &&
+  !value.startsWith('/') && !value.split('/').some(part => !part || part === '.' || part === '..');
+const location = item => {
+  const citation = item.citations?.[0];
+  requireThat(assessments.includes(item.ruleId) && validPath(citation?.file) &&
+    Number.isSafeInteger(citation.line) && citation.line > 0 &&
+    typeof citation.text === 'string' && citation.text.trim() &&
+    ['verified', 'pending'].includes(item.verdict), 'Invalid previous finding');
+  words(item.harm, 'previous harm');
+  words(item.correction, 'previous correction');
+  return { ruleId: item.ruleId, file: citation.file, line: citation.line,
+    harm: item.harm, correction: item.correction,
+    anchor: anchorOf(citation.text), verdict: item.verdict };
+};
+const fingerprint = item => digest([item.ruleId, item.file, item.anchor]);
+const makeKey = (item, projectId, disambiguator = null) =>
+  item.ruleId + '-' + digest([projectId, fingerprint(item), disambiguator]).slice(0, 24);
+
+function originOf(report) {
+  return { projectId: report.projectId ?? null, targetPrefix: report.targetPrefix,
+    snapshotId: report.snapshotId, mode: report.diff ? 'diff' : 'all',
+    headCommit: report.diff?.headCommit ?? null, baseCommit: report.diff?.baseCommit ?? null };
+}
+
+function checkOrigin(origin) {
+  record(origin, ['projectId', 'targetPrefix', 'snapshotId', 'mode', 'headCommit', 'baseCommit'], 'history origin');
+  requireThat((origin.projectId === null || hex(origin.projectId)) &&
+    typeof origin.targetPrefix === 'string' && hex(origin.snapshotId) &&
+    ['diff', 'all'].includes(origin.mode) &&
+    (origin.headCommit === null || isCommit(origin.headCommit)) &&
+    (origin.baseCommit === null || isCommit(origin.baseCommit)), 'Invalid history origin');
+}
+
+export function previousEntries(previous) {
+  if (previous === null || previous === undefined) return [];
+  requireThat(previous && previous.schemaVersion === '1.0' && previous.reportType === 'external-review' &&
+    isCommit(previous.checkerCommit) && hex(previous.generation) && hex(previous.snapshotId) &&
+    typeof previous.targetPrefix === 'string' && Array.isArray(previous.findings),
+  'Expected a compatible previous external review report');
+  const current = previous.findings.map(location);
+  const oldOrigin = originOf(previous);
+  checkOrigin(oldOrigin);
+  if (previous.history === undefined) {
+    // Older reports have no history. Preserve every finding, even ambiguous ones.
+    return current.map((item, index) => ({ ...item, key: makeKey(item, oldOrigin.projectId, index),
+      evidenceHash: null, state: 'unassessed', reason: 'Migrated from a report without history.', origin: oldOrigin }));
+  }
+  const history = previous.history;
+  requireThat(history && history.version === '1.0' && Array.isArray(history.records),
+    'Invalid previous history');
+  const keys = new Set();
+  for (const entry of history.records) {
+    record(entry, ['key', 'ruleId', 'file', 'line', 'anchor', 'verdict', 'state', 'reason', 'origin', 'resolution', 'harm', 'correction', 'evidenceHash'], 'history entry');
+    requireThat(typeof entry.key === 'string' && entry.key.startsWith(entry.ruleId + '-') && /^SOLID-[A-Z]\d{2}-[a-f0-9]{24}$/.test(entry.key) &&
+      !keys.has(entry.key) && (entry.evidenceHash === null || hex(entry.evidenceHash)) && assessments.includes(entry.ruleId) && validPath(entry.file) &&
+      Number.isSafeInteger(entry.line) && entry.line > 0 && hex(entry.anchor) &&
+      ['verified', 'pending'].includes(entry.verdict) &&
+      ['new', 'persisting', 'resolved', 'dismissed', 'unassessed'].includes(entry.state), 'Invalid previous history entry');
+    words(entry.reason, 'history reason');
+    words(entry.harm, 'history harm');
+    words(entry.correction, 'history correction');
+    checkOrigin(entry.origin);
+    if (entry.state === 'resolved') {
+      record(entry.resolution, ['reviewer', 'reason', 'citations'], 'resolution evidence');
+      words(entry.resolution.reviewer, 'resolution reviewer');
+      words(entry.resolution.reason, 'resolution reason');
+      requireThat(Array.isArray(entry.resolution.citations) && entry.resolution.citations.length &&
+        entry.resolution.citations.every(c => validPath(c.file) && Number.isSafeInteger(c.line) && c.line > 0 &&
+          typeof c.text === 'string' && c.text.trim()), 'Invalid resolution evidence');
+    } else requireThat(entry.resolution === undefined, 'Unexpected resolution evidence');
+    if (entry.state === 'dismissed') {
+      requireThat(entry.verdict === 'pending' && previous.dismissed?.some(item =>
+        item.key === entry.key && item.verdict === 'disproved' && item.ruleId === entry.ruleId &&
+        item.harm === entry.harm), 'Invalid previous dismissal');
+    }
+    keys.add(entry.key);
+  }
+  // The current findings must be represented in the history.
+  const active = history.records.filter(entry => ['new', 'persisting'].includes(entry.state));
+  requireThat(active.length === current.length &&
+    new Set(previous.findings.map(item => item.key)).size === current.length && current.every((item, index) =>
+    active.filter(entry => entry.key === previous.findings[index].key &&
+      digest(entry.origin) === digest(oldOrigin) && fingerprint(entry) === fingerprint(item) && entry.line === item.line &&
+      entry.harm === item.harm && entry.correction === item.correction && entry.verdict === item.verdict).length === 1), 'Previous history does not match findings');
+  return history.records.filter(entry => !['resolved', 'dismissed'].includes(entry.state));
+}
+
+function lineage(from, to) {
+  if (from.targetPrefix !== to.targetPrefix || from.mode !== to.mode) return false;
+  if (from.projectId && to.projectId && from.projectId !== to.projectId) return false;
+  if (from.snapshotId === to.snapshotId) return true;
+  if (from.headCommit && from.headCommit === to.baseCommit) return true;
+  return Boolean(from.projectId && from.projectId === to.projectId &&
+    (from.mode === 'all' || (from.baseCommit && from.baseCommit === to.baseCommit)));
+}
+
+// A diff intentionally omits the structural index of unchanged declarations.
+// Missing source lines or change ranges, in contrast, can hide a correction.
+function limited(omissions, file) {
+  return omissions.some(item => {
+    if (!item.file) return item.reason !== 'additional paths omitted';
+    if (item.file !== file) return false;
+    return item.reason !== 'bounded excerpt' || item.omittedLines !== 0 || item.omittedChangeRanges !== 0 || item.omittedDeletionRanges > 0;
+  });
+}
+
+// A cumulative diff still contains the original additions. Keep a single
+// content index per complete excerpt, without copying private source into history.
+function sourceIndex(source) {
+  const lines = new Map(source.sourceLines.map(row => [row.line, anchorOf(row.text)]));
+  const boundaries = (source.deletionRanges ?? []).map(({ start, end }) =>
+    digest([lines.get(start), lines.get(end)]));
+  return { lines: [...new Set(lines.values())], boundaries, excerpt: digest(source.sourceLines) };
+}
+
+function changedSinceReview(previous, entry, origin, source, primary, anchor) {
+  const prior = previous.history?.sources?.[entry.evidenceHash];
+  // Reports predating line indexes stored the excerpt digest directly.
+  if (!entry.evidenceHash || digest(source.sourceLines) === (prior?.excerpt ?? entry.evidenceHash)) return false;
+  // For a direct successor, Git already compared against the reviewed head.
+  if (entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit) return true;
+  if (!Array.isArray(prior?.lines) || !prior.lines.every(hex) ||
+      !Array.isArray(prior.boundaries) || !prior.boundaries.every(hex) || digest(prior) !== entry.evidenceHash) return false;
+  if (anchor !== 'deletion') return !prior.lines.includes(anchorOf(primary.text));
+  const current = sourceIndex(source);
+  return source.deletionRanges.some(({ start, end }, i) =>
+    (start === primary.line || end === primary.line) && !prior.boundaries.includes(current.boundaries[i]));
+}
+
+function passesFile(assessment, file) {
+  if (assessment?.status === 'pass') return true;
+  // An explicit resolution is a pass for this file. Another file may still fail
+  // the group's assessment, including when its finding has a departure.
+  return ['fail', 'departure'].includes(assessment?.status) && assessment.candidates?.length > 0 &&
+    assessment.candidates.every(item => item.citations[0].file !== file);
+}
+
+function confirmations(value, previous, scope, entries, omissions) {
+  if (value === null || value === undefined) return new Map();
+  record(value, ['generation', 'previousReportHash', 'resolutions'], 'resolutions');
+  requireThat(previous && value.generation === scope.generation && value.previousReportHash === digest(previous) &&
+    Array.isArray(value.resolutions), 'Stale or invalid resolutions');
+  const result = new Map();
+  for (const row of value.resolutions) {
+    record(row, ['key', 'reviewer', 'reason', 'citations'], 'resolution');
+    const entry = entries.find(item => item.key === row.key);
+    requireThat(entry && !result.has(row.key), 'Unknown or duplicate resolution key');
+    words(row.reviewer, 'resolution reviewer');
+    words(row.reason, 'resolution reason');
+    const origin = originOf(scope.report);
+    const renamed = entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit
+      ? Object.entries(scope.context.renamedFiles ?? {}).filter(([, from]) => from === entry.file) : [];
+    const file = renamed.length === 1 ? renamed[0][0] : entry.file;
+    const group = scope.groups.find(g => g.files.includes(file));
+    const reviewGroup = scope.review.groups.find(g => g.name === group?.name);
+    const assessment = reviewGroup?.items.find(i => i.id === entry.ruleId);
+    const source = scope.context.changedContext[file];
+    const covered = source && !limited(omissions, file);
+    requireThat(Array.isArray(row.citations) && row.citations.length, 'Resolution needs citations');
+    for (const citation of row.citations.slice(1)) checkCitation(scope.context, citation);
+    const primary = row.citations[0];
+    record(primary, ['file', 'line', 'text'], 'resolution citation');
+    const anchor = primaryAnchor(source, primary.line);
+    requireThat(entry.verdict === 'verified' && lineage(entry.origin, origin) &&
+      entry.origin.snapshotId !== origin.snapshotId && typeof primary.text === 'string' &&
+      anchorOf(primary.text) !== entry.anchor && scope.bundle.analysisStatus === 'complete' && covered && anchor && anchor !== 'affected' &&
+      group && reviewGroup.reviewer === row.reviewer && passesFile(assessment, file) &&
+      primary.file === file && primary.text.trim() &&
+      source.sourceLines.some(line => line.line === primary.line && line.text === primary.text) &&
+      changedSinceReview(previous, entry, origin, source, primary, anchor),
+    'Resolution needs complete in-scope review, a passing assessment and exact same-file evidence on a changed line');
+    result.set(row.key, row);
+  }
+  return result;
+}
+
+function sameClaim(entry, item) {
+  const citation = item.citations[0];
+  return entry.ruleId === item.ruleId && entry.harm === item.harm && entry.file === citation.file &&
+    entry.anchor === anchorOf(citation.text) && entry.line === citation.line;
+}
+
+function matchesFor(candidate, entries, origin, context) {
+  const matches = entries.filter(entry => {
+    if (!lineage(entry.origin, origin) || entry.ruleId !== candidate.ruleId || entry.anchor !== candidate.anchor) return false;
+    if (entry.file === candidate.file) return true;
+    return Boolean(entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit &&
+      context.renamedFiles?.[candidate.file] === entry.file);
+  });
+  const exact = matches.filter(entry => entry.origin.snapshotId === origin.snapshotId && entry.line === candidate.line);
+  if (!exact.length) return matches;
+  const sameHarm = exact.filter(entry => entry.harm === candidate.harm);
+  const located = sameHarm.length ? sameHarm : exact;
+  // Older reports could accumulate unassessed copies of an active finding.
+  const active = located.filter(entry => entry.state !== 'unassessed');
+  return active.length ? active : located;
+}
+
+export function reconcile(report, scope, { previous = null, resolutions = null }, omissions) {
+  const entries = previousEntries(previous);
+  const origin = originOf(report);
+  const candidates = report.findings.map(location);
+  const matched = new Set();
+  const usedKeys = new Set(entries.map(entry => entry.key));
+  const records = [];
+  const sources = {};
+  const evidenceByFile = new Map();
+  const previousReportHash = previous ? digest(previous) : null;
+  const confirmationsByKey = confirmations(resolutions, previous, {
+    ...scope, report, review: { groups: report.groups },
+  }, entries, omissions);
+  const possible = candidates.map(candidate => matchesFor(candidate, entries, origin, scope.context));
+  for (const [index, candidate] of candidates.entries()) {
+    const matches = possible[index];
+    const prior = matches.length === 1 && possible.filter(list => list.includes(matches[0])).length === 1
+      ? matches[0] : null;
+    if (prior) matched.add(prior.key);
+    let key = prior?.key ?? makeKey(candidate, origin.projectId);
+    let occurrence = 0;
+    while (!prior && usedKeys.has(key)) {
+      key = makeKey(candidate, origin.projectId, [report.generation, candidate.line, index, occurrence++]);
+    }
+    usedKeys.add(key);
+    const source = scope.context.changedContext[candidate.file];
+    if (!evidenceByFile.has(candidate.file)) {
+      const index = sourceIndex(source);
+      const complete = !limited(omissions, candidate.file) && scope.bundle.analysisStatus === 'complete' &&
+        source.sourceKind !== 'affected';
+      const hash = complete ? digest(index) : index.excerpt;
+      if (complete) sources[hash] = index;
+      evidenceByFile.set(candidate.file, hash);
+    }
+    const evidenceHash = evidenceByFile.get(candidate.file);
+    records.push({ ...candidate, key, evidenceHash,
+      state: prior ? 'persisting' : 'new',
+      reason: prior ? 'Matched the same source anchor.' : 'No unambiguous previous match.', origin });
+    report.findings[index].key = key;
+  }
+  for (const entry of entries) {
+    if (matched.has(entry.key)) {
+      requireThat(!confirmationsByKey.has(entry.key), 'A persisting finding cannot be resolved');
+      continue;
+    }
+    const confirmation = confirmationsByKey.get(entry.key);
+    const ambiguous = possible.some(list => list.includes(entry));
+    requireThat(!confirmation || !ambiguous, 'An ambiguous finding cannot be resolved');
+    if (!ambiguous && entry.verdict === 'pending' && lineage(entry.origin, origin)) {
+      const dismissal = report.dismissed.filter(item => sameClaim(entry, item));
+      if (dismissal.length === 1 && entries.filter(other => sameClaim(other, dismissal[0])).length === 1) {
+        dismissal[0].key = entry.key;
+        records.push({ ...entry, state: 'dismissed', reason: dismissal[0].note });
+        continue;
+      }
+    }
+    if (!confirmation && entry.evidenceHash && previous.history?.sources?.[entry.evidenceHash]) {
+      sources[entry.evidenceHash] = previous.history.sources[entry.evidenceHash];
+    }
+    const reason = confirmation?.reason ?? (ambiguous ? 'Source anchor is ambiguous.'
+      : !lineage(entry.origin, origin) ? 'Project, scope or revision lineage differs.'
+      : !Object.hasOwn(scope.context.changedContext, entry.file) ? 'Previous file is missing or outside the supplied review.'
+      : scope.bundle.analysisStatus !== 'complete' || limited(omissions, entry.file) ? 'Review coverage is incomplete or limited.'
+      : entry.verdict === 'pending' ? 'Previous finding was pending.'
+      : 'No explicit passing review with current same-file evidence.');
+    records.push({ ...entry, state: confirmation ? 'resolved' : 'unassessed', reason,
+      ...(confirmation ? { origin, resolution: { reviewer: confirmation.reviewer,
+        reason: confirmation.reason, citations: confirmation.citations } } : {}) });
+  }
+  return { version: '1.0', previousReportHash, records, sources };
+}

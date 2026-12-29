@@ -1,6 +1,6 @@
-import { assessments, digest, record, requireThat, words } from './scope.mjs';
+import { assessments, digest, primaryAnchor, record, requireThat, words } from './scope.mjs';
 
-function checkCitation(context, citation) {
+export function checkCitation(context, citation) {
   record(citation, ['file', 'line', 'text'], 'citation');
   const { file, line, text } = citation;
   words(file, 'citation path');
@@ -18,16 +18,13 @@ function checkCandidate(scope, group, item, candidate) {
   requireThat(Array.isArray(citations) && citations.length, 'A candidate needs citations');
   for (const citation of citations) checkCitation(scope.context, citation);
   const { file, line } = citations[0];
-  const entry = scope.context.changedContext[file];
-  requireThat(group.files.includes(file) && entry.sourceLines.some(row => row.line === line) &&
-    (entry.sourceKind === 'snapshot' || (entry.sourceKind === 'changed' &&
-      entry.changeRanges.some(range => range.start <= line && line <= range.end))),
-  'Primary citation must be a supplied change in this group or an inventory line');
+  const anchorKind = group.files.includes(file) && primaryAnchor(scope.context.changedContext[file], line);
+  requireThat(anchorKind, 'Primary citation must be a supplied change, deletion boundary, affected finding or inventory line in this group');
   const exception = scope.departures.find(d => d.ruleId === item.id && d.file === file && d.line === line);
   requireThat(exception ? departureId === exception.id : departureId === undefined,
     'Departure must match the approved assessment and location');
   const id = item.id + '-' + digest([file, line, harm]).slice(0, 16);
-  return { id, ruleId: item.id, group: group.name, reviewer: group.reviewer, ...candidate };
+  return { id, ruleId: item.id, group: group.name, reviewer: group.reviewer, anchorKind, ...candidate };
 }
 
 function checkItem(scope, group, item) {
@@ -64,6 +61,10 @@ export function checkReview(scope, review) {
   requireThat(Array.isArray(review.groups) && review.groups.length === scope.groups.length, 'Missing or extra review group');
   const candidates = review.groups.flatMap((group, i) => checkGroup(scope, group, scope.groups[i]));
   requireThat(new Set(candidates.map(candidate => candidate.id)).size === candidates.length, 'Duplicate candidate');
+  const referenced = new Set(candidates.map(candidate => candidate.departureId));
+  const unused = scope.departures.filter(entry => !referenced.has(entry.id));
+  requireThat(!unused.length, 'Unused advisory departures: ' + unused.map(entry => entry.id).join(', ') +
+    '. Check the scope and start a fresh run with applicable approvals only.');
   const decisions = candidates.map(candidate => ({ id: candidate.id, candidate, verifier: '', verdict: '', note: '' }));
   return { candidates, queue: { generation: scope.generation, reviewHash: digest(review), decisions } };
 }
