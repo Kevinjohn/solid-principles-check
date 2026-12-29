@@ -154,7 +154,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'signal',
     severity: 'note',
     title: 'Boolean Flag / Wide Positional Parameter List',
-    shortDescription: 'Public function branches on multiple boolean flags or takes a wide list of positional parameters.',
+    shortDescription: 'An exported function branches on multiple boolean flags or takes a wide list of positional parameters.',
   },
   'SOLID-D01': {
     id: 'SOLID-D01',
@@ -220,6 +220,7 @@ export function createFileIR(partial) {
     isMinified: Boolean(partial.isMinified),
     parseErrors: partial.parseErrors ?? [],
     isBarrel: Boolean(partial.isBarrel),
+    isLiteralTable: Boolean(partial.isLiteralTable),
     isCompositionRoot: Boolean(partial.isCompositionRoot),
     imports: partial.imports ?? [],
     reExports: partial.reExports ?? [],

@@ -63,8 +63,8 @@ import pg from 'pg';
 File meets the growth or new-file threshold in a comparison, or the higher size threshold in a full scan.
 
 - **Why it hurts:** By default a new file needs 500 code lines. An existing file needs at least 500 lines and 20% growth. A full scan prompts at 1,000 lines. These are reading costs, not evidence of unrelated responsibilities.
-- **Minimal refactor:** Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.
-- **Anti-dogma exceptions:** Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors. This is a threshold sketch, not a standalone detector fixture. Detection requires a qualifying change in a Git history.
+- **Minimal refactor:** Look for a cohesive section with distinct callers, state, or an independently testable behavior before splitting.
+- **Anti-dogma exceptions:** A file containing only a single literal object or array declaration or default export is skipped. Check generated schemas and catalogs for executable behavior before suggesting a split.
 
 ```ts
 // Example before a change
@@ -79,8 +79,8 @@ File meets the growth or new-file threshold in a comparison, or the higher size 
 
 Function or method meets both the code-line and cyclomatic complexity thresholds.
 
-- **Why it hurts:** Functions that are both long (>=80 code lines) and deeply branched (cyclomatic complexity >=12) interleave validation, orchestration, and edge-case handling.
-- **Minimal refactor:** Extract cohesive helper functions for distinct phases (parse, validate, transform, persist) so each piece has one clear reason to change.
+- **Why it hurts:** Functions that are both long (>=80 code lines) and deeply branched (cyclomatic complexity >=12) can interleave validation, orchestration, and edge-case handling. In a diff, an existing signal worsens with at least two additional points of complexity or at least two additional code lines at flat complexity.
+- **Minimal refactor:** Look for a cohesive, independently testable step in the changed paths. Cover its behavior before extracting it and preserve any performance-sensitive fast path.
 - **Anti-dogma exceptions:** Compact table-driven parsers or state machines where splitting destroys readability. The abbreviated sketch does not satisfy the size and complexity thresholds, so it cannot demonstrate a detector result.
 
 ```ts
@@ -146,7 +146,7 @@ PR adds branches across multiple related switch/if-else chains or grows a non-ex
 
 - **Why it hurts:** A growing dispatch can make variants easy to miss if several sites must change together. A single protocol parser may be the right place for all cases.
 - **Minimal refactor:** Check whether other sites repeat this decision. Keep a cohesive parser together and test unknown inputs. Consider shared handlers only for repeated, independently extensible variants.
-- **Anti-dogma exceptions:** A single exhaustive switch over a small, closed discriminated union (where TypeScript never-checks every case).
+- **Anti-dogma exceptions:** A single exhaustive switch with a TypeScript never check, literal classification of JavaScript runtime types, and isolated string dispatch that populates one fresh local result.
 
 ```ts
 // Example before a change
@@ -405,10 +405,10 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
 ### SOLID-I05
 **Boolean Flag / Wide Positional Parameter List** · Tier: `signal` · Severity: `note`
 
-Public function branches on multiple boolean flags or takes a wide list of positional parameters.
+An exported function branches on multiple boolean flags or takes a wide list of positional parameters.
 
 - **Why it hurts:** Two boolean flags used in branches or six positional parameters can make call sites hard to read. A signature made up entirely of recognized coordinates is exempt from the positional check.
-- **Minimal refactor:** Split distinct modes into named functions or accept a clearly typed options object.
+- **Minimal refactor:** Review call sites for confusing modes or arguments. Use named functions or an options object where they improve clarity.
 - **Anti-dogma exceptions:** Low-level mathematical, graphics, or coordinate functions with natural positional arguments.
 
 ```ts
@@ -501,7 +501,7 @@ Code outside recognized boundary paths reads process.env, calls global fetch or 
 
 - **Why it hurts:** Reading process.env, calling global fetch, or importing concrete framework singletons can hide a runtime dependency from callers.
 - **Minimal refactor:** If this is business or domain logic, pass the needed value or a narrow port in from its caller. If this is an intentional config or boundary module, keep the ambient access there and pass resolved values inward.
-- **Anti-dogma exceptions:** Recognized boundary, infrastructure, configuration, UI and CLI paths are skipped. Other paths can still contain intentional boundaries. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.
+- **Anti-dogma exceptions:** Recognized boundary, infrastructure, configuration, UI and CLI paths are skipped. The checker also recognizes a narrow settings adapter that maps a fixed list of environment keys into a fresh record. Other paths can still contain intentional boundaries. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.
 
 ```ts
 // Example before a change
@@ -523,7 +523,7 @@ Module mutates top-level singleton state inside functions, creating implicit glo
 
 - **Why it hurts:** A write to a module binding can share data between callers. Lazy initialization of a stateless helper does not by itself establish a leak.
 - **Minimal refactor:** Check whether a later call can observe data from an earlier one. Scope caller-specific state to the request or instance. Keep stateless reuse local.
-- **Anti-dogma exceptions:** Local shadowed variables/parameters, pure caches/memo tables (*Cache, *Memo, *Catalog, *Regex, *Compiled), and composition roots are ignored automatically.
+- **Anti-dogma exceptions:** Local shadowing, recognized Map lookup and population patterns, and composition roots are exempt. A guarded, unshadowed TextEncoder initialization used for encoding in the same function is exempt. Other writes are still checked.
 
 ```ts
 // Example before a change

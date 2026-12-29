@@ -257,7 +257,7 @@ export const srpSeamSizeRule = Object.freeze({
     const growthPctThreshold = config.thresholds.seamGrowthPercent;
 
     for (const file of headIR.files) {
-      if (file.isTest || file.isGenerated) continue;
+      if (file.isTest || file.isGenerated || file.isLiteralTable) continue;
       if (mode === 'diff' && !changedFileSet.has(file.path)) continue;
 
       if (mode === 'all') {
@@ -273,7 +273,7 @@ export const srpSeamSizeRule = Object.freeze({
             whyItHurts:
               'Large files increase reading context and tend to accumulate secondary responsibilities over time.',
             minimalRefactor:
-              'Size is a prompt, not a mandate — split only if there is a clear cohesive seam with distinct callers or state.',
+              'Look for a cohesive section with distinct callers, state, or an independently testable behavior before splitting.',
             metrics: { codeLines: file.codeLines },
           }),
         );
@@ -302,9 +302,9 @@ export const srpSeamSizeRule = Object.freeze({
             ? `File grew from ${baseLines} to ${file.codeLines} code lines (+${Number(growthPercent.toFixed(2))}%, above seam prompt ${warnLines}).`
             : `New file introduces ${file.codeLines} code lines (above seam prompt ${warnLines}).`,
           whyItHurts:
-            'Rapid file growth above the seam threshold is a strong prompt to check whether a new responsibility was bolted on.',
+            'Rapid growth makes the module harder to review and warrants checking which responsibilities changed.',
           minimalRefactor:
-            'Review whether the newly added logic belongs in a cohesive sibling module rather than expanding this file.',
+            'Check whether the new logic has distinct callers, state, or an independently testable behavior before extracting it into a sibling module.',
           metrics: { baseCodeLines: baseLines, headCodeLines: file.codeLines, growthPercent },
         }),
       );
@@ -341,9 +341,9 @@ export const srpComplexFunctionRule = Object.freeze({
             worseningMetric: complexity,
             message: `Function "${fn.name}" has ${codeLines} code lines and cyclomatic complexity ${complexity} (thresholds: ${maxLines} lines, complexity ${maxComplexity}).`,
             whyItHurts:
-              'Long, heavily-branched functions typically blend validation, state orchestration, and side effects into one untestable block.',
+              'Long, heavily branched functions make it harder to trace inputs and check that edge cases follow the intended path.',
             minimalRefactor:
-              'Extract cohesive pure sub-steps (validation, planning, mapping) so the top-level function reads as a clear coordinator.',
+              'Focus on the changed paths. Where a sub-step can be isolated, cover its behavior with focused tests before extracting it. Preserve the existing fast path if the change is performance-sensitive.',
             metrics: { codeLines, complexity },
           }),
           worseningMinDelta: 2,

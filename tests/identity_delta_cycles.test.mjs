@@ -75,6 +75,28 @@ test('A pure rename preserves the directed cycle identity', async (t) => {
   assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
 });
 
+test('D01 reports a new cyclic edge when a helper moves to a differently named path', async (t) => {
+  const f = fixture(t, {
+    'src/selection/index.js': 'import "./exit.js";',
+    'src/selection/exit.js': 'import "../emptyOf.js";',
+    'src/emptyOf.js': 'import "./selection/index.js";',
+  });
+  f.commit({
+    'src/emptyOf.js': null,
+    'src/selection/exit.js': 'import "./blank.js";',
+    'src/selection/blank.js': 'import "./index.js";',
+  });
+
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.match(cycles(result)[0].message, /^Newly cyclic import \(other imports were already cyclic\):/);
+  assert.deepEqual(cycles(result).map(({ file, line, metrics }) => [file, line, metrics.witness]), [
+    ['src/selection/blank.js', 1, ['src/selection/blank.js', 'src/selection/index.js', 'src/selection/exit.js', 'src/selection/blank.js']],
+  ]);
+  assert.deepEqual(result.resolved, []);
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
+});
+
 test('D04 rename and removal preserve exactly the removed target across reversed import order', async (t) => {
   for (const order of [['a', 'b'], ['b', 'a']]) {
     const files = {};

@@ -1,5 +1,6 @@
 import { coverageGuidance } from './coverage.mjs';
 import { requestedRange } from './comparison.mjs';
+import { appendWithDistinctSignalAdvice } from './signal_advice.mjs';
 import { ruleDocUrl } from '../core/explain.mjs';
 
 export const STICKY_COMMENT_MARKER = '<!-- solid-principles-check -->';
@@ -183,13 +184,16 @@ export function formatMarkdownReport(result) {
     if (length + text.length <= MAX_MARKDOWN_CHARS - FOOTER_RESERVE) {
       blocks.push(text);
       length += text.length;
-    } else if (countIfSkipped && kind) counters[kind] += 1;
+      return true;
+    }
+    if (countIfSkipped && kind) counters[kind] += 1;
+    return false;
   };
 
   if (findings.length) append('### Active findings', 'active', false);
   for (const finding of laws) append(findingBlock(finding, result), 'active');
   for (const finding of rules) append(findingBlock(finding, result), 'active');
-  for (const finding of signals) append(findingBlock(finding, result), 'active');
+  appendWithDistinctSignalAdvice(signals, finding => append(findingBlock(finding, result), 'active'));
   if (resolved.length) append(`### Resolved SOLID Debt (${resolved.length})`, 'resolved', false);
   for (const item of resolved) append(resolvedBlock(item, result), 'resolved');
 

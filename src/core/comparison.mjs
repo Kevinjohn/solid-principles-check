@@ -128,7 +128,7 @@ function transition(item, prior) {
   const promoted = rank[item.tier] < rank[prior.tier];
   const metricChange = item.worseningMetric - prior.worseningMetric;
   const lengthChange = item.metrics?.codeLines - prior.metrics?.codeLines;
-  const longer = item.ruleId === 'SOLID-S04' && metricChange === 0 && lengthChange > 0;
+  const longer = item.ruleId === 'SOLID-S04' && metricChange === 0 && lengthChange >= 2;
   const moreOptional = item.ruleId === 'SOLID-I04' &&
     (metricChange > 0 || item.metrics.optionalMethods > prior.metrics.optionalMethods);
   if (!promoted && !longer && !moreOptional && !(metricChange >= (item.worseningMinDelta ?? 1))) return null;
@@ -193,6 +193,26 @@ function environmentReads(items) {
     reads.get(item.file).add(item.metrics.access);
   }
   return reads;
+}
+
+function projections(snapshot, path) {
+  const bodies = new Set();
+  for (const { environmentProjection: span } of snapshot.ir.byPath.get(path)?.ambientCouplings ?? []) {
+    if (span) bodies.add(snapshot.sources.get(path).slice(span.start, span.end));
+  }
+  return bodies;
+}
+
+function trackProjectedReads(reads, head, base, renameMap) {
+  for (const file of head.ir.files) {
+    if (!file.ambientCouplings?.some(read => read.environmentProjection)) continue;
+    const previous = projections(base, renameMap.get(file.path) ?? file.path);
+    const changed = [...projections(head, file.path)].some(body => !previous.has(body));
+    for (const index of changed ? [reads.all, reads.added] : [reads.all]) {
+      if (!index.has(file.path)) index.set(file.path, new Set());
+      index.get(file.path).add('process.env[computed]');
+    }
+  }
 }
 
 function mayHaveMovedRead(item, file, reads, previous, renamed) {
@@ -303,6 +323,7 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
   const resolved = [];
   if (complete) {
     const reads = { added: environmentReads(items), all: environmentReads(current) };
+    trackProjectedReads(reads, head, referenceSnapshot, scope.renameMap);
     for (const item of removed) {
       const path = renamed.get(item.file) ?? item.file;
       const file = head.ir.byPath.get(path);

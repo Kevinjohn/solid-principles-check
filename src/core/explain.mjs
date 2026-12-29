@@ -28,14 +28,14 @@ import pg from 'pg';
   },
   'SOLID-S03': {
     why: 'By default a new file needs 500 code lines. An existing file needs at least 500 lines and 20% growth. A full scan prompts at 1,000 lines. These are reading costs, not evidence of unrelated responsibilities.',
-    fix: 'Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.',
+    fix: 'Look for a cohesive section with distinct callers, state, or an independently testable behavior before splitting.',
     badExample: `// 600-line service.ts that grew +120 lines in one PR with validation, persistence, and email templates`,
     goodExample: `// Extract emailTemplates.ts and orderValidator.ts while keeping service.ts focused on orchestration`,
-    exceptions: 'Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors. This is a threshold sketch, not a standalone detector fixture. Detection requires a qualifying change in a Git history.',
+    exceptions: 'A file containing only a single literal object or array declaration or default export is skipped. Check generated schemas and catalogs for executable behavior before suggesting a split.',
   },
   'SOLID-S04': {
-    why: 'Functions that are both long (>=80 code lines) and deeply branched (cyclomatic complexity >=12) interleave validation, orchestration, and edge-case handling.',
-    fix: 'Extract cohesive helper functions for distinct phases (parse, validate, transform, persist) so each piece has one clear reason to change.',
+    why: 'Functions that are both long (>=80 code lines) and deeply branched (cyclomatic complexity >=12) can interleave validation, orchestration, and edge-case handling. In a diff, an existing signal worsens with at least two additional points of complexity or at least two additional code lines at flat complexity.',
+    fix: 'Look for a cohesive, independently testable step in the changed paths. Cover its behavior before extracting it and preserve any performance-sensitive fast path.',
     badExample: `export function syncAccount(input) {
   // 110 lines: validate payload, normalize fields, branch on 8 plan states, write DB, emit webhooks
 }`,
@@ -73,7 +73,7 @@ export function verifyWebhookHmac(sig) { ... }`,
 switch (channel) { case 'email': ... case 'sms': ... case 'push': ... }`,
     goodExample: `const channelHandlers = { email: emailChannel, sms: smsChannel, push: pushChannel };
 channelHandlers[channel].deliver(payload);`,
-    exceptions: 'A single exhaustive switch over a small, closed discriminated union (where TypeScript never-checks every case).',
+    exceptions: 'A single exhaustive switch with a TypeScript never check, literal classification of JavaScript runtime types, and isolated string dispatch that populates one fresh local result.',
   },
   'SOLID-O02': {
     why: 'Consumers branching on instanceof across multiple subtypes or constructor.name break whenever a new subtype is added.',
@@ -207,7 +207,7 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
   },
   'SOLID-I05': {
     why: 'Two boolean flags used in branches or six positional parameters can make call sites hard to read. A signature made up entirely of recognized coordinates is exempt from the positional check.',
-    fix: 'Split distinct modes into named functions or accept a clearly typed options object.',
+    fix: 'Review call sites for confusing modes or arguments. Use named functions or an options object where they improve clarity.',
     badExample: `export function exportUsers(orgId: string, includeDeleted: boolean, maskEmails: boolean, dryRun: boolean) {}`,
     goodExample: `export function exportUsers(orgId: string, options: ExportUsersOptions = {}) {}`,
     exceptions: 'Low-level mathematical, graphics, or coordinate functions with natural positional arguments.',
@@ -255,7 +255,7 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
     goodExample: `export function calculateExpiry(now: Date, sessionTtlMs: number) {
   return new Date(now.getTime() + sessionTtlMs);
 }`,
-    exceptions: 'Recognized boundary, infrastructure, configuration, UI and CLI paths are skipped. Other paths can still contain intentional boundaries. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.',
+    exceptions: 'Recognized boundary, infrastructure, configuration, UI and CLI paths are skipped. The checker also recognizes a narrow settings adapter that maps a fixed list of environment keys into a fresh record. Other paths can still contain intentional boundaries. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.',
   },
   'SOLID-D06': {
     why: 'A write to a module binding can share data between callers. Lazy initialization of a stateless helper does not by itself establish a leak.',
@@ -263,7 +263,7 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
     badExample: `let currentTenant = null;
 export function setTenant(id) { currentTenant = id; }`,
     goodExample: `export function createTenantScope(initialTenant = null) { ... }`,
-    exceptions: 'Local shadowed variables/parameters, pure caches/memo tables (*Cache, *Memo, *Catalog, *Regex, *Compiled), and composition roots are ignored automatically.',
+    exceptions: 'Local shadowing, recognized Map lookup and population patterns, and composition roots are exempt. A guarded, unshadowed TextEncoder initialization used for encoding in the same function is exempt. Other writes are still checked.',
   },
 });
 

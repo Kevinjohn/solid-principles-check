@@ -55,6 +55,40 @@ test('mechanical Markdown and terminal show typed caller roles, empty-role guard
   assert.match(formatTerminalReport(report(), { color: false }), /Caller role 2 \(1 caller\(s\)\): create, update/);
 });
 
+test('repeated signals share advice while retaining every site, cause and distinct recommendation', () => {
+  const input = report({
+    findings: [
+      finding(),
+      finding({ line: 42, endLine: 43, message: 'Second interface', evidence: ['Second caller.'],
+        cause: { kind: 'source', files: ['src/change.ts'] } }),
+      finding({ line: 54, endLine: 55, minimalRefactor: 'Inspect the logger separately.' }),
+      finding({ file: 'src/other.ts' }),
+    ],
+    summary: { laws: 0, rules: 0, signals: 4, resolved: 0, suppressed: 0 },
+    exitCode: 0, shouldFail: false,
+  });
+  const original = formatJsonReport(input);
+  for (const output of [formatMarkdownReport(input), formatTerminalReport(input, { color: false })]) {
+    assert.equal(output.split('Split Reader and Writer contracts.').length - 1, 2);
+    assert.match(output, /src\/api.ts:42-43/);
+    assert.match(output, /Second interface/);
+    assert.match(output, /Second caller/);
+    assert.match(output, /src\/change.ts/);
+    assert.match(output, /Inspect the logger separately/);
+  }
+  assert.equal(formatJsonReport(input), original);
+});
+
+test('Markdown keeps advice when the first matching block exceeds the comment limit', () => {
+  const markdown = formatMarkdownReport(report({ findings: [
+    finding({ evidence: ['x'.repeat(56000)] }),
+    finding({ line: 42, endLine: 43 }),
+  ] }));
+  assert.match(markdown, /1 active block/);
+  assert.match(markdown, /src\/api.ts:42-43/);
+  assert.match(markdown, /Split Reader and Writer contracts/);
+});
+
 test('Markdown renders caller roles produced from typed source analysis', async () => {
   const sources = new Map([
     ['src/port.ts', 'export interface Port { read(): void; list(): void; write(): void; close(): void; reset(): void; open(): void; sync(): void; flush(): void; wait(): void; ping(): void; start(): void; stop(): void; }'],

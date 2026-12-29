@@ -1,5 +1,6 @@
 import { coverageGuidance } from './coverage.mjs';
 import { requestedRange } from './comparison.mjs';
+import { appendWithDistinctSignalAdvice } from './signal_advice.mjs';
 
 function useColor(options) {
   if (typeof options.color === 'boolean') return options.color;
@@ -109,10 +110,10 @@ export function formatTerminalReport(result, options = {}) {
   const ordered = orderedFindings(result.findings ?? []);
   if (ordered.length) {
     lines.push('');
-    for (const finding of ordered) {
+    appendWithDistinctSignalAdvice(ordered, finding => {
       appendFinding(lines, finding, color);
       lines.push('');
-    }
+    });
   }
   appendPolicyImpacts(lines, result.policyImpacts);
   if (result.resolved?.length) lines.push('', `Resolved in this PR (${result.resolved.length}):`);

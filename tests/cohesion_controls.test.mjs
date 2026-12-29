@@ -103,7 +103,7 @@ test('S03 admits new files at 500 lines and does not resolve historical growth o
   assert.equal(shrink.resolved.filter(({ ruleId }) => ruleId === 'SOLID-S03').length, 0);
 });
 
-test('S04 includes executable branches in the function and reports line growth at flat complexity', async () => {
+test('S04 requires both length and complexity at the configured thresholds', async () => {
   const fn = (filler, branches) => `export function work(value) {\n${Array.from({ length: branches }, (_, i) => `if (value === ${i}) value++;`).join('\n')}\n${Array.from({ length: filler }, (_, i) => `value += ${i};`).join('\n')}\nreturn value;\n}`;
   const result = await scan({
     'src/work.ts': [fn(68, 11), fn(70, 10)].join('\n'),
@@ -113,20 +113,24 @@ test('S04 includes executable branches in the function and reports line growth a
   assert.ok(s04[0].message.includes('80 code lines'));
 });
 
-test('S04 reports an existing risky function growing from 80 to 81 executable lines at flat complexity', async () => {
+test('S04 requires at least two added code lines at flat complexity for an existing risky function', async () => {
   const fn = (filler) => `export function work(value) {\n${Array.from({ length: 11 }, (_, i) => `if (value === ${i}) value++;`).join('\n')}\n${Array.from({ length: filler }, (_, i) => `value += ${i};`).join('\n')}\nreturn value;\n}`;
-  const result = await scan({ 'src/work.ts': fn(68) }, { 'src/work.ts': fn(69) });
-  const s04 = result.findings.find(({ ruleId, symbol }) => ruleId === 'SOLID-S04' && symbol === 'work');
+  const [smallGrowth, largerGrowth] = await Promise.all([
+    scan({ 'src/work.ts': fn(68) }, { 'src/work.ts': fn(69) }),
+    scan({ 'src/work.ts': fn(68) }, { 'src/work.ts': fn(70) }),
+  ]);
+  assert.ok(!smallGrowth.findings.some(({ ruleId }) => ruleId === 'SOLID-S04'));
+  const s04 = largerGrowth.findings.find(({ ruleId, symbol }) => ruleId === 'SOLID-S04' && symbol === 'work');
   assert.ok(s04);
   assert.equal(s04.metrics.complexity, 12);
-  assert.equal(s04.metrics.codeLines, 81);
+  assert.equal(s04.metrics.codeLines, 82);
   assert.equal(s04.previousMetrics.codeLines, 80);
   assert.equal(s04.previousMetrics.complexity, 12);
   assert.equal(s04.metrics.baseCodeLines, 80);
   assert.equal(s04.metrics.baseComplexity, 12);
   assert.equal(s04.metrics.complexityChange, 0);
-  assert.equal(s04.metrics.codeLineChange, 1);
-  assert.match(s04.message, /from 80 to 81 code lines \(\+1\) and complexity 12 to 12 \(\+0\)/);
+  assert.equal(s04.metrics.codeLineChange, 2);
+  assert.match(s04.message, /from 80 to 82 code lines \(\+2\) and complexity 12 to 12 \(\+0\)/);
 });
 
 test('S05 names constructor parameters and exposes unresolved local imports alongside distinct resolved imports', async () => {

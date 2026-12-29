@@ -9,6 +9,7 @@ import {
   unwrapParens,
   unwrapTypeName,
 } from './ast_utils.mjs';
+import { branchShape, localReturnedObjects } from './dispatch_shape.mjs';
 import { extractCapabilitySniff, extractIfElseChain } from './pattern_detectors.mjs';
 
 const checkers = new WeakMap();
@@ -432,7 +433,8 @@ function recordDispatchAndSniffs(node, sourceFile, state, inCatchClause) {
   if (ts.isIfStatement(node)) {
     const chain = extractIfElseChain(node, sourceFile,
       (expression) => discriminantType(expression, state),
-      (statements) => branchDependencies(statements, state));
+      (statements) => branchDependencies(statements, state),
+      (branch) => branchShape(Array.isArray(branch) ? branch : [branch], state.checker, state.getLocalReturnedObjects()));
     if (chain) state.switches.push(chain);
   }
 
@@ -460,6 +462,12 @@ function recordDispatchAndSniffs(node, sourceFile, state, inCatchClause) {
       matchedLiterals,
       discriminantType: discriminantType(node.expression, state),
       branchDependencies: Object.fromEntries(branchDependenciesByLiteral),
+      branchShapes: caseClauses.length >= 3 && caseClauses.every(clause => ts.isStringLiteralLike(unwrapParens(clause.expression)))
+        ? node.caseBlock.clauses.map(clause => ({
+          ...branchShape(clause.statements, state.checker, state.getLocalReturnedObjects()),
+          ...(ts.isDefaultClause(clause) ? { isDefault: true } : {}),
+        }))
+        : [],
       isExhaustiveNeverDefault: isSwitchExhaustiveNever(node, state.checker),
       line: getLineNumber(sourceFile, node.getStart(sourceFile)),
       endLine: getLineNumber(sourceFile, node.getEnd()),
@@ -588,6 +596,7 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     }
   }
 
+  let localReturnedObjectsCache;
   const state = {
     sourceFile,
     checker: checkers.get(sourceFile),
@@ -613,6 +622,10 @@ export function analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBind
     switches: [],
     ambientCouplings: [],
     complexity: 1,
+    getLocalReturnedObjects: () => {
+      localReturnedObjectsCache ??= localReturnedObjects(bodyNode, checkers.get(sourceFile));
+      return localReturnedObjectsCache;
+    },
   };
 
   if (!bodyNode) {

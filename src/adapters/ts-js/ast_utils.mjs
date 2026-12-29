@@ -15,12 +15,51 @@ const SCRIPT_KIND_BY_EXT = Object.freeze({
   '.cjs': ts.ScriptKind.JS,
 });
 
+export function isKnownGlobal(identifier, checker) {
+  const symbol = checker.getSymbolAtLocation(identifier);
+  // The snapshot checker may omit standard TypeScript libraries. Its lexical
+  // bindings can still distinguish a shadowing declaration from a global name.
+  return !symbol?.declarations?.length || symbol.declarations.some(declaration => {
+    const source = declaration.getSourceFile();
+    return source.hasNoDefaultLib && /(?:^|[\\/])typescript[\\/]lib[\\/]lib\.[^\\/]+\.d\.ts$/i.test(source.fileName);
+  });
+}
+
 export function getLineNumber(sourceFile, pos) {
   return sourceFile.getLineAndCharacterOfPosition(pos).line + 1;
 }
 
 export function getScriptKind(relPath) {
   return SCRIPT_KIND_BY_EXT[path.extname(relPath).toLowerCase()] ?? ts.ScriptKind.TS;
+}
+
+function literalValue(expression) {
+  const node = unwrapTypeExprs(expression);
+  if (ts.isArrayLiteralExpression(node)) return node.elements.every(literalValue);
+  if (ts.isObjectLiteralExpression(node)) {
+    return node.properties.every(property => ts.isPropertyAssignment(property) &&
+      !ts.isComputedPropertyName(property.name) && literalValue(property.initializer));
+  }
+  if (ts.isPrefixUnaryExpression(node)) {
+    return node.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(node.operand);
+  }
+  return ts.isStringLiteralLike(node) || ts.isNumericLiteral(node) ||
+    node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword ||
+    node.kind === ts.SyntaxKind.NullKeyword;
+}
+
+// A single literal table can be very large without containing any behavior.
+export function isLiteralTable(sourceFile) {
+  if (sourceFile.statements.length !== 1) return false;
+  const statement = sourceFile.statements[0];
+  let value;
+  if (ts.isExportAssignment(statement)) value = statement.expression;
+  if (ts.isVariableStatement(statement) && statement.declarationList.declarations.length === 1) {
+    const declaration = statement.declarationList.declarations[0];
+    if (ts.isIdentifier(declaration.name)) value = declaration.initializer;
+  }
+  const root = unwrapTypeExprs(value);
+  return Boolean(root && (ts.isObjectLiteralExpression(root) || ts.isArrayLiteralExpression(root)) && literalValue(root));
 }
 
 export function countCodeLines(sourceText) {

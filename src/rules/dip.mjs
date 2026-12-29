@@ -267,6 +267,7 @@ export const dipAmbientCouplingRule = Object.freeze({
 
       const seen = new Set();
       for (const amb of file.ambientCouplings ?? []) {
+        if (amb.environmentProjection) continue;
         const key = `${amb.kind}:${amb.detail}`;
         const site = JSON.stringify([amb.owner, key]);
         if (seen.has(site)) continue;

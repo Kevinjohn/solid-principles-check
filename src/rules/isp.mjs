@@ -399,8 +399,8 @@ export const ispWideSignatureRule = Object.freeze({
 
         const reason =
           boolCount >= maxBooleans
-            ? `Public function "${fn.name}" branches on ${boolCount} boolean parameters (${fn.branchFlags.join(', ')}).`
-            : `Public function "${fn.name}" accepts ${posCount} positional parameters (threshold ${maxPositional}).`;
+            ? `Exported function "${fn.name}" branches on ${boolCount} boolean parameters (${fn.branchFlags.join(', ')}).`
+            : `Exported function "${fn.name}" accepts ${posCount} positional parameters (threshold ${maxPositional}).`;
 
         findings.push(
           createFinding({
@@ -411,11 +411,11 @@ export const ispWideSignatureRule = Object.freeze({
             worseningMetric: Math.max(boolCount * 3, posCount),
             message: reason,
             whyItHurts:
-              'Boolean flag parameters and wide positional argument lists couple callers to internal mode branches and make call sites unreadable.',
+              'Boolean flags and long positional lists can make it hard to tell which behavior a caller selects.',
             minimalRefactor:
               boolCount >= maxBooleans
                 ? 'Split distinct modes into separate explicitly-named functions or accept a narrow typed options object.'
-                : 'Group related inputs into a small cohesive parameter object or split the function responsibility.',
+                : 'Review call sites for hard-to-read arguments. Group related inputs when a parameter object clarifies their roles.',
             metrics: { booleanParamCount: fn.booleanParamCount ?? 0, branchFlags: fn.branchFlags ?? [], positionalParamCount: posCount },
           }),
         );

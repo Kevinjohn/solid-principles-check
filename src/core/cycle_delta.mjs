@@ -111,11 +111,14 @@ export function compareCycles(before, after, {renamed, changedFiles, deletedFile
       adjacency.get(edge.from).add(edge.to);
     }
     const witness = findShortestCycleWitness(adjacency, trigger.from, trigger.to);
-    const prefix = previousDeparture ? 'Reactivated circular' : fresh.length ? 'New circular' : 'Circular';
+    const mixed = fresh.length > 0 && fresh.length < edges.length;
+    const prefix = previousDeparture ? 'Reactivated circular runtime dependency'
+      : mixed ? 'Newly cyclic import (other imports were already cyclic)'
+      : fresh.length ? 'New circular runtime dependency' : 'Circular runtime dependency';
     const result = {
       ...atEdge(finding, trigger),
       ...(previousDeparture ? { delta: 'reactivated', previousDeparture } : {}),
-      message: `${prefix} runtime dependency: ${witness.join(' -> ')}.`,
+      message: `${prefix}: ${witness.join(' -> ')}.`,
       metrics: { ...finding.metrics, witness, newlyCyclicEdges: fresh },
     };
     if (fresh.length) {

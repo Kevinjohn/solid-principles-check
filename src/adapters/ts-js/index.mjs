@@ -19,6 +19,7 @@ import {
   extractCommentsFromSource,
   getLineNumber,
   getScriptKind,
+  isLiteralTable,
   isTypeGuardFunction,
   unwrapParens,
   unwrapTypeExprs,
@@ -30,6 +31,7 @@ import { analyzeClassNode } from './class_analyzer.mjs';
 import { buildResolverContext, resolveEmittedTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
 import { resolveDirectoryEntry } from './directory_entry.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
+import { isEnvironmentProjection } from './environment_projection.mjs';
 import { detectMutableSingletons } from './pattern_detectors.mjs';
 
 const TS_JS_EXTENSIONS = Object.freeze(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
@@ -388,6 +390,23 @@ function findInlineCallbackArgs(callExpr) {
   return callbacks;
 }
 
+function recordModuleBody({ sourceFile, importedBindingSet, importByBinding, switches, ambientCouplings, functions }, totalLines) {
+  const moduleBody = analyzeMethodBody(sourceFile, sourceFile, [], importedBindingSet, importByBinding);
+  for (const sw of moduleBody.switches) switches.push({ ...sw, inFunction: '<module>' });
+  for (const amb of moduleBody.ambientCouplings) ambientCouplings.push({ ...amb, owner: '<module>' });
+  if (moduleBody.instantiations.length) {
+    functions.push({
+      name: '<module>',
+      line: 1,
+      endLine: totalLines,
+      isInitializer: true,
+      isExported: false,
+      params: [],
+      instantiations: moduleBody.instantiations,
+    });
+  }
+}
+
 export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectContext = null) {
   const ext = path.extname(relPath).toLowerCase();
   const language = ext.startsWith('.ts') || ext === '.mts' || ext === '.cts' ? 'typescript' : 'javascript';
@@ -450,7 +469,15 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
     const bodyInfo = analyzeMethodBody(fnNode.body, sourceFile, paramSpecs, importedBindingSet, importByBinding);
     const ownerMetadata = comparisonOwner ? { comparisonOwner } : {};
     for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: fnName, ...ownerMetadata });
-    for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: fnName });
+    const projection = isEnvironmentProjection(fnNode, bodyInfo.ambientCouplings, checker)
+      ? { start: fnNode.body.getStart(sourceFile), end: fnNode.body.end } : null;
+    for (const amb of bodyInfo.ambientCouplings) {
+      ambientCouplings.push({
+        ...amb,
+        owner: fnName,
+        ...(projection ? { environmentProjection: projection } : {}),
+      });
+    }
 
     functions.push({
       name: fnName,
@@ -588,21 +615,7 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
 
   analyzeNestedFunctions(sourceFile, executionOwners, analyzeTopLevelFunction);
 
-  const moduleBody = analyzeMethodBody(sourceFile, sourceFile, [], importedBindingSet, importByBinding);
-  for (const sw of moduleBody.switches) switches.push({ ...sw, inFunction: '<module>' });
-  for (const amb of moduleBody.ambientCouplings) ambientCouplings.push({ ...amb, owner: '<module>' });
-  if (moduleBody.instantiations.length) {
-    functions.push({
-      name: '<module>',
-      line: 1,
-      endLine: lines.length,
-      isInitializer: true,
-      isExported: false,
-      params: [],
-      instantiations: moduleBody.instantiations,
-    });
-  }
-
+  recordModuleBody(classCtx, lines.length);
 
   return createFileIR({
     path: relPath,
@@ -614,6 +627,7 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
     isGenerated: !asSource && isGeneratedSource(sourceText),
     parseErrors,
     isBarrel: detectBarrelFile(sourceFile),
+    isLiteralTable: isLiteralTable(sourceFile),
     isCompositionRoot: !asSource && isCompositionRootPath(relPath),
     imports,
     reExports,

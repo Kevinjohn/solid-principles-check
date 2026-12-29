@@ -17,6 +17,20 @@ function switchKey(sw) {
   return `${sw.inFunction ?? '<top>'}::${sw.discriminant}`;
 }
 
+const RUNTIME_TYPE_TAGS = new Set(['undefined', 'object', 'boolean', 'number', 'bigint', 'string', 'symbol', 'function']);
+function isLocalizedClosedDispatch(sw) {
+  const branches = sw.branchShapes ?? [];
+  const cases = branches.filter(({ isDefault, empty }) => !isDefault || !empty);
+  if (cases.length < 3) return false;
+  if (sw.kind === 'switch' && /^typeof\s+[\w$.]+$/.test(sw.discriminant.trim()) &&
+      sw.matchedLiterals.every(label => RUNTIME_TYPE_TAGS.has(label))) {
+    return cases.every(({ literalResult }) => literalResult);
+  }
+  if (sw.discriminantType || sw.matchedLiterals.some(label => label.startsWith('number:'))) return false;
+  const [{ output }] = cases;
+  return output != null && cases.every(branch => branch.output === output);
+}
+
 function comparisonOwner(sw, classRename) {
   const path = sw.comparisonOwner;
   if (!path) return undefined;
@@ -80,7 +94,7 @@ export const ocpSwitchGrowthRule = Object.freeze({
       for (const file of headIR.files) {
         if (file.isTest || file.isGenerated) continue;
         for (const { sw, detailKey } of describeSites(file)) {
-          if (sw.isExhaustiveNeverDefault) continue;
+          if (sw.isExhaustiveNeverDefault || isLocalizedClosedDispatch(sw)) continue;
           if (sw.branchCount < maxBranches) continue;
           const label = sw.kind === 'if-chain' ? 'if/else-if chain' : 'Switch';
           findings.push(
@@ -113,7 +127,7 @@ export const ocpSwitchGrowthRule = Object.freeze({
       const matches = matchDispatchSites(headSites, baseSites, changedLinesByFile?.get(file.path));
       for (const site of headSites) {
         const { sw } = site;
-        if (sw.isExhaustiveNeverDefault) continue;
+        if (sw.isExhaustiveNeverDefault || isLocalizedClosedDispatch(sw)) continue;
         const before = matches.get(site)?.sw;
         const prevBranches = before?.branchCount ?? 0;
         if (sw.branchCount <= prevBranches) continue;

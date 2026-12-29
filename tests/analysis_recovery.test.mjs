@@ -303,6 +303,45 @@ test('O01 matches nearby dispatch sites individually and links only shared types
   [[long, 4, 5, 0], ['src/sharedA.ts', 2, 3, 2], ['src/sharedB.ts', 2, 3, 2]]);
 });
 
+test('D06 handles statements after cache writes and empty guard bodies', async () => {
+  const report = await scan({
+    'cache.ts': `const entries = new Map();
+export function read(key: string) {
+  const hit = entries.get(key);
+  if (hit) return hit;
+  const value = compute(key);
+  entries.set(key, value);
+  record(key);
+  return value;
+}
+const active = new Map();
+export function update(key: string, value: string) {
+  if (!active.has(key)) {}
+  active.set(key, value);
+  record(key);
+}`,
+  });
+  assert.equal(report.analysisStatus, 'complete');
+  assert.deepEqual(report.findings.filter(f => f.ruleId === 'SOLID-D06').map(f => f.symbol), ['active']);
+});
+
+test('S03 distinguishes a literal table from executable initializers in scans and diffs', async () => {
+  const rows = Array.from({ length: 1000 }, (_, i) => `  { id: ${i}, xy: [-1, 0], label: 'region' },`).join('\n');
+  const table = `export default [\n${rows}\n];`;
+  const files = {
+    'regions.ts': table,
+    'points.ts': `export const data = [\n${rows}\n] as const;`,
+    'mixed.ts': table.replace('id: 1,', 'id: allocate(),'),
+    'computed.ts': table.replace('id: 1,', '[field()]: 1,'),
+    'logic.ts': table + '\nexport function render() { return draw(); }',
+  };
+  for (const result of [await scan(files), await scan({ 'base.ts': 'export {};' }, files)]) {
+    assert.equal(result.analysisStatus, 'complete');
+    assert.deepEqual(result.findings.filter(f => f.ruleId === 'SOLID-S03').map(f => f.file),
+      ['computed.ts', 'logic.ts', 'mixed.ts']);
+  }
+});
+
 test('S03 uses exact percentage admission and separates snapshot-size and growth prompts', async () => {
   const file = 'src/workflow.ts';
   const body = (lines) => Array.from({ length: lines }, (_, index) => `const row${index} = ${index};`).join('\n');
@@ -487,6 +526,55 @@ export function fallback() { return process.env.AREA; }`,
     ['SOLID-D05', 'src/settings.ts'], ['SOLID-D05', 'src/types.ts'],
   ]);
   assert.deepEqual(partial.resolved.map(f => f.detailKey), ['process.env:process.env.AREA']);
+});
+
+test('D05 recognizes finite settings adapters without crediting relocated reads as fixes', async () => {
+  const before = { 'lib/entry.js': 'export function read() { return process.env.APP_WIDTH; }' };
+  const adapter = `export function settings() {
+    const result = {};
+    for (const name of ['WIDTH', 'COLOR']) {
+      const value = process.env[\`APP_\${name}\`] != null
+        ? process.env[\`APP_\${name}\`] : process.env[\`DEFAULT_\${name}\`];
+      if (value != null) {
+        result[name.toLowerCase()] = name === 'COLOR' ? value : Number(value);
+      }
+    }
+    return result;
+  }`;
+  const after = {
+    'lib/entry.js': "import { settings } from './settings'; export function read() { return settings().width; }",
+    'lib/settings.js': adapter,
+  };
+  for (const files of [before, { ...before, 'lib/settings.js': adapter }]) {
+    const result = await scan(files, after);
+    assert.equal(result.analysisStatus, 'complete');
+    assert.deepEqual(result.findings, []);
+    assert.deepEqual(result.resolved, []);
+  }
+  const domain = await scan({ 'lib/price.js': adapter.replace('Number(value)', 'Number(value) * basePrice') });
+  assert.deepEqual(domain.findings.map(f => f.ruleId), ['SOLID-D05']);
+});
+
+test('D05 withholds credit for changed settings in an existing adapter in either file', async () => {
+  const adapter = key => `export function options() {
+    const result = {};
+    for (const key of ['${key}']) result[key] = process.env[key];
+    return result;
+  }`;
+  for (const separate of [false, true]) {
+    const sources = (key, value) => ({
+      'read.ts': (separate ? "import {options} from './config';" : adapter(key)) +
+        `export function read() { return ${value}; }`,
+      ...(separate ? { 'config.ts': adapter(key) } : {}),
+    });
+    const before = sources('AREA', 'process.env.VAT');
+    const changed = await scan(before, sources('VAT', 'options().VAT'));
+    assert.equal(changed.analysisStatus, 'complete');
+    assert.deepEqual(changed.resolved, []);
+    assert.deepEqual(changed.findings, []);
+    const unchanged = await scan(before, sources('AREA', '0'));
+    assert.deepEqual(unchanged.resolved.map(item => item.detailKey), ['process.env:process.env.VAT']);
+  }
 });
 
 test('D05 keeps credit for a removed read alongside an unrelated existing import', async () => {

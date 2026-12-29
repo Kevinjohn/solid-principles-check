@@ -44,7 +44,7 @@ function extractEqualityComparisons(expr, sourceFile, out = []) {
  * Extracts `if (x === 'a') ... else if (x === 'b') ...` chains matching the same discriminant.
  * Only called on chain-head `IfStatement`s (not nested `elseStatement`s).
  */
-export function extractIfElseChain(ifNode, sourceFile, describeDiscriminant, describeBranch) {
+export function extractIfElseChain(ifNode, sourceFile, describeDiscriminant, describeBranch, describeBranchShape) {
   if (ifNode.parent && ts.isIfStatement(ifNode.parent) && ifNode.parent.elseStatement === ifNode) {
     return null;
   }
@@ -53,10 +53,12 @@ export function extractIfElseChain(ifNode, sourceFile, describeDiscriminant, des
   const comparisonsByDisc = new Map();
   let curr = ifNode;
   let endPos = ifNode.getEnd();
+  const chainClauses = [];
 
   while (curr && ts.isIfStatement(curr)) {
     endPos = curr.getEnd();
     const cmps = extractEqualityComparisons(curr.expression, sourceFile);
+    chainClauses.push(curr);
     const seenDiscInClause = new Set();
     for (const cmp of cmps) {
       if (!seenDiscInClause.has(cmp.discriminant)) {
@@ -98,6 +100,12 @@ export function extractIfElseChain(ifNode, sourceFile, describeDiscriminant, des
     matchedLiterals: comparisons.map(({ literal }) => literal),
     discriminantType: describeDiscriminant?.(comparisons[0].expression) ?? null,
     branchDependencies: Object.fromEntries([...variants].map(([literal, deps]) => [literal, [...deps]])),
+    branchShapes: describeBranchShape && bestCount >= 3 && bestCount === chainClauses.length
+      ? [
+        ...chainClauses.map(clause => describeBranchShape([clause.expression, clause.thenStatement])),
+        ...(curr ? [{ ...describeBranchShape(curr), isDefault: true }] : []),
+      ]
+      : [],
     isExhaustiveNeverDefault: false,
     line: getLineNumber(sourceFile, ifNode.getStart(sourceFile)),
     endLine: getLineNumber(sourceFile, endPos),
@@ -265,7 +273,7 @@ function getMutationTarget(node, candidates) {
 function isCachePopulation(node, candidate, owner) {
   if (candidate.kind !== 'mutable-map' || !ts.isCallExpression(node) ||
     !ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== 'set' ||
-    !node.arguments[0] || !owner.body || !ts.isBlock(owner.body)) return false;
+    node.arguments.length < 2 || !owner.body || !ts.isBlock(owner.body)) return false;
   const key = node.arguments[0].getText();
   function matchesCall(expression, method) {
     return expression && ts.isCallExpression(expression) && ts.isPropertyAccessExpression(expression.expression) &&
@@ -273,23 +281,26 @@ function isCachePopulation(node, candidate, owner) {
       expression.expression.name.text === method && expression.arguments[0]?.getText() === key;
   }
   function returnValue(statement) {
-    let value = statement && ts.isReturnStatement(statement) && statement.expression;
+    if (!ts.isReturnStatement(statement)) return undefined;
+    let value = statement.expression;
     while (value && (ts.isNonNullExpression(value) || ts.isParenthesizedExpression(value))) value = value.expression;
     return value;
   }
   return owner.body.statements.some((stmt) => {
     if (!ts.isIfStatement(stmt)) return false;
     const arm = ts.isBlock(stmt.thenStatement) ? stmt.thenStatement.statements[0] : stmt.thenStatement;
+    if (!arm) return false;
     const condition = unwrapParens(stmt.expression);
     if (matchesCall(condition, 'has') && stmt.getStart() < node.getStart()) {
       return matchesCall(returnValue(arm), 'get');
     }
-    if (ts.isIdentifier(condition) && ts.isIdentifier(returnValue(arm) ?? stmt) &&
-      returnValue(arm).text === condition.text && stmt.getStart() < node.getStart()) {
+    const hit = returnValue(arm);
+    if (ts.isIdentifier(condition) && hit && ts.isIdentifier(hit) &&
+      hit.text === condition.text && stmt.getStart() < node.getStart()) {
       const readsCachedValue = owner.body.statements.some((part) => ts.isVariableStatement(part) &&
         part.getStart() < stmt.getStart() && part.declarationList.declarations.some((decl) =>
           ts.isIdentifier(decl.name) && decl.name.text === condition.text && matchesCall(decl.initializer, 'get')));
-      const cachedValue = node.arguments[1]?.getText();
+      const cachedValue = node.arguments[1].getText();
       const returnsNewValue = owner.body.statements.some((part) =>
         part.getStart() > node.getStart() && returnValue(part)?.getText() === cachedValue);
       if (readsCachedValue && returnsNewValue) return true;
@@ -321,6 +332,41 @@ function isCacheEviction(node, candidate, owner) {
     isCachePopulation(statement.expression, candidate, owner));
 }
 
+function isStableLazyTextEncoder(node, candidate, owner, checker) {
+  if (!checker || candidate.kind !== 'let-binding' || candidate.declaration.initializer ||
+      !ts.isBinaryExpression(node) || !ts.isIdentifier(node.left) ||
+      !ts.isNewExpression(node.right) || !ts.isIdentifier(node.right.expression) ||
+      node.right.expression.text !== 'TextEncoder' || node.right.arguments?.length ||
+      !owner.body || !ts.isBlock(owner.body)) return false;
+
+  if (node.operatorToken.kind !== ts.SyntaxKind.QuestionQuestionEqualsToken) {
+    if (node.operatorToken.kind !== ts.SyntaxKind.EqualsToken || !ts.isExpressionStatement(node.parent)) return false;
+    const statement = node.parent;
+    const block = statement.parent;
+    const guard = ts.isBlock(block) && block.statements.length === 1 ? block.parent : block;
+    if (!ts.isIfStatement(guard) || guard.elseStatement ||
+        (guard.thenStatement !== statement && guard.thenStatement !== block)) return false;
+    const condition = unwrapParens(guard.expression);
+    if (!ts.isPrefixUnaryExpression(condition) || condition.operator !== ts.SyntaxKind.ExclamationToken ||
+        checker.getSymbolAtLocation(unwrapParens(condition.operand))?.valueDeclaration !== candidate.declaration) return false;
+  }
+
+  const symbol = checker.getSymbolAtLocation(node.right.expression);
+  const declarations = symbol?.getDeclarations() ?? [];
+  if (symbol && !declarations.some(declaration => /(?:^|[\\/])(?:lib\.(?:dom|webworker)(?:\.iterable)?\.d\.ts|globals\.d\.ts)$/i.test(
+    declaration.getSourceFile().fileName) &&
+    /(?:^|[\\/])(?:typescript\/lib|@types\/node\/)/i.test(declaration.getSourceFile().fileName))) return false;
+
+  function callsEncode(part) {
+    if (ts.isFunctionLike(part) || ts.isClassLike(part)) return false;
+    if (ts.isCallExpression(part) && ts.isPropertyAccessExpression(part.expression) &&
+        part.expression.name.text === 'encode' && ts.isIdentifier(part.expression.expression) &&
+        checker.getSymbolAtLocation(part.expression.expression)?.valueDeclaration === candidate.declaration) return true;
+    return ts.forEachChild(part, callsEncode);
+  }
+  return Boolean(callsEncode(owner.body));
+}
+
 function localOwnerName(node, sourceFile) {
   if (node.name) return node.name.getText(sourceFile);
   if (ts.isVariableDeclaration(node.parent) || ts.isPropertyAssignment(node.parent)) {
@@ -349,7 +395,8 @@ export function detectMutableSingletons(sourceFile, checker) {
           ? checker.getSymbolAtLocation(target)?.valueDeclaration === candidate?.declaration
           : !nextShadowed.has(target.text);
         if (candidate && bindingMatches && (isPropertyWrite || candidate.kind !== 'object-binding') &&
-          !isCachePopulation(node, candidate, nextOwner) && !isCacheEviction(node, candidate, nextOwner)) {
+          !isCachePopulation(node, candidate, nextOwner) && !isCacheEviction(node, candidate, nextOwner) &&
+          !isStableLazyTextEncoder(node, candidate, nextOwner, checker)) {
           candidate.mutationSites.push({
             owner: localOwnerName(nextOwner, sourceFile),
             line: getLineNumber(sourceFile, node.getStart(sourceFile)),
