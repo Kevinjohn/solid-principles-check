@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { run } from './report.mjs';
 import { checkReview } from './review.mjs';
-import { digest, loadScope, requireThat } from './scope.mjs';
+import { digest, isCommit, loadScope, requireThat } from './scope.mjs';
 import { previousEntries } from './history.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -32,7 +32,7 @@ function checkerPin(explicit) {
     'Use a clean trusted checker checkout.');
     pin = git('rev-parse', 'HEAD');
   }
-  requireThat(/^[a-f0-9]{40}$/.test(pin ?? ''), 'Supply a trusted checker commit with --checker or SOLID_CHECKER_SHA.');
+  requireThat(isCommit(pin), 'Supply a trusted checker commit with --checker or SOLID_CHECKER_SHA.');
   return pin;
 }
 

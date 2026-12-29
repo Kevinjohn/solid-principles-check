@@ -21,11 +21,12 @@ function observations(bundle) {
 function limits({ bundle, context }) {
   const omissions = [...bundle.coverage.omissions, ...context.omittedFiles];
   for (const file of bundle.coverage.unsupportedCodeFiles) omissions.push({ file, reason: 'unsupported language' });
-  for (const [file, entry] of Object.entries(context.changedContext)) {
-    const { omittedLines, omittedRanges, omittedRangeCount, omittedChangeRanges, structuralOmissions } = entry;
-    if (omittedLines || omittedChangeRanges || Object.keys(structuralOmissions).length) {
+  for (const file of Object.keys(context.changedContext).sort()) {
+    const entry = context.changedContext[file];
+    const { omittedLines, omittedRanges, omittedRangeCount, omittedChangeRanges, omittedDeletionRanges = 0, structuralOmissions } = entry;
+    if (omittedLines || omittedChangeRanges || omittedDeletionRanges || Object.keys(structuralOmissions).length) {
       omissions.push({ file, reason: 'bounded excerpt', omittedLines, omittedRanges,
-        omittedRangeCount, omittedChangeRanges, structuralOmissions });
+        omittedRangeCount, omittedChangeRanges, omittedDeletionRanges, structuralOmissions });
     }
   }
   if (context.omittedContextFiles) omissions.push({ reason: 'additional paths omitted', count: context.omittedContextFiles });
@@ -57,7 +58,11 @@ export function assemble(scope, review, reviewHash, decisions, options = {}) {
 }
 
 // Treat repository paths, reviewer notes and source as literal text in Markdown.
-const literal = value => String(value).replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/[\\!"#$%&'()*+,\-./:;<=>?@[\]^_`{|}~]/g, '\\$&');
+const literal = value => String(value)
+  .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+  .replace(/[\\&*<>[\]_`|~]/g, '\\$&')
+  .replace(/^( {0,3})([#=+\-]|\d{1,9}[.)](?=\s))/, (_, spaces, marker) =>
+    spaces + marker.slice(0, -1) + '\\' + marker.at(-1));
 
 export function unclear(report) {
   const lines = ['# Questions for follow-up', '', 'Generation `' + report.generation + '`', ''];
@@ -73,7 +78,9 @@ export function unclear(report) {
 
 function renderCandidate(item) {
   const label = item.departureId ? ' (departure ' + item.departureId + ')' : '';
-  return ['### ' + item.id + ' / ' + item.verdict + label, '',
+  const anchor = item.anchorKind === 'deletion' ? ' / deletion boundary'
+    : item.anchorKind === 'affected' ? ' / affected source' : '';
+  return ['### ' + item.id + ' / ' + item.verdict + label + anchor, '',
     literal(item.harm), '', 'Suggested correction: ' + literal(item.correction), '',
     ...item.citations.map(row => '- ' + literal(row.file) + ':' + row.line + ' ' + literal(row.text)),
     '', 'Verification by ' + literal(item.verifier) + ': ' + literal(item.note), ''];

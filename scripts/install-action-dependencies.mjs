@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -128,9 +129,14 @@ export async function ensureActionDependencies({
     }
     await runPnpmInstall(actionPath, runInstaller);
     const version = await validateInstalledTypeScript(actionPath);
-    const temporaryReadyPath = `${readyPath}.tmp-${process.pid}`;
+    const temporaryReadyPath = `${readyPath}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`;
+    const readyHandle = await fs.open(temporaryReadyPath, 'wx');
     try {
-      await fs.writeFile(temporaryReadyPath, `${version}\n`, { flag: 'wx' });
+      try {
+        await readyHandle.writeFile(`${version}\n`);
+      } finally {
+        await readyHandle.close();
+      }
       await fs.rename(temporaryReadyPath, readyPath);
     } finally {
       await fs.rm(temporaryReadyPath, { force: true });

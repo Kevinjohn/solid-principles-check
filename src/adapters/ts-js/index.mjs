@@ -183,6 +183,9 @@ function collectImports(sourceFile, relPath, resolverCtx, projectContext) {
   const imports = [];
   const importByBinding = new Map();
   const pending = [];
+  const isPureReExport = sourceFile.statements.length > 0 && sourceFile.statements.every(statement =>
+    ts.isExportDeclaration(statement) && (Boolean(statement.moduleSpecifier) ||
+      Boolean(statement.exportClause && ts.isNamedExports(statement.exportClause) && !statement.exportClause.elements.length)));
 
   function isTypePosition(identifier) {
     for (let parent = identifier.parent; parent && parent !== sourceFile; parent = parent.parent) {
@@ -261,6 +264,7 @@ function collectImports(sourceFile, relPath, resolverCtx, projectContext) {
       line,
       bindings,
       bindingAliases,
+      ...(flags.isReExport && isPureReExport && { isPureReExport: true }),
     };
     imports.push(record);
     for (const binding of bindings) {

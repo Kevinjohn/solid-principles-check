@@ -3,7 +3,7 @@ import {
   getLineNumber, isMemberPrivate, isThrowingNotImplemented,
 } from './ast_utils.mjs';
 import { analyzeMethodBody } from './body_analyzer.mjs';
-import { extractContractEvidence } from './contract_evidence.mjs';
+import { extractContractEvidence, isFunctionProperty } from './contract_evidence.mjs';
 
 const PARAM_PROPERTY_MODIFIERS = new Set([
   ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
@@ -49,7 +49,7 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
     const memberName = member.name.getText(sourceFile);
     if (ts.isPropertyDeclaration(member)) {
       const initializer = member.initializer;
-      if (!initializer || !(ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) {
+      if (!isFunctionProperty(member)) {
         fields.push(memberName);
         if (initializer) addInstances(initializer, `field:${memberName}`);
         continue;

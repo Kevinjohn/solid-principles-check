@@ -1,11 +1,10 @@
 import { checkCitation } from './review.mjs';
-import { assessments, digest, record, requireThat, words } from './scope.mjs';
+import { assessments, digest, isCommit, primaryAnchor, record, requireThat, words } from './scope.mjs';
 
 // A source anchor survives line shifts and wording changes in a review. Duplicate
 // anchors are deliberately not matched across runs.
 const anchorOf = text => digest(text.trim());
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-const commit = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const validPath = value => typeof value === 'string' && value.length > 0 &&
   !value.startsWith('/') && !value.split('/').some(part => !part || part === '.' || part === '..');
 const location = item => {
@@ -35,14 +34,14 @@ function checkOrigin(origin) {
   requireThat((origin.projectId === null || hex(origin.projectId)) &&
     typeof origin.targetPrefix === 'string' && hex(origin.snapshotId) &&
     ['diff', 'all'].includes(origin.mode) &&
-    (origin.headCommit === null || commit(origin.headCommit)) &&
-    (origin.baseCommit === null || commit(origin.baseCommit)), 'Invalid history origin');
+    (origin.headCommit === null || isCommit(origin.headCommit)) &&
+    (origin.baseCommit === null || isCommit(origin.baseCommit)), 'Invalid history origin');
 }
 
 export function previousEntries(previous) {
   if (previous === null || previous === undefined) return [];
   requireThat(previous && previous.schemaVersion === '1.0' && previous.reportType === 'external-review' &&
-    commit(previous.checkerCommit) && hex(previous.generation) && hex(previous.snapshotId) &&
+    isCommit(previous.checkerCommit) && hex(previous.generation) && hex(previous.snapshotId) &&
     typeof previous.targetPrefix === 'string' && Array.isArray(previous.findings),
   'Expected a compatible previous external review report');
   const current = previous.findings.map(location);
@@ -103,7 +102,7 @@ function limited(omissions, file) {
   return omissions.some(item => {
     if (!item.file) return item.reason !== 'additional paths omitted';
     if (item.file !== file) return false;
-    return item.reason !== 'bounded excerpt' || item.omittedLines !== 0 || item.omittedChangeRanges !== 0;
+    return item.reason !== 'bounded excerpt' || item.omittedLines !== 0 || item.omittedChangeRanges !== 0 || item.omittedDeletionRanges > 0;
   });
 }
 
@@ -132,11 +131,10 @@ function confirmations(value, previous, scope, entries, omissions) {
     for (const citation of row.citations.slice(1)) checkCitation(scope.context, citation);
     const primary = row.citations[0];
     record(primary, ['file', 'line', 'text'], 'resolution citation');
-    const changed = primary && (source?.sourceKind === 'snapshot' || (source?.sourceKind === 'changed' &&
-      source.changeRanges.some(range => range.start <= primary.line && primary.line <= range.end)));
+    const anchor = primaryAnchor(source, primary.line);
     requireThat(entry.verdict === 'verified' && lineage(entry.origin, origin) &&
       entry.origin.snapshotId !== origin.snapshotId && typeof primary.text === 'string' &&
-      anchorOf(primary.text) !== entry.anchor && scope.bundle.analysisStatus === 'complete' && covered && changed &&
+      anchorOf(primary.text) !== entry.anchor && scope.bundle.analysisStatus === 'complete' && covered && anchor && anchor !== 'affected' &&
       entry.evidenceHash && digest(source.sourceLines) !== entry.evidenceHash &&
       group && reviewGroup.reviewer === row.reviewer && assessment?.status === 'pass' &&
       primary.file === file && primary.text.trim() &&

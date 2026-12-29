@@ -112,11 +112,33 @@ function buildFileContextEntry(relPath, fileIR, scope, excerpt) {
   };
 }
 
+// A zero-addition hunk lies between two head lines. Walk the ordered
+// boundaries once, skipping whitespace that a reviewer cannot cite.
+function survivingBoundaries(lines, boundaries) {
+  const ranges = [];
+  let previous = 0;
+  let next = 1;
+  for (const boundary of boundaries) {
+    while (next <= lines.length) {
+      if (lines[next - 1].trim()) {
+        if (next > boundary) break;
+        previous = next;
+      }
+      next++;
+    }
+    const after = next <= lines.length ? next : 0;
+    if (previous || after) ranges.push({ start: previous || after, end: after || previous });
+  }
+  return ranges;
+}
+
 // The diff is head-only. Context lines retain their coordinates and only actual
 // added lines receive a plus sign. No command reads a different checkout.
-function excerptFor(text, sourceKind, hunks, findings, fileIR) {
+function excerptFor(text, sourceKind, hunks, deletionBoundaries, findings, fileIR, isUntracked) {
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
+  if (sourceKind === 'changed' && isUntracked && lines.length) hunks = [{ start: 1, end: lines.length }];
+  const deletionRanges = sourceKind === 'changed' ? survivingBoundaries(lines, deletionBoundaries) : [];
   const wanted = new Set();
   const include = (start, end) => {
     for (let n = Math.max(1, start); n <= Math.min(lines.length, end); n++) wanted.add(n);
@@ -124,6 +146,10 @@ function excerptFor(text, sourceKind, hunks, findings, fileIR) {
   const isChanged = line => sourceKind === 'changed' && hunks.some(({ start, end }) => line >= start && line <= end);
   // Reserve finding anchors before spending the excerpt budget in any mode.
   for (const item of findings) include(item.line, item.line);
+  for (const { start, end } of deletionRanges) {
+    wanted.add(start);
+    wanted.add(end);
+  }
   if (sourceKind === 'snapshot' || (sourceKind === 'changed' && !hunks.length)) {
     include(1, lines.length);
   } else {
@@ -173,6 +199,10 @@ function excerptFor(text, sourceKind, hunks, findings, fileIR) {
     sourceKind, side: 'head', sourceLines, omittedRanges: omittedRanges.slice(0, 120), diffExcerpt: excerpt.join('\n'),
     omittedRangeCount: Math.max(0, omittedRanges.length - 120),
     changeRanges: sourceKind === 'changed' ? hunks.slice(0, MAX_STRUCTURAL_ITEMS).map(({ start, end }) => ({ start, end })) : [],
+    deletionRanges: deletionRanges.slice(0, MAX_STRUCTURAL_ITEMS),
+    omittedDeletionRanges: Math.max(0, deletionRanges.length - MAX_STRUCTURAL_ITEMS),
+    ...(sourceKind === 'affected' && { affectedLines: [...new Set(findings.map(item => item.line))]
+      .filter(line => Number.isSafeInteger(line) && line >= 1 && line <= lines.length).sort((a, b) => a - b) }),
     omittedChangeRanges: sourceKind === 'changed' ? Math.max(0, hunks.length - MAX_STRUCTURAL_ITEMS) : 0,
     omittedLines: wanted.size - sourceLines.length,
   };
@@ -192,6 +222,7 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
   policy, compilerInputs, contextRequest }) {
   const { nonCodeChangedFiles, unsupportedCodeFiles } = partitionUnsupportedFiles(unsupportedChangedFiles);
   const changed = new Set(scope.mode === 'all' ? scope.allFiles : scope.changedFiles);
+  const untracked = new Set(scope.untrackedFiles);
   const byFile = new Map();
   for (const item of findings) {
     if (!item.file.startsWith(scope.targetPrefix)) continue;
@@ -219,7 +250,8 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
     if (changed.has(file)) production.push(file);
     const hunks = scope.changedLinesByFile.get(file) ?? [];
     const sourceKind = !changed.has(file) ? 'affected' : scope.mode === 'all' ? 'snapshot' : 'changed';
-    const excerpt = excerptFor(headSources.get(file), sourceKind, hunks, byFile.get(file) ?? [], ir);
+    const excerpt = excerptFor(headSources.get(file), sourceKind, hunks,
+      scope.deletionBoundariesByFile?.get(file) ?? [], byFile.get(file) ?? [], ir, untracked.has(file));
     if (!excerpt.sourceLines.length) {
       omittedFiles.push({file, reason: excerpt.omittedLines ? 'line-budget' : 'empty-source'});
       continue;
@@ -227,6 +259,7 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
     changedContext[file] = buildFileContextEntry(file, ir, scope, excerpt);
   }
   const contextPaths = Object.keys(changedContext);
+  const affected = contextPaths.filter(file => changedContext[file].sourceKind === 'affected');
   const recommendedReviewMode = analysisStatus === 'incomplete' ? 'skip-incomplete'
     : analysisStatus === 'unsupported' ? 'skip-unsupported'
     : !contextPaths.length && omittedFiles.length ? 'skip-no-source'
@@ -234,7 +267,7 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
     : contextPaths.length > 15 ? 'sharded-by-subsystem' : 'single-pass';
   return {
     schemaVersion: '1.0',
-    ...buildReviewExpansion({ scope, headIR, headSources, production, policy, compilerInputs,
+    ...buildReviewExpansion({ scope, headIR, headSources, production, affected, policy, compilerInputs,
       request: contextRequest, analysisStatus }),
     recommendedReviewMode,
     changedProductionCodeCount: production.length,

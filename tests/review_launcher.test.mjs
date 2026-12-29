@@ -177,7 +177,8 @@ test('branch uses the default base even when the feature is already pushed, then
     git('update-ref', 'refs/remotes/origin/feature', 'HEAD');
     git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
     git('branch', '--set-upstream-to=origin/feature');
-    const args = ['--branch', '--target', project, '--checker', checker];
+    const longPin = 'b'.repeat(64);
+    const args = ['--branch', '--target', project, '--checker', longPin];
     assert.equal(invoke(...args, '--all').status, 2);
     const first = stage(...args);
     assert.equal(first.base, base);
@@ -195,6 +196,7 @@ test('branch uses the default base even when the feature is already pushed, then
     await write(verify.record, queue);
     const previous = stage('--resume', first.directory).findings;
     const prior = await read(previous);
+    assert.equal(prior.checkerCommit, longPin);
     assert.equal(prior.history.records[0].state, 'new');
     const fixed = 'export async function echo(n) { await tick(); return n; }';
     await put('counter.js', fixed + '\n');

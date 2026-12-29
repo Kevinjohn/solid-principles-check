@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { existsSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadScope, requireThat } from './scope.mjs';
+import { digest, loadScope, requireThat } from './scope.mjs';
 import { checkReview, verifyDecisions } from './review.mjs';
 import { assemble, markdown, unclear } from './result.mjs';
 
@@ -41,7 +41,7 @@ export function run([command, bundle, pin, directory, ...options], { resume = fa
   const report = assemble(scope, review, checked.queue.reviewHash, verified, { previous, resolutions });
   const result = join(directory, 'result');
   if (resume && existsSync(result)) {
-    requireThat(JSON.stringify(read(join(result, 'findings.json'))) === JSON.stringify(report) &&
+    requireThat(digest(read(join(result, 'findings.json'))) === digest(report) &&
       readFileSync(join(result, 'report.md'), 'utf8') === markdown(report) &&
       readFileSync(join(result, 'unclear.md'), 'utf8') === unclear(report),
     'Completed review changed. Use a fresh run directory.');
@@ -49,10 +49,15 @@ export function run([command, bundle, pin, directory, ...options], { resume = fa
   }
   requireThat(!existsSync(result), 'This review is already built. Use a fresh run directory.');
   const staged = mkdtempSync(join(directory, '.building-'));
-  write(join(staged, 'findings.json'), report);
-  write(join(staged, 'report.md'), markdown(report));
-  write(join(staged, 'unclear.md'), unclear(report));
-  renameSync(staged, result);
+  try {
+    write(join(staged, 'findings.json'), report);
+    write(join(staged, 'report.md'), markdown(report));
+    write(join(staged, 'unclear.md'), unclear(report));
+    renameSync(staged, result);
+  } catch (error) {
+    rmSync(staged, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 if (process.argv[1] && existsSync(resolve(process.argv[1])) && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {

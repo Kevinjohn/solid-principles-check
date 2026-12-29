@@ -315,3 +315,95 @@ test('dismissals and pending candidates keep the mechanical threshold and active
     assert.match(await fs.readFile(path.join(directory, 'result/unclear.md'), 'utf8'), /construction cost/);
   });
 });
+
+test('departure approvals must be unique, citable, and actually used', async () => {
+  await fixture({ 'price.ts': riskSource }, async ({ root, project, bundle, directory, ok, rejected }) => {
+    await fs.writeFile(path.join(project, 'price.ts'), riskSource.replace('new Gateway()', 'new LiveGateway()'));
+    await write(bundle, await checkSolid({ repoRoot: project, includePrepareContext: true }));
+    const approvals = path.join(root, 'departures.json');
+    const approval = { id: 7, ruleId: 'SOLID-D03', file: 'price.ts', line: 2, reason: 'Temporary adapter.' };
+    await write(approvals, [approval, { ...approval, id: 8 }]);
+    rejected('init', /duplicate or out-of-scope/, approvals);
+    await write(approvals, [{ ...approval, line: 1 }]);
+    const entry = (await read(bundle)).prepareContext.changedContext['price.ts'];
+    assert.ok(entry.sourceLines.some(row => row.line === 1), 'the ineligible line is visible context');
+    rejected('init', /duplicate or out-of-scope/, approvals);
+    await write(approvals, [approval]);
+    ok('init', approvals);
+    const file = path.join(directory, 'review.json');
+    const review = await read(file);
+    completeReview(review);
+    await write(file, review);
+    rejected('queue', /Unused advisory departures: 7/, approvals);
+    await assert.rejects(fs.access(path.join(directory, 'verify.json')), { code: 'ENOENT' });
+    rejected('build', /Unused advisory departures: 7/, approvals);
+  });
+});
+
+test('sorting object keys preserves evidence, changing a value or citation order does not', async () => {
+  await fixture({ 'src/price.ts': riskSource, 'a.ts': 'export const a = 1;' }, async ({ directory, bundle, ok, rejected }) => {
+    const ordered = value => JSON.parse(JSON.stringify(value, (_, row) =>
+      row && typeof row === 'object' && !Array.isArray(row)
+        ? Object.fromEntries(Object.keys(row).sort().map(key => [key, row[key]])) : row));
+    ok('init');
+    const file = path.join(directory, 'review.json');
+    const review = await read(file);
+    completeReview(review);
+    const item = review.groups[0].items.find(i => i.id === 'SOLID-D03');
+    item.status = 'fail';
+    item.candidates.push({
+      citations: [
+        { file: 'src/price.ts', line: 2, text: '  const gateway = new Gateway();' },
+        { file: 'src/price.ts', line: 3, text: '  return gateway.quote(amount);' },
+      ],
+      harm: "Caller can't replace the gateway. See src/price.ts:2, line = 2;",
+      correction: 'Pass the gateway in. <tag> [link](https://example.invalid)',
+    });
+    await write(file, review);
+    ok('queue');
+    await write(bundle, ordered(await read(bundle)));
+    await write(file, ordered(review));
+    const verify = path.join(directory, 'verify.json');
+    const queue = ordered(await read(verify));
+    const decision = queue.decisions[0];
+    Object.assign(decision, { verifier: 'second', verdict: 'pending', note: 'See src/price.ts:2, line = 2;' });
+    decision.candidate.citations.reverse();
+    await write(verify, queue);
+    rejected('build', /Verification evidence was changed/);
+    decision.candidate.citations.reverse();
+    decision.candidate.harm += ' modified';
+    await write(verify, queue);
+    rejected('build', /Verification evidence was changed/);
+    decision.candidate.harm = item.candidates[0].harm;
+    await write(verify, ordered(queue));
+    ok('build');
+    const text = await fs.readFile(path.join(directory, 'result/report.md'), 'utf8');
+    assert.ok(text.includes(item.candidates[0].harm));
+    assert.ok(text.includes('src/price.ts:2   const gateway = new Gateway();'));
+    assert.ok(!text.includes('<tag>') && !text.includes('[link]('));
+    assert.ok((await fs.readFile(path.join(directory, 'result/unclear.md'), 'utf8')).includes(decision.note));
+  });
+});
+
+test('a failed report rename removes the staged private files and allows retry', async () => {
+  await fixture({ 'a.ts': 'export const a = 1;' }, async ({ directory, bundle, ok }) => {
+    ok('init');
+    const file = path.join(directory, 'review.json');
+    const review = await read(file);
+    completeReview(review);
+    await write(file, review);
+    ok('queue');
+    const failure = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      fs.renameSync = () => { throw new Error('injected rename failure'); };
+      syncBuiltinESMExports();
+      const { run } = await import(process.argv[1]);
+      run(['build', ...process.argv.slice(2)]);
+    `, script.href, bundle, sha, directory], { encoding: 'utf8' });
+    assert.notEqual(failure.status, 0);
+    assert.match(failure.stderr, /Error: injected rename failure/);
+    assert.deepEqual((await fs.readdir(directory)).sort(), ['review.json', 'verify.json']);
+    ok('build');
+  });
+});

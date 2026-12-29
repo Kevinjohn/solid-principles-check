@@ -176,6 +176,9 @@ export async function runSolidCheck({
   includePrepareContext = false, prepareContextRequest, registry, rules, evaluatedAt, baseEvaluatedAt,
   prepareContextBuilder = buildPrepareContext, reuseIdenticalSnapshots = false,
 }) {
+  if (prepareContextRequest !== undefined && !includePrepareContext) {
+    throw new Error('prepareContextRequest requires includePrepareContext.');
+  }
   const started = performance.now();
   const { head, base, scope } = await loadSnapshots({
     resolvedRoot: path.resolve(repoRoot), diffSpec, scanAll, configPath, compilerInputsPath, failOnOverride, registry,

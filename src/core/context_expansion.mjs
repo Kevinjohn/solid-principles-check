@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isGeneratedSource, isMinifiedSource, isTestFilePath } from './ir.mjs';
 
 const MAX_AVAILABLE_FILES = 100;
 const MAX_RANGES = 6;
@@ -20,26 +21,55 @@ function snapshotId({ scope, headSources, policy, compilerInputs }) {
     changedFiles: [...scope.changedFiles].sort(), deletedFiles: [...scope.deletedFiles].sort(),
     renameMap: [...scope.renameMap].sort(),
     changedLines: [...scope.changedLinesByFile].sort(([a], [b]) => a.localeCompare(b)),
+    deletionBoundaries: [...(scope.deletionBoundariesByFile ?? [])].sort(([a], [b]) => a.localeCompare(b)),
+    untrackedFiles: [...(scope.untrackedFiles ?? [])].sort(),
     policy, compilerInputs });
   for (const [file, source] of [...headSources].sort(([a], [b]) => a.localeCompare(b))) add([file, source]);
   return hash.digest('hex');
 }
 
-function availableFiles(scope, headIR, headSources, production) {
-  const eligible = file => file.startsWith(scope.targetPrefix) && headSources.has(file) &&
-    headIR.byPath.has(file) && !headIR.byPath.get(file).isTest && !headIR.byPath.get(file).isGenerated;
+function availableFiles(scope, headIR, headSources, production, affected) {
+  const eligible = file => {
+    if (!file?.startsWith(scope.targetPrefix) || !headSources.has(file) || isTestFilePath(file)) return false;
+    if (/\.d\.[cm]?ts$/i.test(file) && isTestFilePath(file.replace(/\.d\.[cm]?ts$/i, '.ts'))) return false;
+    const ir = headIR.byPath.get(file);
+    if (ir) return !ir.isTest && !ir.isGenerated && !ir.isMinified;
+    // Declarations excluded from standalone analysis can still be resolved
+    // contracts. Only sources admitted by snapshot policy are present here.
+    const source = headSources.get(file);
+    return /\.d\.[cm]?ts$/i.test(file) && !isGeneratedSource(source) && !isMinifiedSource(source);
+  };
   const changed = new Set(production.filter(eligible));
   const entries = new Map([...changed].sort().map(file => [file, { file, relation: 'changed' }]));
+  for (const file of [...affected].filter(eligible).sort()) {
+    if (!entries.has(file)) entries.set(file, { file, relation: 'affected' });
+  }
+  const roots = new Set(entries.keys());
   const candidates = [];
-  for (const file of changed) {
-    for (const imp of headIR.byPath.get(file).imports ?? []) {
+  for (const file of roots) {
+    for (const imp of headIR.byPath.get(file)?.imports ?? []) {
       if (imp.resolvedPath && eligible(imp.resolvedPath)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
     }
   }
+  const importers = new Map();
+  const addImporter = (target, file, isPureReExport) => {
+    if (!target) return;
+    if (!importers.has(target)) importers.set(target, []);
+    importers.get(target).push({ file, isPureReExport });
+  };
   for (const [file, ir] of headIR.byPath) {
     if (!eligible(file)) continue;
     for (const imp of ir.imports ?? []) {
-      if (changed.has(imp.resolvedPath)) candidates.push({ file, relation: 'caller', via: imp.resolvedPath });
+      addImporter(imp.resolvedPath, file, imp.isPureReExport);
+    }
+  }
+  // Follow only modules consisting entirely of re-exports. Ordinary callers
+  // are useful context but do not extend the search to their own callers.
+  const visited = new Set(roots);
+  for (const via of visited) {
+    for (const { file, isPureReExport } of importers.get(via) ?? []) {
+      candidates.push({ file, relation: 'caller', via });
+      if (isPureReExport) visited.add(file);
     }
   }
   candidates.sort((a, b) => a.file.localeCompare(b.file) || a.relation.localeCompare(b.relation) || a.via.localeCompare(b.via));
@@ -86,9 +116,9 @@ function validateRequest(request, id, allowed, sources) {
   return additional;
 }
 
-export function buildReviewExpansion({ scope, headIR, headSources, production, policy, compilerInputs, request, analysisStatus }) {
+export function buildReviewExpansion({ scope, headIR, headSources, production, affected = [], policy, compilerInputs, request, analysisStatus }) {
   const id = snapshotId({ scope, headSources, policy, compilerInputs });
-  const { availableContext, omittedContextFiles } = availableFiles(scope, headIR, headSources, production);
+  const { availableContext, omittedContextFiles } = availableFiles(scope, headIR, headSources, production, affected);
   if (request !== undefined && analysisStatus !== 'complete') throw new Error('Invalid context request: preparation is incomplete or unsupported.');
   const additionalContext = request === undefined ? undefined : validateRequest(request, id,
     new Set(availableContext.map(entry => entry.file)), headSources);

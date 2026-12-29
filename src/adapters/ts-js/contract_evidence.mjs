@@ -2,6 +2,11 @@ import ts from 'typescript';
 import { getLineNumber } from './ast_utils.mjs';
 import { createSnapshotProject } from './project.mjs';
 
+export function isFunctionProperty(node) {
+  return ts.isPropertyDeclaration(node) && Boolean(node.initializer &&
+    (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)));
+}
+
 export function extractContractEvidence(node, ctx) {
   const checker = ctx.checker;
   if (!checker) return null;
@@ -154,7 +159,7 @@ export function extractContractEvidence(node, ctx) {
           candidate.name?.getText(ctx.sourceFile) === member.getName() &&
           !candidate.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) &&
           (ts.isMethodDeclaration(candidate) || ts.isGetAccessorDeclaration(candidate) ||
-            ts.isSetAccessorDeclaration(candidate) || ts.isPropertyDeclaration(candidate)),
+            ts.isSetAccessorDeclaration(candidate) || isFunctionProperty(candidate)),
         );
         const incompatibilities = [];
         for (const own of ownDeclarations) {
@@ -169,7 +174,10 @@ export function extractContractEvidence(node, ctx) {
             code: diagnostic.code, start: diagnostic.start, length: diagnostic.length,
           });
         }
-        const property = member.declarations?.some(ts.isPropertySignature) ?? false;
+        const property = member.declarations?.some((declaration) => ts.isPropertySignature(declaration) ||
+          (ts.isPropertyDeclaration(declaration) && declaration.modifiers?.some(
+            (modifier) => modifier.kind === ts.SyntaxKind.AbstractKeyword,
+          ))) ?? false;
         const readonly = member.declarations?.some((declaration) =>
           declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword)) ?? false;
         members.push({

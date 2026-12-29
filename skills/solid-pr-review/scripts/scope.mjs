@@ -2,7 +2,15 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
-export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// JSON object keys have no order. Array order still binds files, citations and decisions.
+function sortedObject(_key, value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+}
+
+export const digest = value => createHash('sha256').update(JSON.stringify(value, sortedObject)).digest('hex');
+export const isCommit = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+
 const checklist = read(new URL('../checklist.json', import.meta.url));
 export const assessments = checklist.filter(item => item.kind === 'assessment').map(item => item.id);
 export const mechanical = checklist.filter(item => item.kind === 'mechanical').map(item => item.id);
@@ -21,14 +29,14 @@ export function words(value, label) {
 }
 
 function partition(context) {
-  const files = Object.keys(context.changedContext);
+  const files = Object.keys(context.changedContext).sort();
   const sharded = files.length > 15;
   const groups = sharded ? context.subsystems : files.length ? { all: files } : {};
   const assigned = Object.values(groups).flat();
   requireThat(Object.values(groups).every(paths => Array.isArray(paths) && paths.length) &&
     digest(assigned.sort()) === digest(files.sort()), 'Shards must cover each supplied file exactly once');
-  return Object.entries(groups).map(([name, paths]) => ({
-    name, files: paths, reviewer: '',
+  return Object.keys(groups).sort().map(name => ({
+    name, files: groups[name], reviewer: '',
     items: assessments.map(id => ({ id, status: '', reason: '', candidates: [] })),
   }));
 }
@@ -59,22 +67,38 @@ function validateBundle(bundle) {
     digest(bundle.disabledRuleIds) === digest(bundle.reviewPolicy.disabledRuleIds), 'Incomplete mechanical policy');
 }
 
+export function primaryAnchor(entry, line) {
+  if (!Number.isSafeInteger(line) || line < 1 ||
+      !entry?.sourceLines.some(row => row.line === line && row.text.trim())) return null;
+  if (entry.sourceKind === 'snapshot') return 'snapshot';
+  if (entry.sourceKind === 'affected' && entry.affectedLines?.includes(line)) return 'affected';
+  if (entry.sourceKind !== 'changed') return null;
+  const contains = range => range.start <= line && line <= range.end;
+  if (entry.changeRanges.some(contains)) return 'changed';
+  return entry.deletionRanges?.some(range => range.start === line || range.end === line) ? 'deletion' : null;
+}
+
 function checkDepartures(list, context) {
   requireThat(Array.isArray(list), 'Expected an array of advisory departures');
   const ids = new Set();
+  const locations = new Set();
   for (const entry of list) {
     record(entry, ['id', 'ruleId', 'file', 'line', 'reason'], 'advisory departure');
     const { id, ruleId, file, line } = entry;
     words(entry.reason, 'departure reason');
+    words(file, 'departure file');
+    const location = JSON.stringify([ruleId, file, line]);
     requireThat(Number.isSafeInteger(id) && id > 0 && !ids.has(id) && assessments.includes(ruleId) &&
-      Object.hasOwn(context.changedContext, file) && context.changedContext[file].sourceLines.some(row => row.line === line),
+      !locations.has(location) && Object.hasOwn(context.changedContext, file) &&
+      primaryAnchor(context.changedContext[file], line),
     'Invalid, duplicate or out-of-scope advisory departure');
     ids.add(id);
+    locations.add(location);
   }
 }
 
 export function loadScope(file, checkerCommit, departuresFile) {
-  requireThat(/^[a-f0-9]{40}$/.test(checkerCommit), 'Supply the full trusted checker commit');
+  requireThat(isCommit(checkerCommit), 'Supply the full trusted checker commit');
   const bundle = read(file);
   validateBundle(bundle);
   const departures = departuresFile ? read(departuresFile) : [];
