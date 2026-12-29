@@ -15,7 +15,7 @@ async function fixture(run) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-launcher-test-'));
   const project = path.join(root, 'project');
   await fs.mkdir(project);
-  const env = { ...process.env, TMPDIR: root, TMP: root, TEMP: root };
+  const env = { ...process.env, SOLID_REVIEW_DIR: root, TMPDIR: root, TMP: root, TEMP: root };
   delete env.SOLID_CHECKER_SHA;
   const git = (...args) => execFileSync('git', [
     '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
@@ -119,7 +119,9 @@ test('branch review survives interruption and requires an independent verifier',
     verification.decisions[0].verifier = 'independent';
     await write(verifyFile, verification);
     assert.equal(stage('--resume', started.directory).stage, 'verify');
-    Object.assign(verification.decisions[0], { verifier: 'reviewer', verdict: 'verified', note: 'Construction prevents substitution.' });
+    Object.assign(verification.decisions[0], {
+      verifier: 'reviewer', observed: 'quote() creates new Gateway() on line 2.', verdict: 'verified', note: 'Construction prevents substitution.',
+    });
     await write(verifyFile, verification);
     assert.equal(invoke('--resume', started.directory).status, 2, 'Reviewer cannot verify their own finding');
     verification.decisions[0].verifier = 'independent';
@@ -192,7 +194,10 @@ test('branch uses the default base even when the feature is already pushed, then
     await write(first.record, review);
     const verify = stage('--resume', first.directory);
     const queue = await read(verify.record);
-    Object.assign(queue.decisions[0], { verifier: 'second', verdict: 'verified', note: 'B replaces A before A resumes.' });
+    Object.assign(queue.decisions[0], {
+      verifier: 'second', observed: 'echo() assigns module-level let value before await tick() and reads it afterward.',
+      verdict: 'verified', note: 'B replaces A before A resumes.',
+    });
     await write(verify.record, queue);
     const previous = stage('--resume', first.directory).findings;
     const prior = await read(previous);
@@ -239,7 +244,10 @@ test('branch uses the default base even when the feature is already pushed, then
     const currentVerification = await read(queued.record);
     const construction = currentVerification.decisions.find(decision => decision.candidate.ruleId === 'SOLID-D03');
     assert.ok(construction);
-    Object.assign(construction, { verifier: 'independent', verdict: 'verified', note: 'New construction evidence.' });
+    Object.assign(construction, {
+      verifier: 'independent', observed: 'quote() constructs new Gateway() directly on line 1.',
+      verdict: 'verified', note: 'New construction evidence.',
+    });
     await write(queued.record, currentVerification);
     const savedReason = resolution.reason;
     resolution.reason += ' edited after queue';
@@ -294,7 +302,7 @@ test('failed start removes only its private staging directory', async () => {
     await fs.mkdir(temp);
     const departures = path.join(path.dirname(project), 'bad-departures.json');
     await write(departures, {});
-    const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp };
+    const env = { ...process.env, SOLID_REVIEW_DIR: temp, TMPDIR: temp, TMP: temp, TEMP: temp };
     const failed = spawnSync(process.execPath, [workflow, '--target', project, '--all', '--checker', checker,
       '--departures', departures], { cwd: project, env, encoding: 'utf8' });
     assert.equal(failed.status, 2);
@@ -305,20 +313,22 @@ test('failed start removes only its private staging directory', async () => {
   });
 });
 
-test('temporary evidence stays outside the whole Git project when the target is nested', async () => {
+test('private review storage stays outside the whole Git project when the target is nested', async () => {
   await fixture(async ({ project, put, stage }) => {
     await put('src/index.js', 'export const ok = true;');
     const temp = path.join(project, 'tmp');
     await fs.mkdir(temp);
-    const attempt = spawnSync(process.execPath, [workflow, '--target', path.join(project, 'src'), '--all', '--checker', checker],
-      { cwd: project, env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp }, encoding: 'utf8' });
+    const inside = path.join(project, 'uncreated-review-dir');
+    const attempt = spawnSync(process.execPath, [workflow, '--target', path.join(project, 'src'), '--all', '--checker', checker, '--out', inside],
+      { cwd: project, env: { ...process.env, SOLID_REVIEW_DIR: temp }, encoding: 'utf8' });
     assert.equal(attempt.status, 2);
     assert.match(attempt.stderr, /outside the target/);
+    assert.equal(await fs.stat(inside).catch(() => null), null, 'rejected --out inside target must not create directory');
     const original = stage('--target', project, '--all', '--checker', checker);
     const input = path.join(original.directory, 'bundle.json');
     await write(input, { ...await read(input), repoRoot: '/other/checkout' });
     const imported = spawnSync(process.execPath, [workflow, '--bundle', input, '--checker', checker],
-      { cwd: project, env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp }, encoding: 'utf8' });
+      { cwd: project, env: { ...process.env, SOLID_REVIEW_DIR: temp }, encoding: 'utf8' });
     assert.equal(imported.status, 2);
     assert.match(imported.stderr, /outside the local Git/);
     assert.deepEqual(await fs.readdir(temp), []);

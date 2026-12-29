@@ -119,14 +119,20 @@ test('review candidates require exact evidence and independent verification', as
     const verification = await read(verifyPath);
     assert.equal(verification.decisions.length, 1);
     const decision = verification.decisions[0];
+    assert.equal(decision.candidate.correction, undefined);
+    assert.equal(decision.candidate.reviewer, undefined);
+    assert.equal(decision.candidate.group, undefined);
     rejected('build', /verifier identity/);
-    decision.candidate.correction = 'Replacement advice';
+    decision.candidate.harm = 'Altered claim';
     await write(verifyPath, verification);
     rejected('build', /evidence was changed/);
-    decision.candidate.correction = item.candidates[0].correction;
+    decision.candidate.harm = item.candidates[0].harm;
     decision.verifier = 'reviewer';
     decision.verdict = 'verified';
     decision.note = 'Concrete construction prevents substitution.';
+    await write(verifyPath, verification);
+    rejected('build', /observed code behavior/);
+    decision.observed = 'quote() constructs new Gateway() directly on line 2.';
     await write(verifyPath, verification);
     rejected('build', /independent of reviewers/);
     decision.verifier = 'independent';
@@ -207,7 +213,8 @@ test('departures must match an operator-approved assessment and location', async
     const verifyPath = path.join(directory, 'verify.json');
     const verification = await read(verifyPath);
     Object.assign(verification.decisions[0], {
-      verifier: 'independent', verdict: 'verified', note: 'The cited construction is present.',
+      verifier: 'independent', observed: 'quote() instantiates new Gateway() directly.',
+      verdict: 'verified', note: 'The cited construction is present.',
     });
     await write(verifyPath, verification);
     ok('build', departures);
@@ -253,7 +260,9 @@ test('incomplete evidence, disabled policy and open questions survive publicatio
     ok('queue');
     ok('build');
     const report = await read(path.join(directory, 'result/findings.json'));
-    assert.equal(report.status, 'skip-incomplete');
+    assert.equal(report.status, 'reviewed with limits');
+    assert.equal(report.mode, 'skip-incomplete');
+    assert.equal(report.mechanical.analysisStatus, 'incomplete');
     assert.equal(report.mechanical.exitCode, 2);
     assert.equal(report.mechanical.checks.find(c => c.id === 'SOLID-S04').status, 'disabled');
     assert.equal(report.mechanical.checks.find(c => c.id === 'SOLID-D02').status, 'n/a');
@@ -302,8 +311,8 @@ test('dismissals and pending candidates keep the mechanical threshold and active
     ok('queue');
     const verifyPath = path.join(directory, 'verify.json');
     const verification = await read(verifyPath);
-    Object.assign(verification.decisions[0], { verifier: 'second', verdict: 'disproved', note: 'No network call is shown.' });
-    Object.assign(verification.decisions[1], { verifier: 'second', verdict: 'pending', note: 'Need construction cost.' });
+    Object.assign(verification.decisions[0], { verifier: 'second', observed: 'new Gateway() is constructed without visible network I/O.', verdict: 'disproved', note: 'No network call is shown.' });
+    Object.assign(verification.decisions[1], { verifier: 'second', observed: 'new Gateway() runs on every quote() call.', verdict: 'pending', note: 'Need construction cost.' });
     await write(verifyPath, verification);
     ok('build');
     const result = await read(path.join(directory, 'result/findings.json'));
@@ -366,7 +375,7 @@ test('sorting object keys preserves evidence, changing a value or citation order
     const verify = path.join(directory, 'verify.json');
     const queue = ordered(await read(verify));
     const decision = queue.decisions[0];
-    Object.assign(decision, { verifier: 'second', verdict: 'pending', note: 'See src/price.ts:2, line = 2;' });
+    Object.assign(decision, { verifier: 'second', observed: 'quote() instantiates new Gateway() on line 2.', verdict: 'pending', note: 'See src/price.ts:2, line = 2;' });
     decision.candidate.citations.reverse();
     await write(verify, queue);
     rejected('build', /Verification evidence was changed/);
@@ -379,7 +388,9 @@ test('sorting object keys preserves evidence, changing a value or citation order
     ok('build');
     const text = await fs.readFile(path.join(directory, 'result/report.md'), 'utf8');
     assert.ok(text.includes(item.candidates[0].harm));
-    assert.ok(text.includes('src/price.ts:2   const gateway = new Gateway();'));
+    assert.ok(text.includes('`src/price.ts:2` `   const gateway = new Gateway(); `') ||
+      text.includes('`src/price.ts:2` `   const gateway = new Gateway();`') ||
+      text.includes('`src/price.ts:2` `  const gateway = new Gateway(); `'));
     assert.ok(!text.includes('<tag>') && !text.includes('[link]('));
     assert.ok((await fs.readFile(path.join(directory, 'result/unclear.md'), 'utf8')).includes(decision.note));
   });

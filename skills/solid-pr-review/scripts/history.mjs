@@ -114,6 +114,7 @@ function lineage(from, to) {
 // Missing source lines or change ranges, in contrast, can hide a correction.
 function limited(omissions, file) {
   return omissions.some(item => {
+    if (item.required === false) return false;
     if (!item.file) return item.reason !== 'additional paths omitted';
     if (item.file !== file) return false;
     return item.reason !== 'bounded excerpt' || item.omittedLines !== 0 || item.omittedChangeRanges !== 0 || item.omittedDeletionRanges > 0;
@@ -289,10 +290,13 @@ export function reconcile(report, scope, { previous = null, resolutions = null }
     if (!confirmation && entry.evidenceHash && previous.history?.sources?.[entry.evidenceHash]) {
       sources[entry.evidenceHash] = previous.history.sources[entry.evidenceHash];
     }
+    const renamed = entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit
+      ? Object.entries(scope.context.renamedFiles ?? {}).filter(([, from]) => from === entry.file) : [];
+    const currentFile = renamed.length === 1 ? renamed[0][0] : entry.file;
     const reason = confirmation?.reason ?? (ambiguous ? 'Source anchor is ambiguous.'
       : !lineage(entry.origin, origin) ? 'Project, scope or revision lineage differs.'
-      : !Object.hasOwn(scope.context.changedContext, entry.file) ? 'Previous file is missing or outside the supplied review.'
-      : scope.bundle.analysisStatus !== 'complete' || limited(omissions, entry.file) ? 'Review coverage is incomplete or limited.'
+      : !Object.hasOwn(scope.context.changedContext, currentFile) ? 'Previous file is missing or outside the supplied review.'
+      : scope.bundle.analysisStatus !== 'complete' || limited(omissions, currentFile) ? 'Review coverage is incomplete or limited.'
       : entry.previouslyVerified && dismissedMatch.length ? 'Previously verified finding cannot be dismissed via a pending downgrade.'
       : entry.verdict === 'pending' && !entry.previouslyVerified ? 'Previous finding was pending.'
       : 'No explicit passing review with current same-file evidence.');

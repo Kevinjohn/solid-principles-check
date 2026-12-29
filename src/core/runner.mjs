@@ -219,24 +219,7 @@ function coverageStatus({ head, base, scope, registry, rules }) {
   return { analysisStatus, coverage, unsupported };
 }
 
-export async function runSolidCheck({
-  repoRoot, diffSpec = null, scanAll = false, configPath = null, compilerInputsPath, failOnOverride,
-  includePrepareContext = false, prepareContextRequest, registry, rules, evaluatedAt, baseEvaluatedAt,
-  prepareContextBuilder = buildPrepareContext, reuseIdenticalSnapshots = false,
-}) {
-  if (prepareContextRequest !== undefined && !includePrepareContext) {
-    throw new Error('prepareContextRequest requires includePrepareContext.');
-  }
-  const started = performance.now();
-  const { head, base, scope } = await loadSnapshots({
-    resolvedRoot: path.resolve(repoRoot), diffSpec, scanAll, configPath, compilerInputsPath, failOnOverride, registry,
-  });
-  if (configPath) {
-    head.config.policyOrigin = head.configPath;
-    if (base) base.config.policyOrigin = base.configPath;
-  }
-  const headTime = evaluatedAt ?? new Date();
-  policyAt(head, headTime);
+async function analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots }) {
   let reusedBaseAnalysis = false;
   if (base) {
     const hasExpiry = base.config.departures.some(dep => dep.expiresAt);
@@ -264,6 +247,31 @@ export async function runSolidCheck({
   } else {
     await analyzeSnapshot(head, scope.rootForFiles, registry);
   }
+  return reusedBaseAnalysis;
+}
+
+export async function runSolidCheck({
+  repoRoot, diffSpec = null, scanAll = false, configPath = null, compilerInputsPath, failOnOverride,
+  includePrepareContext = false, fullSource = false, prepareContextRequest, registry, rules, evaluatedAt, baseEvaluatedAt,
+  prepareContextBuilder = buildPrepareContext, reuseIdenticalSnapshots = false,
+}) {
+  if (prepareContextRequest !== undefined && !includePrepareContext) {
+    throw new Error('prepareContextRequest requires includePrepareContext.');
+  }
+  if (fullSource && !includePrepareContext) {
+    throw new Error('fullSource requires includePrepareContext.');
+  }
+  const started = performance.now();
+  const { head, base, scope } = await loadSnapshots({
+    resolvedRoot: path.resolve(repoRoot), diffSpec, scanAll, configPath, compilerInputsPath, failOnOverride, registry,
+  });
+  if (configPath) {
+    head.config.policyOrigin = head.configPath;
+    if (base) base.config.policyOrigin = base.configPath;
+  }
+  const headTime = evaluatedAt ?? new Date();
+  policyAt(head, headTime);
+  const reusedBaseAnalysis = await analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots });
   const { coverage, analysisStatus, unsupported } = coverageStatus({ head, base, scope, registry, rules });
   const { items, resolved, policyImpacts } = compareSnapshots({
     head, base, scope, rules, complete: analysisStatus === 'complete',
@@ -306,9 +314,10 @@ export async function runSolidCheck({
     result.reviewPolicy = departurePolicy(head, disabledRuleIds, inTarget);
     result.prepareContext = await prepareContextBuilder({
       scope: { ...scope, allFiles: scope.allFiles.filter(inTarget), changedFiles, deletedFiles, renameMap }, headIR: head.ir, headSources: head.sources,
+      baseSources: fullSource ? base?.sources : undefined,
       unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings, analysisStatus,
       runtimeBindingChanges: base && !reusedBaseAnalysis ? resolvedRuntimeBindingDeltas(base.ir, head.ir, scope.renameMap) : [],
-      policy: { config: head.config, expired: head.expired }, compilerInputs: head.compilerInputs, contextRequest: prepareContextRequest,
+      policy: { config: head.config, expired: head.expired }, compilerInputs: head.compilerInputs, contextRequest: prepareContextRequest, fullSource,
     });
   }
   result.durationMs = Math.round(performance.now() - started);

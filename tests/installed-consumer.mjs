@@ -207,7 +207,7 @@ try {
     try {
       const bundle = path.join(work, 'change.json');
       const step = (...args) => JSON.parse(run(process.execPath, [workflow, ...args], {
-        cwd: work, env: { ...fixtureEnv, TMPDIR: work, TMP: work, TEMP: work },
+        cwd: work, env: { ...fixtureEnv, SOLID_REVIEW_DIR: work, TMPDIR: work, TMP: work, TEMP: work },
       }).stdout);
       await fs.writeFile(bundle, risk.stdout);
       const started = step('--bundle', bundle, '--checker', 'a'.repeat(40));
@@ -234,7 +234,9 @@ try {
       assert.equal(step('--resume', folder).stage, 'verify');
       const verification = json('verify.json');
       Object.assign(verification.decisions[0], {
-        verifier: 'concurrency-verifier', verdict: 'verified',
+        verifier: 'concurrency-verifier',
+        observed: 'collect() writes module-level total before awaiting wait, then returns total.',
+        verdict: 'verified',
         note: 'A writes 1 then suspends. B writes 2 before A resumes and reads 2.',
       });
       await fs.writeFile(path.join(folder, 'verify.json'), JSON.stringify(verification));

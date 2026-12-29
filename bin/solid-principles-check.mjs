@@ -42,6 +42,7 @@ Options:
   --json-out <file>       Also write JSON report to file
   --prepare-out <file>    Also write the source-bearing bundle for the external skill
   --context <file>        Request bounded source ranges for prepare from a prior snapshot
+  --full-source           Include full snapshot-consistent source and local context in prepare
   --fail-on <mode>        Threshold: none | error | warning (default: config or none)
                           check exits 1 on breach. prepare records the breach but exits
                           0 on successful preparation. Required gaps exit 2 for both.
@@ -134,7 +135,7 @@ async function writeReports(viewResult, machineResult, primaryFormat, values, pr
 
 const COMMAND_OPTIONS = {
   check: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'help']),
-  prepare: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'fail-on', 'out', 'context', 'help']),
+  prepare: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'fail-on', 'out', 'context', 'full-source', 'help']),
   init: new Set(['target', 'force', 'help']),
   explain: new Set(['help']),
   rules: new Set(['help']),
@@ -172,6 +173,7 @@ function parseCliArgs() {
       'json-out': { type: 'string' },
       'prepare-out': { type: 'string' },
       context: { type: 'string' },
+      'full-source': { type: 'boolean', default: false },
       'fail-on': { type: 'string' },
       tier: { type: 'string' },
       principle: { type: 'string' },
@@ -222,6 +224,11 @@ async function runAnalysisCommand(command, values) {
   }
 
   const isPrepare = command === 'prepare';
+  if (values['full-source'] && values.context !== undefined) {
+    process.stderr.write('Cannot combine --full-source with --context. Full-source preparation already includes local context.\n');
+    process.exitCode = 2;
+    return;
+  }
   let prepareContextRequest;
   if (values.context !== undefined) {
     if (values.out && path.resolve(values.out) === path.resolve(values.context)) throw new Error('Context request and report paths must differ.');
@@ -236,6 +243,7 @@ async function runAnalysisCommand(command, values) {
     configPath: values.config ?? null,
     failOn: values['fail-on'],
     includePrepareContext: isPrepare || Boolean(values['prepare-out']),
+    fullSource: Boolean(values['full-source']),
     prepareContextRequest,
   };
 

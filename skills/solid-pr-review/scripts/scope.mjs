@@ -70,13 +70,15 @@ function validateBundle(bundle) {
 export function primaryAnchor(entry, line) {
   if (!Number.isSafeInteger(line) || line < 1 ||
       !entry?.sourceLines.some(row => row.line === line && row.text.trim())) return null;
-  if (entry.bindingLines?.includes(line)) return 'affected';
   if (entry.sourceKind === 'snapshot') return 'snapshot';
+  if (entry.sourceKind === 'changed') {
+    const contains = range => range.start <= line && line <= range.end;
+    if (entry.changeRanges.some(contains)) return 'changed';
+    if (entry.deletionRanges?.some(range => range.start === line || range.end === line)) return 'deletion';
+  }
+  if (entry.bindingLines?.includes(line)) return 'affected';
   if (entry.sourceKind === 'affected' && entry.affectedLines?.includes(line)) return 'affected';
-  if (entry.sourceKind !== 'changed') return null;
-  const contains = range => range.start <= line && line <= range.end;
-  if (entry.changeRanges.some(contains)) return 'changed';
-  return entry.deletionRanges?.some(range => range.start === line || range.end === line) ? 'deletion' : null;
+  return null;
 }
 
 function checkDepartures(list, context) {

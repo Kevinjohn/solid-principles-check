@@ -23,6 +23,7 @@ export async function checkSolid(options = {}) {
     configPath: options.configPath ?? null,
     failOnOverride: options.failOn,
     includePrepareContext: Boolean(options.includePrepareContext),
+    fullSource: Boolean(options.fullSource),
     prepareContextRequest: options.prepareContextRequest,
     evaluatedAt: options.evaluatedAt,
     baseEvaluatedAt: options.baseEvaluatedAt,

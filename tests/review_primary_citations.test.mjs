@@ -88,7 +88,8 @@ async function exercise({ root, project }, { file, line, rule, kind, unrelated, 
   const verification = await read(verifyFile);
   assert.equal(verification.decisions.length, 1);
   Object.assign(verification.decisions[0], {
-    verifier: 'independent', verdict: 'verified', note: 'The supplied source supports the consequence.',
+    verifier: 'independent', observed: 'The cited code line exhibits the reported dependency or state.',
+    verdict: 'verified', note: 'The supplied source supports the consequence.',
   });
   await write(verifyFile, verification);
   ok('build');
