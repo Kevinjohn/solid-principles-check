@@ -64,9 +64,11 @@ export function previousEntries(previous) {
     'Invalid previous history');
   const keys = new Set();
   for (const entry of history.records) {
-    record(entry, ['key', 'ruleId', 'file', 'line', 'anchor', 'verdict', 'state', 'reason', 'origin', 'resolution', 'harm', 'correction', 'evidenceHash', 'previouslyVerified'], 'history entry');
+    record(entry, ['key', 'ruleId', 'file', 'line', 'anchor', 'verdict', 'state', 'reason', 'origin', 'resolution', 'harm', 'correction', 'evidenceHash', 'latestEvidenceHash', 'anchorCount', 'previouslyVerified'], 'history entry');
     requireThat(typeof entry.key === 'string' && entry.key.startsWith(entry.ruleId + '-') && /^SOLID-[A-Z]\d{2}-[a-f0-9]{24}$/.test(entry.key) &&
       !keys.has(entry.key) && (entry.evidenceHash === null || hex(entry.evidenceHash)) &&
+      (entry.latestEvidenceHash === undefined || hex(entry.latestEvidenceHash)) &&
+      (entry.anchorCount === undefined || (Number.isSafeInteger(entry.anchorCount) && entry.anchorCount >= 0)) &&
       (entry.previouslyVerified === undefined || entry.previouslyVerified === true) &&
       assessments.includes(entry.ruleId) && validPath(entry.file) &&
       Number.isSafeInteger(entry.line) && entry.line > 0 && hex(entry.anchor) &&
@@ -77,6 +79,7 @@ export function previousEntries(previous) {
     words(entry.correction, 'history correction');
     checkOrigin(entry.origin);
     if (entry.state === 'resolved') {
+      requireThat(entry.verdict === 'verified' || entry.previouslyVerified === true, 'Invalid previous resolution');
       record(entry.resolution, ['reviewer', 'reason', 'citations'], 'resolution evidence');
       words(entry.resolution.reviewer, 'resolution reviewer');
       words(entry.resolution.reason, 'resolution reason');
@@ -130,18 +133,34 @@ function sourceIndex(source) {
   return { lines: [...new Set(lines.values())], boundaries, excerpt: digest(source.sourceLines) };
 }
 
-function changedSinceReview(previous, entry, origin, source, primary, anchor) {
-  const prior = previous.history?.sources?.[entry.evidenceHash];
-  // Reports predating line indexes stored the excerpt digest directly.
-  if (!entry.evidenceHash || digest(source.sourceLines) === (prior?.excerpt ?? entry.evidenceHash)) return false;
-  // For a direct successor, Git already compared against the reviewed head.
-  if (entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit) return true;
+function changedAgainstIndex(prior, expectedHash, source, primary, anchor, isDirectSuccessor) {
+  if (!expectedHash || digest(source.sourceLines) === (prior?.excerpt ?? expectedHash)) return false;
+  if (isDirectSuccessor) return true;
   if (!Array.isArray(prior?.lines) || !prior.lines.every(hex) ||
-      !Array.isArray(prior.boundaries) || !prior.boundaries.every(hex) || digest(prior) !== entry.evidenceHash) return false;
+      !Array.isArray(prior.boundaries) || !prior.boundaries.every(hex) || digest(prior) !== expectedHash) return false;
   if (anchor !== 'deletion') return !prior.lines.includes(anchorOf(primary.text));
   const current = sourceIndex(source);
   return source.deletionRanges.some(({ start, end }, i) =>
     (start === primary.line || end === primary.line) && !prior.boundaries.includes(current.boundaries[i]));
+}
+
+function changedSinceReview(previous, entry, origin, source, primary, anchor) {
+  const isDirectSuccessor = Boolean(entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit);
+  const prior = previous.history?.sources?.[entry.evidenceHash];
+  if (!changedAgainstIndex(prior, entry.evidenceHash, source, primary, anchor, isDirectSuccessor)) return false;
+  if (entry.latestEvidenceHash) {
+    const latest = previous.history?.sources?.[entry.latestEvidenceHash];
+    if (!changedAgainstIndex(latest, entry.latestEvidenceHash, source, primary, anchor, false)) return false;
+  }
+  return true;
+}
+
+function currentFileFor(entry, origin, context) {
+  if (entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit) {
+    const renamed = Object.entries(context.renamedFiles ?? {}).filter(([, from]) => from === entry.file);
+    if (renamed.length === 1) return renamed[0][0];
+  }
+  return entry.file;
 }
 
 function passesFile(assessment, file) {
@@ -164,9 +183,7 @@ function confirmations(value, previous, scope, review, origin, entries, omission
     requireThat(entry && !result.has(row.key), 'Unknown or duplicate resolution key');
     words(row.reviewer, 'resolution reviewer');
     words(row.reason, 'resolution reason');
-    const renamed = entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit
-      ? Object.entries(scope.context.renamedFiles ?? {}).filter(([, from]) => from === entry.file) : [];
-    const file = renamed.length === 1 ? renamed[0][0] : entry.file;
+    const file = currentFileFor(entry, origin, scope.context);
     const group = scope.groups.find(g => g.files.includes(file));
     const reviewGroup = review.groups.find(g => g.name === group?.name);
     const assessment = reviewGroup?.items.find(i => i.id === entry.ruleId);
@@ -192,12 +209,29 @@ function confirmations(value, previous, scope, review, origin, entries, omission
 
 export function validateResolutions(resolutions, previous, scope, review, omissions) {
   const entries = previousEntries(previous);
-  return confirmations(resolutions, previous, scope, review, originOfScope(scope), entries, omissions);
+  const origin = originOfScope(scope);
+  const confirmed = confirmations(resolutions, previous, scope, review, origin, entries, omissions);
+  if (!confirmed.size) return confirmed;
+  const draftCandidates = review.groups.flatMap(group => group.items.flatMap(item =>
+    (item.candidates ?? []).map(candidate => location({ ruleId: item.id, verdict: 'pending', ...candidate }))));
+  const possible = draftCandidates.map(candidate => matchesFor(candidate, entries, origin, scope.context));
+  for (const [index, candidate] of draftCandidates.entries()) {
+    const matches = possible[index];
+    const prior = uniquePriorMatch(matches, possible, candidate, origin, scope.context);
+    if (prior) requireThat(!confirmed.has(prior.key), 'A persisting finding cannot be resolved');
+  }
+  for (const entry of entries) {
+    if (confirmed.has(entry.key) && possible.some(list => list.includes(entry))) {
+      requireThat(false, 'An ambiguous finding cannot be resolved');
+    }
+  }
+  return confirmed;
 }
 
-function sameClaim(entry, item) {
+function sameClaim(entry, item, origin, context) {
   const citation = item.citations[0];
-  return entry.ruleId === item.ruleId && entry.harm === item.harm && entry.file === citation.file &&
+  return entry.ruleId === item.ruleId && entry.harm === item.harm &&
+    currentFileFor(entry, origin, context) === citation.file &&
     entry.anchor === anchorOf(citation.text) && entry.line === citation.line;
 }
 
@@ -205,9 +239,7 @@ function matchesFor(candidate, entries, origin, context) {
   const matches = entries.filter(entry => {
     if (!lineage(entry.origin, origin) || entry.ruleId !== candidate.ruleId || entry.anchor !== candidate.anchor) return false;
     if (entry.origin.snapshotId === origin.snapshotId && entry.line !== candidate.line) return false;
-    if (entry.file === candidate.file) return true;
-    return Boolean(entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit &&
-      context.renamedFiles?.[candidate.file] === entry.file);
+    return currentFileFor(entry, origin, context) === candidate.file;
   });
   const exact = matches.filter(entry => entry.origin.snapshotId === origin.snapshotId && entry.line === candidate.line);
   if (!exact.length) return matches;
@@ -218,9 +250,20 @@ function matchesFor(candidate, entries, origin, context) {
   return active.length ? active : located;
 }
 
-function anchorOccurrences(context, candidate) {
-  const lines = context.changedContext[candidate.file]?.sourceLines ?? [];
-  return lines.filter(row => anchorOf(row.text) === candidate.anchor).length;
+function anchorOccurrences(context, file, anchor) {
+  const entry = context.changedContext[file];
+  if (!entry) return 0;
+  if (entry.omittedLines > 0) return 0;
+  return entry.sourceLines.filter(row => anchorOf(row.text) === anchor).length;
+}
+
+function uniquePriorMatch(matches, possible, candidate, origin, context) {
+  const uniqueMatch = matches.length === 1 && possible.filter(list => list.includes(matches[0])).length === 1
+    ? matches[0] : null;
+  if (!uniqueMatch) return null;
+  if (uniqueMatch.origin.snapshotId === origin.snapshotId) return uniqueMatch;
+  const priorUnique = uniqueMatch.anchorCount === undefined || uniqueMatch.anchorCount === 1;
+  return priorUnique && anchorOccurrences(context, candidate.file, candidate.anchor) === 1 ? uniqueMatch : null;
 }
 
 export function reconcile(report, scope, { previous = null, resolutions = null }, omissions) {
@@ -237,11 +280,7 @@ export function reconcile(report, scope, { previous = null, resolutions = null }
   const possible = candidates.map(candidate => matchesFor(candidate, entries, origin, scope.context));
   for (const [index, candidate] of candidates.entries()) {
     const matches = possible[index];
-    const uniqueMatch = matches.length === 1 && possible.filter(list => list.includes(matches[0])).length === 1
-      ? matches[0] : null;
-    const prior = uniqueMatch &&
-      (uniqueMatch.origin.snapshotId === origin.snapshotId || anchorOccurrences(scope.context, candidate) === 1)
-      ? uniqueMatch : null;
+    const prior = uniquePriorMatch(matches, possible, candidate, origin, scope.context);
     if (prior) matched.add(prior.key);
     let key = prior?.key ?? makeKey(candidate, origin.projectId);
     let occurrence = 0;
@@ -254,18 +293,24 @@ export function reconcile(report, scope, { previous = null, resolutions = null }
       const idx = sourceIndex(source);
       const complete = !limited(omissions, candidate.file) && scope.bundle.analysisStatus === 'complete' &&
         source.sourceKind !== 'affected';
-      const hash = complete ? digest(idx) : idx.excerpt;
+      const idxHash = digest(idx);
+      const hash = complete ? idxHash : idx.excerpt;
       if (complete) sources[hash] = idx;
-      evidenceByFile.set(candidate.file, { hash, complete });
+      evidenceByFile.set(candidate.file, { hash, idxHash, idx, complete });
     }
     const fileEvidence = evidenceByFile.get(candidate.file);
     const priorSource = prior?.evidenceHash ? previous?.history?.sources?.[prior.evidenceHash] : null;
     const keepPriorEvidence = !fileEvidence.complete && Boolean(priorSource);
     const evidenceHash = keepPriorEvidence ? prior.evidenceHash : fileEvidence.hash;
-    if (keepPriorEvidence) sources[prior.evidenceHash] = priorSource;
+    if (keepPriorEvidence) {
+      sources[prior.evidenceHash] = priorSource;
+      sources[fileEvidence.idxHash] = fileEvidence.idx;
+    }
     const previouslyVerified = candidate.verdict !== 'verified' &&
       Boolean(prior && (prior.verdict === 'verified' || prior.previouslyVerified));
-    records.push({ ...candidate, key, evidenceHash,
+    const count = anchorOccurrences(scope.context, candidate.file, candidate.anchor);
+    records.push({ ...candidate, key, evidenceHash, anchorCount: count,
+      ...(keepPriorEvidence ? { latestEvidenceHash: fileEvidence.idxHash } : {}),
       ...(previouslyVerified ? { previouslyVerified: true } : {}),
       state: prior ? 'persisting' : 'new',
       reason: prior ? 'Matched the same source anchor.' : 'No unambiguous previous match.', origin });
@@ -279,10 +324,14 @@ export function reconcile(report, scope, { previous = null, resolutions = null }
     const confirmation = confirmationsByKey.get(entry.key);
     const ambiguous = possible.some(list => list.includes(entry));
     requireThat(!confirmation || !ambiguous, 'An ambiguous finding cannot be resolved');
+    const currentFile = currentFileFor(entry, origin, scope.context);
     const dismissedMatch = lineage(entry.origin, origin) && !ambiguous
-      ? report.dismissed.filter(item => sameClaim(entry, item)) : [];
-    if (entry.verdict === 'pending' && !entry.previouslyVerified &&
-        dismissedMatch.length === 1 && entries.filter(other => sameClaim(other, dismissedMatch[0])).length === 1) {
+      ? report.dismissed.filter(item => sameClaim(entry, item, origin, scope.context)) : [];
+    const dismissalUnique = entry.origin.snapshotId === origin.snapshotId ||
+      ((entry.anchorCount === undefined || entry.anchorCount === 1) &&
+        anchorOccurrences(scope.context, currentFile, entry.anchor) === 1);
+    if (entry.verdict === 'pending' && !entry.previouslyVerified && dismissalUnique &&
+        dismissedMatch.length === 1 && entries.filter(other => sameClaim(other, dismissedMatch[0], origin, scope.context)).length === 1) {
       dismissedMatch[0].key = entry.key;
       records.push({ ...entry, state: 'dismissed', reason: dismissedMatch[0].note });
       continue;
@@ -290,9 +339,9 @@ export function reconcile(report, scope, { previous = null, resolutions = null }
     if (!confirmation && entry.evidenceHash && previous.history?.sources?.[entry.evidenceHash]) {
       sources[entry.evidenceHash] = previous.history.sources[entry.evidenceHash];
     }
-    const renamed = entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit
-      ? Object.entries(scope.context.renamedFiles ?? {}).filter(([, from]) => from === entry.file) : [];
-    const currentFile = renamed.length === 1 ? renamed[0][0] : entry.file;
+    if (!confirmation && entry.latestEvidenceHash && previous.history?.sources?.[entry.latestEvidenceHash]) {
+      sources[entry.latestEvidenceHash] = previous.history.sources[entry.latestEvidenceHash];
+    }
     const reason = confirmation?.reason ?? (ambiguous ? 'Source anchor is ambiguous.'
       : !lineage(entry.origin, origin) ? 'Project, scope or revision lineage differs.'
       : !Object.hasOwn(scope.context.changedContext, currentFile) ? 'Previous file is missing or outside the supplied review.'

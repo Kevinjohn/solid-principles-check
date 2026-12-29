@@ -62,6 +62,7 @@ function availableFiles(scope, headIR, headSources, production, affected, { full
   for (const file of roots) {
     for (const imp of headIR.byPath.get(file)?.imports ?? []) {
       if (imp.resolvedPath && eligible(imp.resolvedPath)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
+      if (imp.declarationPath && eligible(imp.declarationPath)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
     }
   }
   const importers = new Map();
@@ -92,7 +93,10 @@ function availableFiles(scope, headIR, headSources, production, affected, { full
       }
     }
   }
-  candidates.sort((a, b) => a.file.localeCompare(b.file) || a.relation.localeCompare(b.relation) || a.via.localeCompare(b.via));
+  const relationOrder = { import: 0, caller: 1, test: 2 };
+  candidates.sort((a, b) =>
+    (fullSource ? (relationOrder[a.relation] ?? 9) - (relationOrder[b.relation] ?? 9) : 0) ||
+    a.file.localeCompare(b.file) || a.relation.localeCompare(b.relation) || a.via.localeCompare(b.via));
   for (const candidate of candidates) if (!entries.has(candidate.file)) entries.set(candidate.file, candidate);
   const all = [...entries.values()];
   if (fullSource) return { availableContext: all, omittedContextFiles: 0, roots };
@@ -168,7 +172,8 @@ export function buildReviewExpansion({ scope, headIR, headSources, production, a
   const { availableContext, omittedContextFiles, roots } = availableFiles(scope, headIR, headSources, production, affected, { fullSource });
   if (fullSource && request === undefined) {
     const { additionalContext, omittedSupportingFiles } = buildLocalSupportingContext(availableContext, roots, headSources);
-    return { snapshotId: id, availableContext, omittedContextFiles: omittedContextFiles + omittedSupportingFiles,
+    return { snapshotId: id, availableContext, omittedContextFiles,
+      ...(omittedSupportingFiles && { omittedSupportingFiles }),
       ...(additionalContext && { additionalContext }) };
   }
   if (request !== undefined && analysisStatus !== 'complete') throw new Error('Invalid context request: preparation is incomplete or unsupported.');

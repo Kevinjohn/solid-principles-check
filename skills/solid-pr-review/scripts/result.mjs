@@ -30,6 +30,7 @@ export function limits({ bundle, context }) {
     }
   }
   if (context.omittedContextFiles) omissions.push({ reason: 'additional paths omitted', count: context.omittedContextFiles });
+  if (context.omittedSupportingFiles) omissions.push({ reason: 'supporting context omitted', count: context.omittedSupportingFiles });
   return omissions;
 }
 
@@ -68,7 +69,8 @@ export function assemble(scope, review, reviewHash, decisions, options = {}) {
   report.summary.carriedPending = openCarriedPending;
   report.summary.carriedVerified = openCarriedVerified;
   if (review.groups.length > 0) {
-    const cleanComplete = bundle.analysisStatus === 'complete' && !omissions.length &&
+    const limitingOmissions = omissions.filter(item => item.required !== false);
+    const cleanComplete = bundle.analysisStatus === 'complete' && !limitingOmissions.length &&
       !summary.pending && !summary.unclear && !openCarriedPending && !openCarriedVerified;
     report.status = cleanComplete
       ? (evidenceMode === 'full-local' ? 'reviewed complete local snapshot' : 'reviewed supplied excerpts')
@@ -84,7 +86,7 @@ const literal = value => String(value)
   .replace(/^( {0,3})([#=+\-]|\d{1,9}[.)](?=\s))/, (_, spaces, marker) =>
     spaces + marker.slice(0, -1) + '\\' + marker.at(-1));
 
-const cell = value => literal(value).replace(/\|/g, '\\|');
+const cell = value => literal(value);
 
 function codeSpan(value) {
   const clean = String(value ?? '').replace(/[\p{Cc}\p{Cf}]/gu, ' ');
@@ -99,11 +101,20 @@ function reconciledStatus(group, item, allDecisions) {
   if (!['fail', 'departure'].includes(item.status)) return item.status;
   const related = allDecisions.filter(d => d.group === group.name && d.ruleId === item.id);
   if (!related.length) return item.status;
-  const verified = related.filter(d => d.verdict === 'verified').length;
-  const pending = related.filter(d => d.verdict === 'pending').length;
-  const disproved = related.filter(d => d.verdict === 'disproved').length;
-  if (verified > 0) return `${item.status} (${verified} verified${pending ? `, ${pending} pending` : ''})`;
-  if (pending > 0) return `pending (${pending} pending${disproved ? `, ${disproved} disproved` : ''})`;
+  const verified = related.filter(d => d.verdict === 'verified');
+  const pending = related.filter(d => d.verdict === 'pending');
+  const disproved = related.filter(d => d.verdict === 'disproved');
+  const parts = [
+    verified.length ? `${verified.length} verified` : null,
+    pending.length ? `${pending.length} pending` : null,
+    disproved.length ? `${disproved.length} disproved` : null,
+  ].filter(Boolean).join(', ');
+  if (verified.length > 0) {
+    const surviving = [...verified, ...pending];
+    const allDepartures = surviving.every(d => d.departureId !== undefined);
+    return `${allDepartures ? 'departure' : 'fail'} (${parts})`;
+  }
+  if (pending.length > 0) return `pending (${parts})`;
   return 'pass (disproved in verification)';
 }
 

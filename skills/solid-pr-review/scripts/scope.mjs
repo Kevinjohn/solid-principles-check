@@ -41,23 +41,48 @@ function partition(context) {
   }));
 }
 
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function validSourceLines(rows, requireNonEmpty = false) {
+  return Array.isArray(rows) && (!requireNonEmpty || rows.length > 0) &&
+    rows.every(row => isPlainObject(row) && Number.isSafeInteger(row.line) && row.line > 0 && typeof row.text === 'string');
+}
+
+function validateContextMap(map, label, { requireNonEmpty = false, requireRanges = false } = {}) {
+  if (map === undefined) return;
+  requireThat(isPlainObject(map), 'Invalid ' + label + ' in preparation bundle');
+  for (const [file, entry] of Object.entries(map)) {
+    requireThat(typeof file === 'string' && file.length > 0 && isPlainObject(entry) &&
+      validSourceLines(entry.sourceLines, requireNonEmpty) &&
+      (!requireRanges || Array.isArray(entry.ranges)),
+    'Invalid ' + label + ' entry for ' + file);
+  }
+}
+
 function validateBundle(bundle) {
   const context = bundle.prepareContext;
   requireThat(bundle.tool === 'solid-principles-check' && bundle.reportType === 'preparation' &&
     [bundle, context, bundle.reviewPolicy].every(part => part?.schemaVersion === '1.0') &&
     typeof bundle.reviewPolicy.hasLayerPolicy === 'boolean' && /^[a-f0-9]{64}$/.test(context.snapshotId) &&
+    (context.evidenceMode === undefined || ['bounded', 'full-local'].includes(context.evidenceMode)) &&
     ['complete', 'unsupported', 'incomplete'].includes(bundle.analysisStatus) &&
     Number.isInteger(bundle.exitCode) && typeof bundle.shouldFail === 'boolean' &&
     Array.isArray(bundle.coverage?.omissions) && Array.isArray(bundle.coverage?.unsupportedCodeFiles) &&
-    Array.isArray(context.omittedFiles) && context.changedContext && !Array.isArray(context.changedContext),
+    Array.isArray(context.omittedFiles) && isPlainObject(context.changedContext),
   'Expected a compatible preparation bundle from the pinned checker');
+  validateContextMap(context.changedContext, 'changedContext', { requireNonEmpty: true });
+  validateContextMap(context.additionalContext, 'additionalContext', { requireRanges: true });
+  validateContextMap(context.deletedContext, 'deletedContext');
   const mode = context.recommendedReviewMode;
   const count = Object.keys(context.changedContext).length;
+  const hasDeleted = Boolean(context.deletedContext && Object.keys(context.deletedContext).length > 0);
   const expected = bundle.analysisStatus !== 'complete' ? 'skip-' + bundle.analysisStatus
     : count > 15 ? 'sharded-by-subsystem' : count ? 'single-pass'
-    : context.omittedFiles.length ? 'skip-no-source' : 'skip-clean';
+    : context.omittedFiles.length || hasDeleted ? 'skip-no-source' : 'skip-clean';
   requireThat(mode === expected && (mode !== 'skip-clean' ||
-    (!context.changedProductionCodeCount && !bundle.findings.length)), 'Inconsistent preparation mode');
+    (!context.changedProductionCodeCount && !bundle.findings.length && !hasDeleted)), 'Inconsistent preparation mode');
   for (const list of [bundle.findings, bundle.suppressed, bundle.resolved]) {
     requireThat(Array.isArray(list) && list.every(item => mechanical.includes(item.ruleId)), 'Invalid mechanical evidence');
   }

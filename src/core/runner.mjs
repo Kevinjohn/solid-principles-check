@@ -132,17 +132,41 @@ function selectionFor(snapshot) {
 function importBindings(ir, file) {
   return (ir.byPath.get(file)?.imports ?? [])
     .map(item => ({ line: item.line, specifier: item.specifier, isEmitted: Boolean(item.isEmitted && !item.isTypeOnly),
-      bindings: [...(item.bindings ?? [])].sort(), resolvedPath: item.resolvedPath ?? null }))
+      bindings: [...(item.bindings ?? [])].sort(), resolvedPath: item.resolvedPath ?? null,
+      externalTarget: item.externalTarget ?? item.installedPackage ?? item.externalPackage ?? null }))
     .sort((a, b) => a.line - b.line || a.specifier.localeCompare(b.specifier));
 }
 
-function takePreviousBinding(list, line) {
-  if (!list?.length) return undefined;
-  let index = list.findIndex(item => item.isEmitted && item.line === line);
-  if (index === -1) index = list.findIndex(item => item.isEmitted);
-  if (index === -1) index = list.findIndex(item => item.line === line);
-  if (index === -1) index = 0;
-  return list.splice(index, 1)[0];
+function bindingTarget(item, renameMap) {
+  if (item.resolvedPath) return 'local:' + (renameMap ? (renameMap.get(item.resolvedPath) ?? item.resolvedPath) : item.resolvedPath);
+  return item.externalTarget ? 'ext:' + item.externalTarget : null;
+}
+
+function matchPreviousBindings(previous, next) {
+  const buckets = new Map();
+  for (const item of previous) {
+    const key = JSON.stringify([item.specifier, item.bindings]);
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(item);
+  }
+  const matched = new Array(next.length).fill(undefined);
+  // First pass: bind exact-line occurrences so duplicate specifiers/re-exports never steal each other's line.
+  for (let i = 0; i < next.length; i++) {
+    const list = buckets.get(JSON.stringify([next[i].specifier, next[i].bindings]));
+    if (!list?.length) continue;
+    const exact = list.findIndex(item => item.line === next[i].line);
+    if (exact !== -1) matched[i] = list.splice(exact, 1)[0];
+  }
+  // Second pass: pair remaining moved occurrences, preferring already-emitted imports first.
+  for (let i = 0; i < next.length; i++) {
+    if (matched[i] !== undefined) continue;
+    const list = buckets.get(JSON.stringify([next[i].specifier, next[i].bindings]));
+    if (!list?.length) continue;
+    let index = list.findIndex(item => item.isEmitted);
+    if (index === -1) index = 0;
+    matched[i] = list.splice(index, 1)[0];
+  }
+  return matched;
 }
 
 function resolvedRuntimeBindingDeltas(baseIR, headIR, renameMap = new Map()) {
@@ -152,26 +176,21 @@ function resolvedRuntimeBindingDeltas(baseIR, headIR, renameMap = new Map()) {
     if (!baseIR.byPath.has(oldFile)) continue;
     const previous = importBindings(baseIR, oldFile);
     const next = importBindings(headIR, file).filter(item => item.isEmitted);
-    const buckets = new Map();
-    for (const item of previous) {
-      const key = JSON.stringify([item.specifier, item.bindings]);
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(item);
-    }
-    for (const item of next) {
-      const key = JSON.stringify([item.specifier, item.bindings]);
-      const old = takePreviousBinding(buckets.get(key), item.line);
+    const matched = matchPreviousBindings(previous, next);
+    for (let i = 0; i < next.length; i++) {
+      const item = next[i];
+      const old = matched[i];
       if (!old) continue;
       if (!old.isEmitted) {
         result.push({ file, line: item.line, specifier: item.specifier,
           before: null, after: item.resolvedPath });
         continue;
       }
-      const previousTarget = old.resolvedPath;
-      const currentTarget = renameMap.get(item.resolvedPath) ?? item.resolvedPath;
-      if (previousTarget === currentTarget) continue;
+      if (bindingTarget(old) === bindingTarget(item, renameMap)) continue;
       result.push({ file, line: item.line, specifier: item.specifier,
-        before: old.resolvedPath, after: item.resolvedPath });
+        before: old.resolvedPath, after: item.resolvedPath,
+        ...(old.externalTarget && { beforeExternal: old.externalTarget }),
+        ...(item.externalTarget && { afterExternal: item.externalTarget }) });
     }
   }
   return result.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.specifier.localeCompare(b.specifier));
@@ -260,6 +279,9 @@ export async function runSolidCheck({
   }
   if (fullSource && !includePrepareContext) {
     throw new Error('fullSource requires includePrepareContext.');
+  }
+  if (fullSource && prepareContextRequest !== undefined) {
+    throw new Error('Cannot combine fullSource with prepareContextRequest.');
   }
   const started = performance.now();
   const { head, base, scope } = await loadSnapshots({

@@ -2,6 +2,20 @@ import ts from 'typescript';
 import { getLineNumber, unwrapTypeExprs } from './ast_utils.mjs';
 import { createSnapshotProject } from './project.mjs';
 
+export function staticMemberName(nameNode, sourceFile) {
+  if (!nameNode) return null;
+  if (ts.isIdentifier(nameNode) || ts.isPrivateIdentifier(nameNode) || ts.isStringLiteral(nameNode) || ts.isNumericLiteral(nameNode)) {
+    return nameNode.text;
+  }
+  if (ts.isComputedPropertyName(nameNode)) {
+    const expr = unwrapTypeExprs(nameNode.expression);
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr) || ts.isNumericLiteral(expr)) {
+      return expr.text;
+    }
+  }
+  return nameNode.getText(sourceFile);
+}
+
 export function isCallableProperty(node, checker) {
   if (!ts.isPropertyDeclaration(node)) return false;
   const initializer = node.initializer && unwrapTypeExprs(node.initializer);
@@ -20,12 +34,16 @@ function parseTs2416BaseType(messageText) {
 
 function isOwnMemberCompatible(checker, own, memberType) {
   try {
+    if (ts.isSetAccessorDeclaration(own)) {
+      const param = own.parameters?.[0];
+      if (!param) return false;
+      const paramType = checker.getTypeAtLocation(param);
+      return checker.isTypeAssignableTo(paramType, memberType) && checker.isTypeAssignableTo(memberType, paramType);
+    }
     const ownType = ts.isMethodDeclaration(own) && own.symbol
       ? checker.getTypeOfSymbolAtLocation(own.symbol, own)
       : checker.getTypeAtLocation(own);
-    return ts.isSetAccessorDeclaration(own)
-      ? checker.isTypeAssignableTo(memberType, ownType)
-      : checker.isTypeAssignableTo(ownType, memberType);
+    return checker.isTypeAssignableTo(ownType, memberType);
   } catch {
     return false;
   }
@@ -69,7 +87,8 @@ export function extractContractEvidence(node, ctx) {
     }
     const nameStart = memberNode.name.getStart(ctx.sourceFile);
     const directive = ctx.allComments.find((comment) =>
-      comment.pos >= memberNode.getFullStart() && comment.end <= nameStart && /^\s*\/\/\s*@ts-(?:expect-error|ignore)\b/u.test(comment.text),
+      comment.pos >= memberNode.getFullStart() && comment.end <= nameStart &&
+      /^\s*(?:\/\/|\/\*)\s*@ts-(?:expect-error|ignore)\b/u.test(comment.text),
     );
     if (!directive) {
       diagnosticCache.set(memberNode, diagnostics);
@@ -205,7 +224,7 @@ export function extractContractEvidence(node, ctx) {
         const memberType = checker.getTypeOfSymbolAtLocation(member, declaration);
         const callable = checker.getSignaturesOfType(memberType, ts.SignatureKind.Call).length > 0;
         const ownDeclarations = node.members.filter((candidate) =>
-          candidate.name?.getText(ctx.sourceFile) === member.getName() &&
+          staticMemberName(candidate.name, ctx.sourceFile) === member.getName() &&
           !candidate.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) &&
           (ts.isMethodDeclaration(candidate) || ts.isGetAccessorDeclaration(candidate) ||
             ts.isSetAccessorDeclaration(candidate) || isCallableProperty(candidate, checker)),

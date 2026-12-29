@@ -295,3 +295,30 @@ test('config-only transition from type-erased to runtime-emitted import surfaces
     },
   });
 });
+
+test('duplicate specifier bindings match exact lines and external package imports redirects surface for review', async t => {
+  // Duplicate specifier: line 1 erased -> emitted while line 2 stays emitted; line 1 must be reported.
+  const dup = await fixture(t, {
+    'tsconfig.json': JSON.stringify({ compilerOptions: { verbatimModuleSyntax: false } }),
+    'src/dep.ts': 'export interface Dep { id: string }\nexport const live = 1;\n',
+    'src/app.ts': "import { Dep } from './dep';\nimport { live } from './dep';\nexport const run = (d: Dep) => d.id + live;\n",
+  });
+  await dup.put('tsconfig.json', JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }));
+  const dupPrepared = await checkSolid({ repoRoot: dup.project, includePrepareContext: true });
+  assert.ok(dupPrepared.prepareContext.runtimeBindingChanges.some(c =>
+    c.file === 'src/app.ts' && c.line === 1 && c.before === null && c.after === 'src/dep.ts'));
+  assert.ok(!dupPrepared.prepareContext.runtimeBindingChanges.some(c => c.line === 2));
+
+  // External subpath import (`#db`) redirected from one external package to another.
+  const ext = await fixture(t, {
+    'package.json': JSON.stringify({ name: 'demo', imports: { '#db': 'pg' } }),
+    'src/app.ts': "import db from '#db';\nexport const run = () => db;\n",
+  });
+  await ext.put('package.json', JSON.stringify({ name: 'demo', imports: { '#db': 'mysql2' } }));
+  const extPrepared = await checkSolid({ repoRoot: ext.project, includePrepareContext: true });
+  assert.equal(extPrepared.prepareContext.recommendedReviewMode, 'single-pass');
+  assert.ok(extPrepared.prepareContext.runtimeBindingChanges.some(c =>
+    c.file === 'src/app.ts' && c.line === 1 && c.specifier === '#db' &&
+    c.beforeExternal === 'pg' && c.afterExternal === 'mysql2'));
+  assert.ok(extPrepared.prepareContext.changedContext['src/app.ts'].bindingLines.includes(1));
+});

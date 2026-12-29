@@ -12,7 +12,7 @@ Clone this repository, install dependencies once, and symlink the skill into you
 
 ```sh
 pnpm install --frozen-lockfile
-ln -s "$(pwd)/skills/solid-pr-review" ~/.agents/skills/solid-pr-review
+mkdir -p ~/.agents/skills && ln -s "$(pwd)/skills/solid-pr-review" ~/.agents/skills/solid-pr-review
 ```
 
 Then ask your coding agent inside any TypeScript or JavaScript repository:
@@ -25,7 +25,7 @@ Then ask your coding agent inside any TypeScript or JavaScript repository:
 
 What the skill does:
 - **Read-only on your target repo:** stores runs in a durable private directory outside the repository (`~/.local/state/solid-principles-check/reviews/` or `--out DIR` / `SOLID_REVIEW_DIR`), so reports persist across reboots for `--previous` rechecks.
-- **Complete snapshot-consistent evidence:** local runs supply full source for every in-scope file plus direct imports, declarations, callers, related tests, and base deleted files from the exact snapshot (committed Git blobs for `--branch` / `--diff`, captured worktree for local edits / `--all`). Oversized folders are split into balanced groups of at most 15 files.
+- **Complete snapshot-consistent evidence:** local runs supply full source for every in-scope file plus direct imports, declarations, callers, related tests (capped at 200 supporting files / 2 MB, prioritized imports -> callers -> tests), and base deleted files (up to 50 files / 500 KB) from the exact snapshot (committed Git blobs for `--branch` / `--diff`, captured worktree for local edits / `--all`). Oversized folders are split into balanced groups of at most 15 files.
 - **Two-pass independent verification:** Pass 1 assesses all 12 contextual items ([rubrics.md](skills/solid-pr-review/rubrics.md), [cookbook.md](skills/solid-pr-review/cookbook.md)) with exact code citations. Pass 2 withholds the reviewer's identity and proposed correction, requires an independent factual observation of what the code does before judging, and records `verified`, `disproved`, or `pending`.
 - **Recheck continuity:** pass `--previous findings.json` after making fixes. Verified findings close only with a passing assessment and a cited new correction line; unassessed or ambiguous findings remain open.
 
@@ -113,6 +113,6 @@ pnpm run check:self
 pnpm run docs:rules
 ```
 
-The self-check scans this repository under [solid.config.json](solid.config.json).
+The self-check scans this repository under `solid.config.json`.
 
 [MIT license](LICENSE)
