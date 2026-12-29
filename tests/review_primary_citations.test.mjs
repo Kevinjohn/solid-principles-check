@@ -274,3 +274,23 @@ test('formatting-only alias configuration change with the same resolved binding 
   assert.deepEqual(prepared.prepareContext.runtimeBindingChanges, []);
   assert.equal(prepared.prepareContext.changedContext['src/domain/order.ts'], undefined);
 });
+
+test('config-only transition from type-erased to runtime-emitted import surfaces for review', async t => {
+  const f = await fixture(t, {
+    'tsconfig.json': JSON.stringify({ compilerOptions: { verbatimModuleSyntax: false } }),
+    'src/dep.ts': 'globalThis.__sideEffect = true;\nexport interface Dep { id: string }\n',
+    'src/domain/order.ts': "import { Dep } from '../dep';\nexport function idOf(dep: Dep) { return dep.id; }\n",
+  });
+  await f.put('tsconfig.json', JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }));
+  await exercise(f, {
+    file: 'src/domain/order.ts', line: 1, rule: 'SOLID-D06', kind: 'affected', unrelated: 2,
+    check: (prepared, entry) => {
+      assert.deepEqual(prepared.findings, []);
+      assert.equal(prepared.prepareContext.recommendedReviewMode, 'single-pass');
+      assert.ok(prepared.prepareContext.runtimeBindingChanges.some(change =>
+        change.file === 'src/domain/order.ts' && change.line === 1 &&
+        change.specifier === '../dep' && change.before === null && change.after === 'src/dep.ts'));
+      assert.ok(entry.bindingLines.includes(1));
+    },
+  });
+});

@@ -4,14 +4,15 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest, loadScope, requireThat } from './scope.mjs';
 import { checkReview, verifyDecisions } from './review.mjs';
-import { assemble, markdown, unclear } from './result.mjs';
+import { validateResolutions } from './history.mjs';
+import { assemble, limits, markdown, unclear } from './result.mjs';
 
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, value) => writeFileSync(file,
   typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 
 export function run([command, bundle, pin, directory, ...options], { resume = false, requireResolutions = false,
-  launcherResolutionHash } = {}) {
+  launcherResolutionHash, previousFile: launcherPreviousFile } = {}) {
   const usage = 'Usage: node report.mjs init|queue|build BUNDLE CHECKER_SHA RUN_DIRECTORY [DEPARTURES] [--previous FILE (build only)]';
   requireThat(['init', 'queue', 'build'].includes(command) && bundle && pin && directory, usage);
   let previousFile;
@@ -34,7 +35,15 @@ export function run([command, bundle, pin, directory, ...options], { resume = fa
   const review = read(reviewFile);
   const checked = checkReview(scope, review);
   if (command === 'queue') {
-    if (launcherResolutionHash !== undefined) checked.queue.resolutionHash = launcherResolutionHash;
+    if (launcherResolutionHash !== undefined) {
+      const resolutionsFile = join(directory, 'resolutions.json');
+      const previous = launcherPreviousFile ? read(launcherPreviousFile) : null;
+      const resolutions = existsSync(resolutionsFile) ? read(resolutionsFile) : null;
+      requireThat(previous && resolutions && launcherResolutionHash === digest(resolutions),
+        'Launcher resolution record changed or is missing. Restore the original resolutions.json or start a fresh run.');
+      validateResolutions(resolutions, previous, scope, review, limits(scope));
+      checked.queue.resolutionHash = launcherResolutionHash;
+    }
     return write(verificationFile, checked.queue);
   }
   const verification = read(verificationFile);

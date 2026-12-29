@@ -146,3 +146,49 @@ class Accessor extends Base {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('L02 attributes suppressed TS2416 to the violated interface across multiple contracts and same-named aliases', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-l02-multi-'));
+  try {
+    await fs.writeFile(path.join(root, 'good.ts'), 'export interface Port {\n  transform: (x: number) => string;\n}\n');
+    await fs.writeFile(path.join(root, 'bad.ts'), 'export interface Port {\n  transform: (x: string) => string;\n}\n');
+    await fs.writeFile(path.join(root, 'multi.ts'), `
+interface Good {
+  transform: (x: number) => string;
+}
+interface Bad {
+  transform: (x: string) => string;
+}
+const numeric = (value: number) => String(value);
+export class GoodOnly implements Good {
+  transform = numeric;
+}
+export class Impl implements Good, Bad {
+  // @ts-ignore
+  transform = numeric;
+}
+`);
+    await fs.writeFile(path.join(root, 'aliased.ts'), `
+import { Port as Good } from './good.ts';
+import { Port as Bad } from './bad.ts';
+const numeric = (value: number) => String(value);
+export class AliasedImpl implements Good, Bad {
+  // @ts-ignore
+  transform = numeric;
+}
+`);
+    const report = await checkSolid({ repoRoot: root, scanAll: true });
+    const l02 = report.findings.filter(f => f.ruleId === 'SOLID-L02');
+    assert.deepEqual(l02.map(f => f.symbol).sort(), ['AliasedImpl.transform', 'Impl.transform']);
+    const multi = l02.find(f => f.symbol === 'Impl.transform');
+    assert.equal(multi.metrics.contractFile, 'multi.ts');
+    assert.equal(multi.metrics.contractLine, 6);
+    assert.equal(multi.metrics.contractSignature, '(x: string) => string');
+    const aliased = l02.find(f => f.symbol === 'AliasedImpl.transform');
+    assert.equal(aliased.metrics.contractFile, 'bad.ts');
+    assert.equal(aliased.metrics.contractLine, 2);
+    assert.equal(aliased.metrics.contractSignature, '(x: string) => string');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

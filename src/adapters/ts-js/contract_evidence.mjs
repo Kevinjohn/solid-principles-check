@@ -11,6 +11,42 @@ export function isCallableProperty(node, checker) {
   return checker.getSignaturesOfType(type, ts.SignatureKind.Call).length > 0;
 }
 
+function parseTs2416BaseType(messageText) {
+  const head = typeof messageText === 'string' ? messageText : messageText?.messageText;
+  if (typeof head !== 'string') return null;
+  const match = /in base type '(.+)'\.$/u.exec(head);
+  return match ? match[1] : null;
+}
+
+function isOwnMemberCompatible(checker, own, memberType) {
+  try {
+    const ownType = ts.isMethodDeclaration(own) && own.symbol
+      ? checker.getTypeOfSymbolAtLocation(own.symbol, own)
+      : checker.getTypeAtLocation(own);
+    return ts.isSetAccessorDeclaration(own)
+      ? checker.isTypeAssignableTo(memberType, ownType)
+      : checker.isTypeAssignableTo(ownType, memberType);
+  } catch {
+    return false;
+  }
+}
+
+function selectTargetDiagnostics(diagnostics, { targetTypeText, targetName, allTargets, isCompatible }) {
+  if (diagnostics.length === 0) return [];
+  if (allTargets.length <= 1) return [diagnostics[0]];
+  const matchesTarget = (d, target) =>
+    Boolean(d.baseTypeName && (d.baseTypeName === target.targetTypeText || d.baseTypeName === target.targetName));
+  const nameMatched = diagnostics.filter((d) => matchesTarget(d, { targetTypeText, targetName }));
+  if (nameMatched.length > 0) {
+    const hasSameNameSibling = allTargets.filter((target) => matchesTarget(nameMatched[0], target)).length > 1;
+    if (hasSameNameSibling && isCompatible) return [];
+    return [nameMatched[0]];
+  }
+  const anyTargetMatched = allTargets.some((target) => diagnostics.some((d) => matchesTarget(d, target)));
+  if (anyTargetMatched) return [];
+  return isCompatible ? [] : [diagnostics[0]];
+}
+
 export function extractContractEvidence(node, ctx) {
   const checker = ctx.checker;
   if (!checker) return null;
@@ -22,28 +58,28 @@ export function extractContractEvidence(node, ctx) {
     return null;
   };
   const diagnosticCache = new Map();
-  const getSuppressedContractDiagnostic = (memberNode) => {
+  const getSuppressedContractDiagnostics = (memberNode) => {
     if (diagnosticCache.has(memberNode)) return diagnosticCache.get(memberNode);
     const projectContext = ctx.projectContext;
-    const result = { code: null, start: null, length: null };
+    const diagnostics = [];
     if (!projectContext?.sources || !memberNode?.name ||
       (!memberNode.body && !memberNode.initializer && !ts.isMethodDeclaration(memberNode))) {
-      diagnosticCache.set(memberNode, result);
-      return result;
+      diagnosticCache.set(memberNode, diagnostics);
+      return diagnostics;
     }
     const nameStart = memberNode.name.getStart(ctx.sourceFile);
     const directive = ctx.allComments.find((comment) =>
       comment.pos >= memberNode.getFullStart() && comment.end <= nameStart && /^\s*\/\/\s*@ts-(?:expect-error|ignore)\b/u.test(comment.text),
     );
     if (!directive) {
-      diagnosticCache.set(memberNode, result);
-      return result;
+      diagnosticCache.set(memberNode, diagnostics);
+      return diagnostics;
     }
     const sourcePath = snapshotPathFor(ctx.sourceFile);
     const originalText = projectContext.sources.get(sourcePath);
     if (typeof originalText !== 'string' || originalText.slice(directive.pos, directive.end) !== directive.text) {
-      diagnosticCache.set(memberNode, result);
-      return result;
+      diagnosticCache.set(memberNode, diagnostics);
+      return diagnostics;
     }
     const masked = directive.text.replace(/[^\r\n]/g, ' ');
     const sources = new Map(projectContext.sources);
@@ -61,16 +97,19 @@ export function extractContractEvidence(node, ctx) {
       if (diagnostic.start < memberNode.getStart(ctx.sourceFile) || diagnostic.start > memberNode.getEnd()) continue;
       const alreadyPresent = projectContext.program.getSemanticDiagnostics(ctx.sourceFile).some((original) =>
         original.code === diagnostic.code && original.file?.fileName === diagnostic.file.fileName &&
-        original.start === diagnostic.start && original.length === diagnostic.length,
+        original.start === diagnostic.start && original.length === diagnostic.length &&
+        parseTs2416BaseType(original.messageText) === parseTs2416BaseType(diagnostic.messageText),
       );
       if (alreadyPresent) continue;
-      result.code = diagnostic.code;
-      result.start = diagnostic.start;
-      result.length = diagnostic.length ?? null;
-      break;
+      diagnostics.push({
+        code: diagnostic.code,
+        start: diagnostic.start,
+        length: diagnostic.length ?? null,
+        baseTypeName: parseTs2416BaseType(diagnostic.messageText),
+      });
     }
-    diagnosticCache.set(memberNode, result);
-    return result;
+    diagnosticCache.set(memberNode, diagnostics);
+    return diagnostics;
   };
   const hasCompleteHeritage = (declaration, visited = new Set(), depth = 0) => {
     if (!declaration || depth > 32) return false;
@@ -130,13 +169,19 @@ export function extractContractEvidence(node, ctx) {
     visit(rootType, rootDeclaration);
     return [...members.values()];
   };
-  const targets = [];
-  for (const typeNode of heritage) {
-    let type;
+  const resolvedHeritage = heritage.map((typeNode) => {
+    const targetName = typeNode.getText(ctx.sourceFile);
     try {
-      type = checker.getTypeAtLocation(typeNode);
+      const type = checker.getTypeAtLocation(typeNode);
+      return { typeNode, targetName, type, targetTypeText: checker.typeToString(type), error: false };
     } catch {
-      targets.push({ name: typeNode.getText(ctx.sourceFile), resolved: false, members: [] });
+      return { typeNode, targetName, type: null, targetTypeText: null, error: true };
+    }
+  });
+  const targets = [];
+  for (const { typeNode, targetName, type, targetTypeText, error } of resolvedHeritage) {
+    if (error) {
+      targets.push({ name: targetName, resolved: false, members: [] });
       continue;
     }
     const flags = type?.flags ?? 0;
@@ -167,16 +212,23 @@ export function extractContractEvidence(node, ctx) {
         );
         const incompatibilities = [];
         for (const own of ownDeclarations) {
-          const diagnostic = getSuppressedContractDiagnostic(own);
-          if (diagnostic.code !== 2416) continue;
-          // A diagnostic on an overload signature belongs to its implementation.
-          const implementation = ts.isMethodDeclaration(own) && !own.body
-            ? ownDeclarations.find((candidate) => ts.isMethodDeclaration(candidate) && candidate.body)
-            : own;
-          if (implementation) incompatibilities.push({
-            implementationStart: implementation.getStart(ctx.sourceFile),
-            code: diagnostic.code, start: diagnostic.start, length: diagnostic.length,
+          const allDiagnostics = getSuppressedContractDiagnostics(own);
+          const matched = selectTargetDiagnostics(allDiagnostics, {
+            targetTypeText,
+            targetName,
+            allTargets: resolvedHeritage,
+            isCompatible: allDiagnostics.length > 0 && isOwnMemberCompatible(checker, own, memberType),
           });
+          for (const diagnostic of matched) {
+            // A diagnostic on an overload signature belongs to its implementation.
+            const implementation = ts.isMethodDeclaration(own) && !own.body
+              ? ownDeclarations.find((candidate) => ts.isMethodDeclaration(candidate) && candidate.body)
+              : own;
+            if (implementation) incompatibilities.push({
+              implementationStart: implementation.getStart(ctx.sourceFile),
+              code: diagnostic.code, start: diagnostic.start, length: diagnostic.length,
+            });
+          }
         }
         const property = member.declarations?.some((declaration) => ts.isPropertySignature(declaration) ||
           (ts.isPropertyDeclaration(declaration) && declaration.modifiers?.some(

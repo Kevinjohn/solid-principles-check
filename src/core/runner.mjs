@@ -131,18 +131,27 @@ function selectionFor(snapshot) {
 
 function importBindings(ir, file) {
   return (ir.byPath.get(file)?.imports ?? [])
-    .filter(item => item.isEmitted && !item.isTypeOnly)
-    .map(item => ({ line: item.line, specifier: item.specifier,
+    .map(item => ({ line: item.line, specifier: item.specifier, isEmitted: Boolean(item.isEmitted && !item.isTypeOnly),
       bindings: [...(item.bindings ?? [])].sort(), resolvedPath: item.resolvedPath ?? null }))
     .sort((a, b) => a.line - b.line || a.specifier.localeCompare(b.specifier));
+}
+
+function takePreviousBinding(list, line) {
+  if (!list?.length) return undefined;
+  let index = list.findIndex(item => item.isEmitted && item.line === line);
+  if (index === -1) index = list.findIndex(item => item.isEmitted);
+  if (index === -1) index = list.findIndex(item => item.line === line);
+  if (index === -1) index = 0;
+  return list.splice(index, 1)[0];
 }
 
 function resolvedRuntimeBindingDeltas(baseIR, headIR, renameMap = new Map()) {
   const result = [];
   for (const file of headIR.byPath.keys()) {
     const oldFile = renameMap.get(file) ?? file;
+    if (!baseIR.byPath.has(oldFile)) continue;
     const previous = importBindings(baseIR, oldFile);
-    const next = importBindings(headIR, file);
+    const next = importBindings(headIR, file).filter(item => item.isEmitted);
     const buckets = new Map();
     for (const item of previous) {
       const key = JSON.stringify([item.specifier, item.bindings]);
@@ -151,10 +160,16 @@ function resolvedRuntimeBindingDeltas(baseIR, headIR, renameMap = new Map()) {
     }
     for (const item of next) {
       const key = JSON.stringify([item.specifier, item.bindings]);
-      const old = buckets.get(key)?.shift();
-      const previousTarget = old?.resolvedPath;
+      const old = takePreviousBinding(buckets.get(key), item.line);
+      if (!old) continue;
+      if (!old.isEmitted) {
+        result.push({ file, line: item.line, specifier: item.specifier,
+          before: null, after: item.resolvedPath });
+        continue;
+      }
+      const previousTarget = old.resolvedPath;
       const currentTarget = renameMap.get(item.resolvedPath) ?? item.resolvedPath;
-      if (!old || previousTarget === currentTarget) continue;
+      if (previousTarget === currentTarget) continue;
       result.push({ file, line: item.line, specifier: item.specifier,
         before: old.resolvedPath, after: item.resolvedPath });
     }
