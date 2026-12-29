@@ -22,7 +22,7 @@ jobs:
         with:
           node-version: 24
       - name: Check the consumer's layer policy
-        uses: Kevinjohn/solid-principles-check@eadfb9cfe2e76fce902f5da8ef0c69c98f0f1d00
+        uses: Kevinjohn/solid-principles-check@0aea476498b89a3bef6fc3747737f6ff978760de
         id: solid
         with:
           target: consumer
