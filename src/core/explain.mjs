@@ -67,8 +67,8 @@ export function verifyWebhookHmac(sig) { ... }`,
     exceptions: 'Intentional public SDK entrypoints or thin re-export barrels. These abbreviated functions are illustrative only and do not meet the detector threshold.',
   },
   'SOLID-O01': {
-    why: 'Adding a new variant by editing multiple switch/if-else chains across files (shotgun surgery) causes missed cases and regression bugs.',
-    fix: 'Replace repeated variant dispatch with a handler registry/map or polymorphic strategy keyed by variant.',
+    why: 'A growing dispatch can make variants easy to miss if several sites must change together. A single protocol parser may be the right place for all cases.',
+    fix: 'Check whether other sites repeat this decision. Keep a cohesive parser together and test unknown inputs. Consider shared handlers only for repeated, independently extensible variants.',
     badExample: `// Repeated in billing.ts, notifications.ts, and exports.ts:
 switch (channel) { case 'email': ... case 'sms': ... case 'push': ... }`,
     goodExample: `const channelHandlers = { email: emailChannel, sms: smsChannel, push: pushChannel };
@@ -258,8 +258,8 @@ export type Plugin = PluginLifecycle & Partial<PluginDisposal & AuthHook & Billi
     exceptions: 'Boundary, infra, config, UI and CLI modules are skipped. All .jsx and .tsx files count as UI, regardless of directory. Standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored. A detector fixture must place the direct dependency in a domain module and pair it with an injected near miss.',
   },
   'SOLID-D06': {
-    why: 'Mutating top-level module variables (`let` bindings) or top-level mutable collections (`Map`/`Set`) inside module functions creates hidden global state that leaks between tests and concurrent requests.',
-    fix: 'Encapsulate state inside an instantiated class/factory or pass an explicit state/store dependency.',
+    why: 'A write to a module binding can share data between callers. Lazy initialization of a stateless helper does not by itself establish a leak.',
+    fix: 'Check whether a later call can observe data from an earlier one. Scope caller-specific state to the request or instance. Keep stateless reuse local.',
     badExample: `let currentTenant = null;
 export function setTenant(id) { currentTenant = id; }`,
     goodExample: `export function createTenantScope(initialTenant = null) { ... }`,

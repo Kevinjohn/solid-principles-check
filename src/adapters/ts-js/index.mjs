@@ -21,29 +21,17 @@ import {
   getScriptKind,
   isTypeGuardFunction,
   unwrapParens,
+  unwrapTypeExprs,
 } from './ast_utils.mjs';
 import { analyzeMethodBody, extractParamSpecs, registerBodyChecker } from './body_analyzer.mjs';
 import { publicSurface } from './public_surface.mjs';
+import { analyzeNestedFunctions } from './nested_functions.mjs';
 import { analyzeClassNode } from './class_analyzer.mjs';
 import { buildResolverContext, resolveEmittedTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
 import { detectMutableSingletons } from './pattern_detectors.mjs';
 
 const TS_JS_EXTENSIONS = Object.freeze(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
-
-function unwrapTypeExprs(expr) {
-  let current = expr;
-  while (
-    current &&
-    (ts.isParenthesizedExpression(current) ||
-      ts.isAsExpression(current) ||
-      ts.isSatisfiesExpression(current) ||
-      ts.isTypeAssertionExpression(current))
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
 
 function detectBarrelFile(sourceFile) {
   if (sourceFile.statements.length === 0) return false;
@@ -457,16 +445,18 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
     ambientCouplings,
   };
 
-  function analyzeTopLevelFunction(fnNode, fnName, startPos, endPos, isExported) {
+  function analyzeTopLevelFunction(fnNode, fnName, startPos, endPos, isExported, comparisonOwner) {
     if (!fnNode.body || executionOwners.has(fnNode)) return;
     executionOwners.set(fnNode, fnName);
     const paramSpecs = extractParamSpecs(fnNode.parameters, sourceFile);
     const bodyInfo = analyzeMethodBody(fnNode.body, sourceFile, paramSpecs, importedBindingSet, importByBinding);
-    for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: fnName });
+    const ownerMetadata = comparisonOwner ? { comparisonOwner } : {};
+    for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: fnName, ...ownerMetadata });
     for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: fnName });
 
     functions.push({
       name: fnName,
+      ...ownerMetadata,
       line: getLineNumber(sourceFile, startPos),
       endLine: getLineNumber(sourceFile, endPos),
       codeLines: bodyInfo.codeLines,
@@ -598,18 +588,7 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
 
   for (const stmt of sourceFile.statements) walkTopLevel(stmt);
 
-  function analyzeNested(node, parentOwner) {
-    let owner = executionOwners.get(node) ?? parentOwner;
-    if (!executionOwners.has(node) && ts.isFunctionLike(node) && node.body) {
-      const label = node.name?.getText(sourceFile) ??
-        (ts.isVariableDeclaration(node.parent) || ts.isPropertyAssignment(node.parent)
-          ? node.parent.name.getText(sourceFile) : `callback:${getLineNumber(sourceFile, node.getStart(sourceFile))}`);
-      owner = `${parentOwner}.${label}`;
-      analyzeTopLevelFunction(node, owner, node.getStart(sourceFile), node.getEnd(), false);
-    }
-    ts.forEachChild(node, (child) => analyzeNested(child, owner));
-  }
-  analyzeNested(sourceFile, '<module>');
+  analyzeNestedFunctions(sourceFile, executionOwners, analyzeTopLevelFunction);
 
   const moduleBody = analyzeMethodBody(sourceFile, sourceFile, [], importedBindingSet, importByBinding);
   for (const sw of moduleBody.switches) switches.push({ ...sw, inFunction: '<module>' });

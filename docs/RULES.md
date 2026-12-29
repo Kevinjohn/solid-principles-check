@@ -144,8 +144,8 @@ export function verifyWebhookHmac(sig) { ... }
 
 PR adds branches across multiple related switch/if-else chains or grows a non-exhaustive chain beyond the branch threshold.
 
-- **Why it hurts:** Adding a new variant by editing multiple switch/if-else chains across files (shotgun surgery) causes missed cases and regression bugs.
-- **Minimal refactor:** Replace repeated variant dispatch with a handler registry/map or polymorphic strategy keyed by variant.
+- **Why it hurts:** A growing dispatch can make variants easy to miss if several sites must change together. A single protocol parser may be the right place for all cases.
+- **Minimal refactor:** Check whether other sites repeat this decision. Keep a cohesive parser together and test unknown inputs. Consider shared handlers only for repeated, independently extensible variants.
 - **Anti-dogma exceptions:** A single exhaustive switch over a small, closed discriminated union (where TypeScript never-checks every case).
 
 ```ts
@@ -521,8 +521,8 @@ export function calculateExpiry(now: Date, sessionTtlMs: number) {
 
 Module mutates top-level singleton state inside functions, creating implicit global coupling.
 
-- **Why it hurts:** Mutating top-level module variables (`let` bindings) or top-level mutable collections (`Map`/`Set`) inside module functions creates hidden global state that leaks between tests and concurrent requests.
-- **Minimal refactor:** Encapsulate state inside an instantiated class/factory or pass an explicit state/store dependency.
+- **Why it hurts:** A write to a module binding can share data between callers. Lazy initialization of a stateless helper does not by itself establish a leak.
+- **Minimal refactor:** Check whether a later call can observe data from an earlier one. Scope caller-specific state to the request or instance. Keep stateless reuse local.
 - **Anti-dogma exceptions:** Local shadowed variables/parameters, pure caches/memo tables (*Cache, *Memo, *Catalog, *Regex, *Compiled), and composition roots are ignored automatically.
 
 ```ts

@@ -1,3 +1,4 @@
+import { RULE_GUIDES } from '../core/explain.mjs';
 import { createFinding } from '../core/ir.mjs';
 import {
   CONCRETE_PROVIDER_LITERALS,
@@ -7,27 +8,48 @@ import {
   VOLATILE_CONCERN_BUCKETS,
 } from '../core/taxonomy.mjs';
 
+const dispatchAdvice = {
+  whyItHurts: RULE_GUIDES['SOLID-O01'].why,
+  minimalRefactor: RULE_GUIDES['SOLID-O01'].fix,
+};
+
 function switchKey(sw) {
   return `${sw.inFunction ?? '<top>'}::${sw.discriminant}`;
 }
 
-function describeSites(fileIR) {
+function comparisonOwner(sw, classRename) {
+  const path = sw.comparisonOwner;
+  if (!path) return undefined;
+  const [owner, ...roles] = path;
+  return JSON.stringify(classRename && owner.startsWith(`${classRename.from}.`)
+    ? [classRename.to + owner.slice(classRename.from.length), ...roles] : path);
+}
+
+function describeSites(fileIR, classRename) {
   const counts = new Map();
   return (fileIR?.switches ?? []).map((sw) => {
     const key = `${sw.kind}:${switchKey(sw)}`;
-    const ordinal = (counts.get(key) ?? 0) + 1;
-    counts.set(key, ordinal);
-    return { sw, key, ordinal, detailKey: `dispatch:${key}:${ordinal}` };
+    const owner = comparisonOwner(sw, classRename);
+    const comparisonKey = owner ? `${sw.kind}:${owner}::${sw.discriminant}` : key;
+    // Number all sites before filtering to the diff so SARIF and full scans agree.
+    const ordinal = (counts.get(comparisonKey) ?? 0) + 1;
+    counts.set(comparisonKey, ordinal);
+    return { sw, key: comparisonKey, ordinal, detailKey: `dispatch:${key}:${ordinal}` };
   });
 }
 
-function matchDispatchSites(headSites, baseSites) {
+function matchDispatchSites(headSites, baseSites, changedLines = []) {
   const matches = new Map();
   const available = new Set(baseSites);
+  // An unchanged occurrence can reserve its match before a newly inserted duplicate.
+  const ordered = headSites.map((site) => ({
+    site,
+    changed: changedLines.some(({ start, end }) => site.sw.line <= end && site.sw.endLine >= start),
+  })).sort((a, b) => Number(a.changed) - Number(b.changed));
   // Match identical labels before scoring changed sites so an unchanged nearby site
   // cannot hide growth in a smaller dispatch on the same discriminant.
   for (const exact of [true, false]) {
-    for (const site of headSites) {
+    for (const { site } of ordered) {
       if (matches.has(site)) continue;
       const labels = new Set(site.sw.matchedLiterals);
       const candidates = [...available].filter((base) => base.key === site.key).map((base) => {
@@ -49,7 +71,7 @@ function matchDispatchSites(headSites, baseSites) {
 export const ocpSwitchGrowthRule = Object.freeze({
   id: 'SOLID-O01',
   handlesOwnDelta: true,
-  evaluate({ headIR, baseIR, changedFileSet, renameMap, mode, config }) {
+  evaluate({ headIR, baseIR, changedFileSet, renameMap, changedLinesByFile, classRenames, mode, config }) {
     const findings = [];
     const maxBranches = config.thresholds.switchBranches;
     const shotgunFilesThreshold = config.thresholds.shotgunSwitchFiles;
@@ -71,10 +93,7 @@ export const ocpSwitchGrowthRule = Object.freeze({
               detailKey,
               worseningMetric: sw.branchCount,
               message: `${label} on "${sw.discriminant}" has ${sw.branchCount} branches (threshold ${maxBranches}).`,
-              whyItHurts:
-                'Large type/kind branch ladders often force edits across existing code every time a new variant is introduced.',
-              minimalRefactor:
-                'If this axis is open for extension, replace with a strategy map or polymorphic dispatch; ignore if it is a closed exhaustive union.',
+              ...dispatchAdvice,
               metrics: { branchCount: sw.branchCount, kind: sw.kind ?? 'switch' },
             }),
           );
@@ -90,7 +109,8 @@ export const ocpSwitchGrowthRule = Object.freeze({
       if (file.isTest || file.isGenerated || !changedFileSet.has(file.path)) continue;
       const basePath = renameMap?.get(file.path) ?? file.path;
       const headSites = describeSites(file);
-      const matches = matchDispatchSites(headSites, describeSites(baseIR.byPath.get(basePath)));
+      const baseSites = describeSites(baseIR.byPath.get(basePath), classRenames?.get(basePath));
+      const matches = matchDispatchSites(headSites, baseSites, changedLinesByFile?.get(file.path));
       for (const site of headSites) {
         const { sw } = site;
         if (sw.isExhaustiveNeverDefault) continue;
@@ -119,7 +139,7 @@ export const ocpSwitchGrowthRule = Object.freeze({
       const label = sw.kind === 'if-chain' ? 'if/else-if chain' : 'Switch';
       const reason = partOfShotgun
         ? `PR added variant "${JSON.parse(linkedVariant)[1]}" to dispatches of the same type in ${shotgunFiles} files ("${sw.discriminant}" grew ${prevBranches} to ${sw.branchCount} branches).`
-        : `${label} on "${sw.discriminant}" grew to ${sw.branchCount} branches (threshold ${maxBranches}).`;
+        : `${label} on "${sw.discriminant}" ${prevBranches ? `grew from ${prevBranches} to` : 'has'} ${sw.branchCount} branches (threshold ${maxBranches}).`;
 
       findings.push(
         createFinding({
@@ -132,10 +152,7 @@ export const ocpSwitchGrowthRule = Object.freeze({
           delta: prevBranches > 0 ? 'worsened' : 'new',
           worseningMetric: sw.branchCount,
           message: reason,
-          whyItHurts:
-            'Modifying multiple branch blocks for every new variant breaks Open/Closed and invites missed-branch bugs.',
-          minimalRefactor:
-            'If variants are open-ended, introduce a registry/strategy map or polymorphic method; add an exhaustive never check if this is a closed union.',
+          ...dispatchAdvice,
           metrics: { prevBranches, branchCount: sw.branchCount, shotgunFiles },
         }),
       );

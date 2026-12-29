@@ -30,6 +30,51 @@ async function scan(files, updates) {
   }
 }
 
+test('a line shift cannot create a warning or a resolution inside an unchanged callback', async () => {
+  const file = 'src/domain/delivery.ts';
+  const delivery = `class Parcel {}
+class Letter {}
+export function install(register: Function, archive: Function) {
+  register((value: Parcel | Letter) => {
+    const region = process.env.REGION;
+    if (value instanceof Parcel) return ship(value, region);
+    if (value instanceof Letter) return mail(value, region);
+    return null;
+  });
+}`;
+  const before = { [file]: delivery };
+  const shifted = await scan(before, { [file]: '// Delivery registration\n' + delivery });
+  assert.equal(shifted.analysisStatus, 'complete');
+  assert.equal(shifted.exitCode, 0);
+  assert.deepEqual(shifted.findings, []);
+  assert.deepEqual(shifted.resolved, []);
+
+  const changedOwner = await scan(before, { [file]: delivery.replace('  register(', '  archive(') });
+  assert.equal(changedOwner.exitCode, 1);
+  for (const events of [changedOwner.findings, changedOwner.resolved]) {
+    assert.deepEqual(events.map(item => item.ruleId).sort(), ['SOLID-D05', 'SOLID-O02']);
+  }
+  for (const active of changedOwner.findings) {
+    const prior = changedOwner.resolved.find(old => old.ruleId === active.ruleId);
+    assert.notEqual(active.id, prior.id, 'distinct callbacks need distinct report fingerprints');
+  }
+  const adjacent = delivery.replace('  register(', '  archive(() => 0); register(');
+  const wrapped = await scan({ [file]: adjacent }, { [file]: adjacent.replace('; register', ';\n  register') });
+  assert.equal(wrapped.exitCode, 0);
+  assert.deepEqual(wrapped.findings, []);
+  assert.deepEqual(wrapped.resolved, []);
+
+  const original = delivery.replace('export function install', 'export class Delivery { install') + '}';
+  const renamed = await scan({ [file]: original }, { [file]: original.replace('Delivery', 'Shipment') });
+  assert.equal(renamed.exitCode, 0);
+  assert.deepEqual(renamed.findings, []);
+  assert.deepEqual(renamed.resolved, []);
+
+  const corrected = await scan(before, { [file]: 'export function install() {}' });
+  assert.equal(corrected.exitCode, 0);
+  assert.deepEqual(corrected.resolved.map(item => item.ruleId).sort(), ['SOLID-D05', 'SOLID-O02']);
+});
+
 test('constructors and ambient reads are attributed to the execution owner', async () => {
   const { findings } = await scan({
     'src/domain/invoices.ts': `import { PrismaClient as Db } from '@prisma/client';

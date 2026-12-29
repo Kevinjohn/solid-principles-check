@@ -1,3 +1,4 @@
+import { RULE_GUIDES } from '../core/explain.mjs';
 import { matchesAnyGlob } from '../core/glob.mjs';
 import { buildRuntimeGraph, findCircularSCCs, findShortestCycleWitness } from '../core/graph.mjs';
 import { createFinding } from '../core/ir.mjs';
@@ -311,10 +312,8 @@ export const dipMutableSingletonRule = Object.freeze({
             metrics: { declarationLine: s.line, mutationSites: s.mutationSites ?? [] },
             detailKey: `singleton:${s.name}`,
             message: `Module mutates top-level singleton state "${s.name}" (${s.kind}) inside functions.`,
-            whyItHurts:
-              'Hidden module-level mutable singletons leak state across requests/tests and cannot be injected or isolated cleanly.',
-            minimalRefactor:
-              'Encapsulate state inside an injectable instance/context passed explicitly to callers.',
+            whyItHurts: RULE_GUIDES['SOLID-D06'].why,
+            minimalRefactor: RULE_GUIDES['SOLID-D06'].fix,
           }),
         );
       }

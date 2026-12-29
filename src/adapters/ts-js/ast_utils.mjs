@@ -358,3 +358,17 @@ export function isSwitchExhaustiveNever(switchNode, checker) {
 export function memberDeclarationKey(declaration) {
   return JSON.stringify([declaration.getSourceFile().fileName, declaration.getStart()]);
 }
+
+export function unwrapTypeExprs(expr) {
+  let current = expr;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isTypeAssertionExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+}

@@ -216,7 +216,7 @@ const expectedReasons = {
   'SOLID-S04': 'Long, heavily-branched functions typically blend validation, state orchestration, and side effects into one untestable block.',
   'SOLID-S05': 'A wide constructor signature can make initialization difficult to read and test.',
   'SOLID-S06': 'Functional "grab-bag" modules bundle unrelated capabilities and pull unnecessary transitive dependencies into callers.',
-  'SOLID-O01': 'Large type/kind branch ladders often force edits across existing code every time a new variant is introduced.',
+  'SOLID-O01': 'A growing dispatch can make variants easy to miss if several sites must change together. A single protocol parser may be the right place for all cases.',
   'SOLID-O02': 'Downcasting a polymorphic parameter to concrete subtypes couples the consumer to every implementation and breaks Open/Closed.',
   'SOLID-O03': 'Embedding concrete backend/vendor names in business logic violates Open/Closed and Dependency Inversion whenever a new provider is added.',
   'SOLID-L01': 'Callers holding the base type or interface cannot safely substitute this subtype without hitting runtime crashes.',
@@ -234,7 +234,7 @@ const expectedReasons = {
   'SOLID-D03': 'Hard-coding volatile I/O or external client construction inside business logic makes unit testing brittle and prevents swapping adapters.',
   'SOLID-D04': 'Instability is the fraction of outgoing local runtime edges among incoming and outgoing local edges. It does not measure observed change frequency. Check whether this dependency belongs behind a stable interface.',
   'SOLID-D05': 'Reading process.env, calling global fetch, or importing concrete framework singletons inside domain/service logic makes behavior hidden and hard to test in isolation.',
-  'SOLID-D06': 'Hidden module-level mutable singletons leak state across requests/tests and cannot be injected or isolated cleanly.',
+  'SOLID-D06': 'A write to a module binding can share data between callers. Lazy initialization of a stateless helper does not by itself establish a leak.',
 };
 
 const expectedEvidence = {

@@ -10,22 +10,45 @@ export function sorted(items) {
     a.line - b.line || a.ruleId.localeCompare(b.ruleId) || a.id.localeCompare(b.id));
 }
 
-function identity(item, renames, classes) {
+function renamedSymbol(symbol, cls) {
+  if (!cls || !(symbol === cls.from || symbol?.startsWith(cls.from + '.'))) return symbol;
+  return cls.to + symbol.slice(cls.from.length);
+}
+
+// Preserve the display name for departures. Callback line numbers can move
+// without changing the owner of the reported operation.
+function callbackIdentity(item, files, cls) {
+  if (!files || !item.symbol?.includes('.callback:')) return null;
+  const fn = files.get(item.file)?.functions.find(fn =>
+    fn.comparisonOwner && fn.line <= item.line && fn.endLine >= item.line &&
+    (item.symbol === fn.name || item.symbol.startsWith(fn.name + '(') ||
+      item.symbol.startsWith(fn.name + ':provider(') || item.symbol.startsWith(fn.name + ':switch(')));
+  if (!fn) return null;
+  const [root, ...roles] = fn.comparisonOwner;
+  const owner = JSON.stringify([renamedSymbol(root, cls), ...roles]);
+  const key = createHash('sha256').update(owner).digest('hex').slice(0, 24);
+  return {
+    symbol: 'callback#' + key + item.symbol.slice(fn.name.length),
+    detail: item.ruleId === 'SOLID-O01' ? item.detailKey.replace(fn.name, 'callback') : item.detailKey,
+  };
+}
+
+function identity(item, renames, classes, files) {
   const map = path => renames?.get(path) ?? path;
   const target = item.metrics?.target;
-  let symbol = item.symbol === item.file ? map(item.file) : item.symbol;
   const cls = classes?.get(item.file);
-  if (cls && (symbol === cls.from || symbol?.startsWith(cls.from + '.'))) symbol = cls.to + symbol.slice(cls.from.length);
-  let detail = item.detailKey;
+  const callback = callbackIdentity(item, files, cls);
+  let symbol = item.symbol === item.file ? map(item.file) : callback?.symbol ?? renamedSymbol(item.symbol, cls);
+  let detail = callback?.detail ?? item.detailKey;
   if (item.ruleId === 'SOLID-D02') detail = [item.metrics.scopeRoot, item.metrics.kind, map(target)];
   if (item.ruleId === 'SOLID-D04') symbol = detail = map(target);
   return JSON.stringify([item.ruleId, map(item.file), symbol, detail]);
 }
 
-function grouped(items, renames, classes) {
+function grouped(items, { renames, classes, files } = {}) {
   const buckets = new Map();
   for (const item of items) {
-    const key = identity(item, renames, classes);
+    const key = identity(item, renames, classes, files);
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push(item);
   }
@@ -40,7 +63,10 @@ function sourceLine(snapshot, finding) {
 }
 
 function assignIdentities(findings, snapshot) {
-  for (const items of grouped(findings).values()) {
+  for (const [key, items] of grouped(findings, { files: snapshot.ir.byPath })) {
+    if (items[0].symbol?.includes('.callback:')) {
+      for (const item of items) item.id = key;
+    }
     if (items.length < 2) continue;
     const counts = new Map();
     for (const item of items) {
@@ -220,8 +246,11 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
   const classified = applyDepartures(reanchored, head.ir.byPath, head.config.departures);
   const items = [...classified.active, ...classified.suppressed];
   const removed = cycles.removed;
-  const before = grouped(baseline.filter(item => !cycle(item)), renamed, classRenames(referenceSnapshot, head, scope));
-  const after = grouped(current.filter(item => !cycle(item)));
+  const classes = classRenames(referenceSnapshot, head, scope);
+  const before = grouped(baseline.filter(item => !cycle(item)), {
+    renames: renamed, classes, files: referenceSnapshot.ir.byPath,
+  });
+  const after = grouped(current.filter(item => !cycle(item)), { files: head.ir.byPath });
   const introduced = new Set(policyImpacts.filter(item => item.change === 'introduced').map(item => item.id));
   for (const key of new Set([...before.keys(), ...after.keys()])) {
     const matches = pair(before.get(key) ?? [], after.get(key) ?? [], referenceSnapshot, head, scope);
@@ -235,7 +264,7 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
   // Growth and coordinated-dispatch rules have a history predicate of their own.
   // Their full-scan thresholds cannot establish a fix.
   const history = rules.filter(rule => rule.handlesOwnDelta && head.config.rules[rule.id] !== 'off')
-    .flatMap(rule => rule.evaluate({...context, baseIR: referenceSnapshot.ir}));
+    .flatMap(rule => rule.evaluate({ ...context, baseIR: referenceSnapshot.ir, classRenames: classes }));
   assignIdentities(history, head);
   const selected = applyDepartures(history, head.ir.byPath, head.config.departures);
   items.push(...selected.active, ...selected.suppressed);
