@@ -113,3 +113,92 @@ test('S05 module identity survives line-only and path-only changes', async (t) =
   assert.deepEqual(pathOnly.resolved.filter((item) => item.ruleId === 'SOLID-S05'), []);
   assert.deepEqual((await f.check({ scanAll: true, diffSpec: null })).findings.filter((item) => item.ruleId === 'SOLID-S05').map((item) => item.file), ['src/z.ts', 'src/z.ts']);
 });
+
+test('D01 points at the new dependency when both files in the cycle changed', async t => {
+  const prior = 'import "./checks";\nexport const limit = 1;';
+  const f = fixture(t, { 'build.ts': prior, 'checks.ts': 'export const ok = true;' });
+  f.commit({
+    'build.ts': '// Updated build options\n' + prior,
+    'checks.ts': 'import { limit } from "./build";\nexport const ok = limit > 0;',
+  });
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(cycles(result).map(({ file, line, metrics }) => [file, line, metrics.witness]), [
+    ['checks.ts', 1, ['checks.ts', 'build.ts', 'checks.ts']],
+  ]);
+});
+
+test('D01 cannot use an exception on an old import for a new reverse edge', async t => {
+  const prior = '// solid-ignore(SOLID-D01): staged migration\nimport "./checks";';
+  const f = fixture(t, { 'build.ts': prior, 'checks.ts': 'export const ready = true;' });
+  f.commit({
+    'build.ts': prior + '\nexport const version = 2;',
+    'checks.ts': 'import "./build";\nexport const ready = true;',
+  });
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(result.suppressed, []);
+  assert.deepEqual(cycles(result).map(({ file, line }) => [file, line]), [['checks.ts', 1]]);
+});
+
+test('D01 selects an uncovered new edge when several imports close a cycle', async t => {
+  const f = fixture(t, { 'a.ts': 'export const a = 1;', 'b.ts': 'export const b = 2;' });
+  f.commit({
+    'a.ts': '// solid-ignore(SOLID-D01): staged migration\nimport "./b";',
+    'b.ts': 'import "./a";',
+  });
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(cycles(result).map(({ file, line }) => [file, line]), [['b.ts', 1]]);
+});
+
+test('D01 maps an existing dependency through a rename before applying a new exception', async t => {
+  const f = fixture(t, {
+    'first.ts': 'import "./z";\nexport const limit = 1;\nexport const value = 2;',
+    'z.ts': 'export const ready = true;',
+  });
+  f.git('mv', 'first.ts', 'a.ts');
+  f.commit({ 'z.ts': '// solid-ignore(SOLID-D01): staged migration\nimport "./a";' });
+  const result = await f.check();
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(result.suppressed.map(({ file, line }) => [file, line]), [['z.ts', 2]]);
+});
+
+test('D01 reactivates an existing edge even when a new cycle in the component is exempt', async t => {
+  const imports = 'import "./a";\nimport "./c";';
+  const f = fixture(t, {
+    'a.ts': 'import "./b";',
+    'b.ts': '// solid-ignore(SOLID-D01): pending extraction\n' + imports,
+    'c.ts': 'export const ready = true;',
+  });
+  f.commit({
+    'b.ts': imports,
+    'c.ts': '// solid-ignore(SOLID-D01): staged migration\nimport "./b";',
+  });
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(result.suppressed, []);
+  const [item] = cycles(result);
+  assert.equal(item.delta, 'reactivated');
+  assert.equal(item.previousDeparture.reason, 'pending extraction');
+  assert.equal(item.file, 'b.ts');
+  assert.equal(item.line, 1);
+  assert.deepEqual(item.metrics.witness, ['b.ts', 'a.ts', 'b.ts']);
+  assert.match(item.message, /b\.ts -> a\.ts -> b\.ts/);
+});
+
+test('D01 compares eager loads under the same file selection policy on both sides', async t => {
+  const f = fixture(t, {
+    'solid.config.json': JSON.stringify({ ignore: ['a.ts'] }),
+    'a.ts': 'import "./b";',
+    'b.ts': 'export const ready = true;',
+  });
+  f.commit({
+    'solid.config.json': JSON.stringify({ ignore: [] }),
+    'b.ts': '// solid-ignore(SOLID-D01): staged migration\nimport "./a";',
+  });
+  const result = await f.check();
+  assert.equal(result.analysisStatus, 'complete');
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(result.suppressed.map(({ file, line }) => [file, line]), [['b.ts', 2]]);
+});
