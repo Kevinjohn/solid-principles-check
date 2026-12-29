@@ -195,12 +195,17 @@ function readDiffHunks(gitRoot, diffArgs, changedPaths) {
     const changedLinesByFile = new Map();
     let pathIndex = -1;
     let currentFile = null;
+    let previousHeader = null;
     let carry = '';
     let stderr = '';
     const maxHeaderBytes = 8192;
     const consumeLine = (line) => {
       if (line.startsWith('diff --git ')) {
+        // A typechange is one name-status entry but Git emits separate
+        // deletion and creation patches with the same header.
+        if (changedPaths.changes[pathIndex]?.status === 'T' && line === previousHeader) return;
         pathIndex += 1;
+        previousHeader = line;
         currentFile = changedPaths.changes[pathIndex]?.diffPath ?? null;
         if (currentFile && !changedLinesByFile.has(currentFile)) changedLinesByFile.set(currentFile, []);
         return;
@@ -212,8 +217,9 @@ function readDiffHunks(gitRoot, diffArgs, changedPaths) {
       const count = match[2] === undefined ? 1 : Number(match[2]);
       if (count > 0) changedLinesByFile.get(currentFile).push({ start, end: start + count - 1 });
     };
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
-      carry += chunk.toString('utf8');
+      carry += chunk;
       let end = carry.indexOf('\n');
       while (end !== -1) {
         consumeLine(carry.slice(0, end).replace(/\r$/, ''));

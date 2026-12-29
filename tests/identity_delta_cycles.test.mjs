@@ -312,3 +312,36 @@ test('S04 callback identity survives a line shift but records added branches', a
   assert.deepEqual(changed.findings.map(item => [item.ruleId, item.delta]), [['SOLID-S04', 'worsened']]);
   assert.deepEqual(changed.resolved, []);
 });
+
+const callbacks = [
+  'export function values(list: number[]) {',
+  '  const a = list.map(n => { if (n < 0) return 0; if (n === 0) return 1; return n; });',
+  '  const b = list.map(n => { if (n < 0) return 0; if (n === 0) return 1; if (n > 1) return 2; return n; });',
+  '  return [a, b];',
+  '}',
+].join('\n');
+const policy = (complexity, departure = false) => JSON.stringify({
+  thresholds: { functionMaxLines: 1, functionMaxComplexity: complexity },
+  departures: departure ? [{ id: 'callbacks', rule: 'SOLID-S04', path: 'values.ts', reason: 'migration' }] : [],
+});
+
+test('S04 reactivates the right callback when a policy shrinks a duplicate bucket', async t => {
+  const f = fixture(t, { 'solid.config.json': policy(3, true), 'values.ts': callbacks });
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).suppressed.length, 2);
+  f.commit({ 'solid.config.json': policy(4) });
+  const result = await f.check();
+  assert.deepEqual(result.findings.map(x => [x.line, x.delta, x.previousDeparture.id]), [[3, 'reactivated', 'callbacks']]);
+  assert.deepEqual(result.resolved, []);
+  assert.deepEqual(result.policyImpacts.map(x => [x.line, x.change]), [[2, 'relaxed']]);
+});
+
+test('S04 tracks policy expansion without crediting unrelated fixes', async t => {
+  const f = fixture(t, { 'solid.config.json': policy(4), 'values.ts': callbacks });
+  const withoutHigh = callbacks.split('\n').filter(line => !line.includes('const b =')).join('\n')
+    .replace('[a, b]', '[a]');
+  f.commit({ 'solid.config.json': policy(3), 'values.ts': withoutHigh });
+  const result = await f.check();
+  assert.deepEqual(result.findings, []);
+  assert.deepEqual(result.policyImpacts.map(x => [x.line, x.change]), [[2, 'introduced']]);
+  assert.deepEqual(result.resolved.map(x => [x.line, x.metrics.complexity]), [[3, 4]]);
+});

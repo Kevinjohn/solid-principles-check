@@ -188,9 +188,6 @@ function withoutSourceBundle({ prepareContext, reviewPolicy, ...report }) {
 }
 
 async function runAnalysisCommand(command, values) {
-  for (const [option, value] of Object.entries(values)) {
-    if (typeof value === 'string' && !value.trim()) throw new Error('Empty option --' + option + ' is invalid.');
-  }
   if (values.all && values.diff) {
     process.stderr.write('Cannot combine --all with --diff. Choose one scope.\n');
     process.exitCode = 2;
@@ -248,6 +245,9 @@ async function main() {
     return;
   }
   if (!validateCommandOptions(command, explicitOptions)) return;
+  for (const [option, value] of Object.entries(values)) {
+    if (typeof value === 'string' && !value.trim()) throw new Error('Empty option --' + option + ' is invalid.');
+  }
   if (command === 'rules') {
     process.stdout.write(formatRulesTable());
     return;

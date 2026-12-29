@@ -18,14 +18,13 @@ function prefixedConfig(config, root) {
     departures: config.departures.map((dep) => ({ ...dep, path: `${prefix}${dep.path}` })),
     layers: config.layers.map((layer) => ({
       ...layer,
-      scopeRoot: root || layer.scopeRoot || '',
+      scopeRoot: path.posix.join(root || '.', layer.scopeRoot || '.').replace(/^\.$/, ''),
       origin: prefix + 'solid.config.json',
     })),
   };
 }
 
-async function configForSnapshot({ root, files, rawSources, configPath, failOnOverride }) {
-  if (configPath) return loadConfig(root, configPath, failOnOverride === undefined ? {} : { failOn: failOnOverride });
+async function configForSnapshot({ files, rawSources, failOnOverride }) {
   const rootRaw = rawSources.get('solid.config.json') ?? null;
   const rootParsed = rootRaw === null ? {} : parseConfigJson(rootRaw, 'solid.config.json');
   const rootPreliminary = mergeConfig({ ...rootParsed, layers: [] }, failOnOverride === undefined ? {} : { failOn: failOnOverride });
@@ -49,7 +48,9 @@ async function configForSnapshot({ root, files, rawSources, configPath, failOnOv
   config.departures = [...config.departures];
   for (const { dir, parsed, file } of nestedPolicies) {
     const nested = mergeConfig(parsed, {}, allLayerNames);
-    const scoped = prefixedConfig(nested, dir);
+    // Defaults already precede the root policy. Reapplying them here would
+    // override root un-ignores and hide declaration files from the compiler.
+    const scoped = prefixedConfig({ ...nested, ignore: (parsed.ignore ?? []).map(pattern => pattern.trim()) }, dir);
     const rawDepartures = Array.isArray(parsed.departures) ? parsed.departures : [];
     scoped.departures = scoped.departures.map((dep, index) => rawDepartures[index]?.id
       ? dep
@@ -185,7 +186,10 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
     if (!rawSources.has('solid.config.json')) throw new Error(`Failed to load required worktree config solid.config.json. ${loaded.omissions[0]?.reason ?? ''}`);
   }
   const rootRaw = rawSources.get('solid.config.json');
-  const rootConfig = comparisonConfig ?? (rootRaw === undefined
+  const explicitConfig = configPath && !comparisonConfig
+    ? await loadConfig(scope.rootForFiles, configPath, failOnOverride === undefined ? {} : { failOn: failOnOverride })
+    : null;
+  const rootConfig = comparisonConfig ?? explicitConfig?.config ?? (rootRaw === undefined
     ? mergeConfig({}, failOnOverride === undefined ? {} : { failOn: failOnOverride })
     : mergeConfig({ ...parseConfigJson(rootRaw, 'solid.config.json'), layers: [] }, failOnOverride === undefined ? {} : { failOn: failOnOverride }));
   const metadataFiles = files.filter((file) => !(configPath && path.posix.basename(file) === 'solid.config.json') && META_FILE.test(path.posix.basename(file)) && file !== 'solid.config.json' && !matchesAnyGlob(file, rootConfig.ignore));
@@ -204,7 +208,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
     for (const file of metadataFiles) if (path.posix.basename(file) === 'solid.config.json' && !rawSources.has(file)) throw new Error(`Failed to load required nested config ${file}.`);
     omissions.push(...loaded.omissions.map((item) => ({ ...item, required: true })));
   }
-  const loadedConfig = comparisonConfig ? { config: comparisonConfig } : await configForSnapshot({ root: scope.rootForFiles, files, rawSources, configPath, failOnOverride });
+  const loadedConfig = comparisonConfig ? { config: comparisonConfig } : explicitConfig ?? await configForSnapshot({ files, rawSources, failOnOverride });
   const { scope: ownScope, ignoredFiles } = filteredScope({ ...scope, allFiles: files }, loadedConfig.config, files);
   omissions.push(...ignoredFiles.map((file) => ({ file, reason: 'ignored-by-policy', stage: 'selection' })));
   const includedFiles = new Set(ownScope.allFiles);

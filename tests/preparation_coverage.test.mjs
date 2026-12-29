@@ -163,3 +163,28 @@ test('large edits retain the reported head line and deletion-only changes name t
     assert.deepEqual(prepareContext.omittedFiles, [{ file: 'entry.ts', reason: 'deleted-source-unavailable' }]);
   });
 });
+
+test('snapshot and deletion-only preparation reserve late reactivated anchors', async () => {
+  const source = '\n'.repeat(140) + 'interface Port { run(): void }\nclass Stub implements Port {\n' +
+    '  run(): void { throw new Error("Not implemented"); }\n}\n';
+  const suppressed = source.replace('  run()', '  // solid-ignore(SOLID-L01): temporary stub\n  run()');
+  await withProject({ 'entry.ts': suppressed }, async repoRoot => {
+    const git = (...args) => execFileSync('git', [
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + path.join(repoRoot, 'no-hooks'), ...args,
+    ], { cwd: repoRoot });
+    git('init', '-q', '-b', 'main');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    await fs.writeFile(path.join(repoRoot, 'entry.ts'), source);
+    git('commit', '-qam', 'remove exception only');
+    for (const options of [{ scanAll: true }, { diffSpec: 'HEAD~1..HEAD' }]) {
+      const result = await checkSolid({ repoRoot, ...options, includePrepareContext: true });
+      assert.deepEqual(result.findings.map(item => [item.ruleId, item.line]), [['SOLID-L01', 143]]);
+      const entry = result.prepareContext.changedContext['entry.ts'];
+      assert.deepEqual(entry.changeRanges, []);
+      assert.equal(entry.sourceLines.length, 120);
+      assert.ok(entry.sourceLines.some(item => item.line === 143 && item.text.includes('throw')));
+    }
+  });
+});

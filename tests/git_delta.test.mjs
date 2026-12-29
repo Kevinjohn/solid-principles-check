@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { checkSolid, formatReport, STICKY_COMMENT_MARKER } from '../src/index.mjs';
+import { resolveScope } from '../src/core/diff.mjs';
 
 function git(cwd, args) {
   return execFileSync('git', args, {
@@ -13,6 +14,33 @@ function git(cwd, args) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
+
+test('Typechanges do not shift subsequent diff hunks in either direction', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-typechange-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  git(dir, ['init', '-b', 'main']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'Test User']);
+  await writeFiles(dir, { 'a.txt': 'old\n', 'b café.ts': 'one\ntwo\nthree\n', 'd.ts': 'one\ntwo\nthree\n' });
+  await fs.symlink('a.txt', path.join(dir, 'c.txt'));
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-m', 'base']);
+  await fs.rm(path.join(dir, 'a.txt'));
+  await fs.symlink('b café.ts', path.join(dir, 'a.txt'));
+  await fs.rm(path.join(dir, 'c.txt'));
+  await writeFiles(dir, { 'c.txt': 'new\n', 'b café.ts': 'one\nchanged\nthree\n', 'd.ts': 'one\ntwo\nchanged\n' });
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-m', 'mixed changes']);
+  const status = git(dir, ['diff', '--name-status', 'HEAD~1', 'HEAD']);
+  assert.match(status, /^T\ta\.txt$/m);
+  assert.match(status, /^T\tc\.txt$/m);
+  const forward = await resolveScope({ repoRoot: dir, diffSpec: 'HEAD~1..HEAD' });
+  assert.deepEqual(forward.changedLinesByFile.get('b café.ts'), [{ start: 2, end: 2 }]);
+  assert.deepEqual(forward.changedLinesByFile.get('d.ts'), [{ start: 3, end: 3 }]);
+  const reverse = await resolveScope({ repoRoot: dir, diffSpec: 'HEAD..HEAD~1' });
+  assert.deepEqual(reverse.changedLinesByFile.get('b café.ts'), [{ start: 2, end: 2 }]);
+  assert.deepEqual(reverse.changedLinesByFile.get('d.ts'), [{ start: 3, end: 3 }]);
+});
 
 async function writeFiles(dir, files) {
   for (const [relPath, content] of Object.entries(files)) {

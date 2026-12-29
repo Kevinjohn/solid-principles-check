@@ -51,6 +51,19 @@ test('reads inherited compiler include and outDir settings from the snapshot', (
   assert.equal(resolveDirectoryEntry('src/main.cjs', './library', ctx), 'src/library/src/index-cjs.ts');
 });
 
+test('resolves a compiler config inherited from the snapshot root', () => {
+  const ctx = context({
+    'base.json': '{"compilerOptions":{"strict":true}}',
+    'src/main.cjs': '',
+    'src/library/package.json': '{"main":"./dist/index.js"}',
+    'src/library/tsconfig.json': JSON.stringify({
+      extends: '../../base', include: ['src/**/*.ts'], compilerOptions: { rootDir: './src', outDir: './dist' },
+    }),
+    'src/library/src/index.ts': '',
+  });
+  assert.equal(resolveDirectoryEntry('src/main.cjs', './library', ctx), 'src/library/src/index.ts');
+});
+
 test('follows explicit tshy bundle exports for a generated directory entry', () => {
   const ctx = context({
     'src/main.cjs': '',

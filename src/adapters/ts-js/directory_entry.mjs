@@ -38,7 +38,10 @@ function compilerMappedSource(mainPath, packageDirectory, sources) {
     getNewLine: () => '\n',
     fileExists: (fileName) => sources.has(normalizePath(path.relative(root, fileName))),
     readFile: (fileName) => sources.get(normalizePath(path.relative(root, fileName))),
-    directoryExists: (directory) => [...sources.keys()].some((file) => file.startsWith(`${normalizePath(path.relative(root, directory))}/`)),
+    directoryExists: (directory) => {
+      const relative = normalizePath(path.relative(root, directory));
+      return relative === '' || [...sources.keys()].some((file) => file.startsWith(`${relative}/`));
+    },
     readDirectory: (directory, extensions, excludes, includes, depth) => {
       const entriesFor = (absoluteDirectory) => {
         const base = normalizePath(path.relative(root, absoluteDirectory));

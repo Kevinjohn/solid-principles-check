@@ -243,7 +243,7 @@ test('stalled requests terminate at the configured deadline', async (t) => {
 test('the default workflow token updates only its own comment without the user endpoint', async t => {
   const action = await fs.readFile(path.join(ROOT, 'action.yml'), 'utf8');
   assert.ok(action.includes('USE_ACTIONS_BOT: ${{ inputs.token == github.token }}'));
-  const marker = scopedCommentMarker('.', 'solid.config.json');
+  const marker = scopedCommentMarker('.', '');
   const api = await startApi({ userStatus: 403, comments: [
     { id: 1, body: marker, user: { login: 'other[bot]', type: 'Bot' } },
     { id: 2, body: marker, user: { login: 'github-actions[bot]', type: 'Bot' } },
@@ -439,4 +439,68 @@ test('clean and resolved-only runs update owned comments without creating duplic
   assert.deepEqual(api.writes.map(write => write.method), ['POST', 'PATCH', 'PATCH', 'POST']);
   assert.ok(api.writes[2].body.body.endsWith('clean again'));
   assert.ok(api.writes[3].body.body.startsWith(scopedCommentMarker('packages/b', '')));
+});
+
+test('default workflow scope survives adding and removing the root config', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-default-scope-'));
+  const api = await startApi();
+  t.after(async () => { await api.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  const env = {
+    ...process.env, GITHUB_TOKEN: 'synthetic', GITHUB_REPOSITORY: 'owner/repo', PR_NUMBER: '7',
+    PR_HEAD_SHA: 'head-1', GITHUB_API_URL: api.apiBase, GITHUB_OUTPUT: path.join(dir, 'output'),
+    JSON_FILE: path.join(dir, 'report.json'), MARKDOWN_FILE: path.join(dir, 'report.md'),
+    GITHUB_WORKSPACE: dir, TARGET: '.', CONFIG: '', USE_ACTIONS_BOT: 'false',
+  };
+  await fs.writeFile(env.MARKDOWN_FILE, 'summary');
+  for (const [configPath, action] of [[null, 'created'], [path.join(dir, 'solid.config.json'), 'updated'], [null, 'updated']]) {
+    await fs.writeFile(env.JSON_FILE, JSON.stringify({
+      schemaVersion: '1.0', reportType: 'mechanical', analysisStatus: 'complete',
+      targetPrefix: '', configPath, diff: { headCommit: 'head-1' }, summary: { totalActive: 1 },
+    }));
+    const result = await runCli(env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await fs.readFile(env.GITHUB_OUTPUT, 'utf8'), `status=${action}\n`);
+    await fs.writeFile(env.GITHUB_OUTPUT, '');
+  }
+  assert.deepEqual(api.writes.map(write => write.method), ['POST', 'PATCH', 'PATCH']);
+  for (const write of api.writes) assert.ok(write.body.body.startsWith(scopedCommentMarker('.', '')));
+  await fs.writeFile(env.JSON_FILE, JSON.stringify({
+    schemaVersion: '1.0', reportType: 'mechanical', analysisStatus: 'complete', targetPrefix: '',
+    configPath: path.join(dir, 'solid.config.json'), diff: { headCommit: 'head-1' }, summary: { totalActive: 1 },
+  }));
+  const explicit = await runCli({ ...env, CONFIG: 'solid.config.json' });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(await fs.readFile(env.GITHUB_OUTPUT, 'utf8'), 'status=created\n');
+  assert.ok(api.writes[3].body.body.startsWith(scopedCommentMarker('.', 'solid.config.json')));
+});
+
+test('pagination rejects foreign and credential-bearing links before forwarding authorization', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const next of ['https://foreign.example/comments', 'https://user:pass@api.example/comments', 'not a URL']) {
+    const requests = [];
+    globalThis.fetch = async (url, options) => {
+      requests.push({ url, authorization: options.headers.Authorization });
+      return new Response('[]', { status: 200, headers: { link: `<${next}>; rel="next"` } });
+    };
+    await assert.rejects(listAllIssueComments('https://api.example', 'owner/repo', 7, 'synthetic'),
+      error => error instanceof PostingError && error.reason === 'pagination-failed');
+    assert.deepEqual(requests, [{
+      url: 'https://api.example/repos/owner/repo/issues/7/comments?per_page=100',
+      authorization: 'Bearer synthetic',
+    }]);
+  }
+});
+
+test('pagination follows same-origin links', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(url);
+    const headers = requests.length === 1 ? { link: '<https://api.example/comments?page=2>; rel="next"' } : {};
+    return new Response(JSON.stringify([{ id: requests.length }]), { status: 200, headers });
+  };
+  assert.deepEqual(await listAllIssueComments('https://api.example', 'owner/repo', 7, 'synthetic'), [{ id: 1 }, { id: 2 }]);
+  assert.equal(requests[1], 'https://api.example/comments?page=2');
 });

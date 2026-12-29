@@ -131,7 +131,7 @@ function isPromiseRejectNotImplemented(expr, checker) {
     inner.expression.name.text !== 'reject' || !inner.arguments[0] || !isNotImplementedErrorExpr(inner.arguments[0]) || !checker
   ) return false;
   const symbol = checker.getSymbolAtLocation(inner.expression.expression);
-  return Boolean(symbol?.declarations?.length && symbol.declarations.every((declaration) => declaration.getSourceFile().isDeclarationFile));
+  return !symbol || Boolean(symbol.declarations?.length && symbol.declarations.every((declaration) => declaration.getSourceFile().isDeclarationFile));
 }
 
 export function isThrowingNotImplemented(bodyNode, checker) {

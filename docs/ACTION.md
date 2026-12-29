@@ -32,7 +32,7 @@ jobs:
         with:
           comment: 'false'
           fail-on: 'none'
-      - if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('solid-principles-check.sarif') != ''
+      - if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && steps.solid.outputs.sarif-file != '' && hashFiles(steps.solid.outputs.sarif-file) != ''
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           sarif_file: ${{ steps.solid.outputs.sarif-file }}
@@ -48,7 +48,7 @@ jobs:
           retention-days: 14
 ```
 
-The Action compares pull requests using their base and head. Push events use the event's before and after commits. Initial pushes without a usable before commit require `all: 'true'` or an explicit `diff`. Manual dispatches also require one of those inputs. Supplying both `all` and `diff` is an error.
+The Action compares pull requests using their base and head. Push events use the event's before and after commits. Initial pushes without a usable before commit require `all: 'true'` or an explicit `diff`. Manual dispatches also require one of those inputs. The `all` input accepts `true` or `false`. Supplying both `all` and `diff` is an error. When customizing `sarif-file`, the example's upload condition follows the configured output.
 
 When a project extends an external TypeScript preset, set `compiler-inputs` to a trusted [compiler input file](SPEC.md#supply-compiler-presets) available on the runner. Use the actual comparison commits, including the merge base for a three-dot range. Keep the file outside the proposed changes and verify its provenance before the step. The Action passes this path to both analysis modes. It does not install consumer packages. This input cannot be used with `all: 'true'`.
 

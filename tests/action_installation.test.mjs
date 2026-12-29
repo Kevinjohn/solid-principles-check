@@ -139,3 +139,47 @@ test('Action pnpm pin matches packageManager and comments default off', async ()
   assert.match(lockfile, /typescript@6\.0\.3:/);
   assert.match(actionYaml, /  comment:\n(?:.*\n){2}    default: 'false'/);
 });
+
+test('ready marker is published only after the complete temporary file is written', async (t) => {
+  const actionPath = await makeActionPath();
+  const readyPath = path.join(actionPath, '.solid-install.ready');
+  const originalRename = fs.rename;
+  let renameReached;
+  const reached = new Promise(resolve => { renameReached = resolve; });
+  let releaseRename;
+  const release = new Promise(resolve => { releaseRename = resolve; });
+  fs.rename = async (source, destination) => {
+    if (destination === readyPath) {
+      renameReached(source);
+      await release;
+    }
+    return originalRename(source, destination);
+  };
+  t.after(async () => {
+    releaseRename();
+    fs.rename = originalRename;
+    await fs.rm(actionPath, { recursive: true, force: true });
+  });
+  const runInstaller = async (target, done) => { await installTypeScript(target); done(null, 0); };
+  const owner = ensureActionDependencies({ actionPath, runInstaller });
+  const temporary = await reached;
+  assert.equal(await fs.readFile(temporary, 'utf8'), '6.0.3\n');
+  await assert.rejects(fs.readFile(readyPath), { code: 'ENOENT' });
+  const originalSetTimeout = globalThis.setTimeout;
+  let waiterPolled;
+  const polled = new Promise(resolve => { waiterPolled = resolve; });
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (delay === 2) waiterPolled();
+    return originalSetTimeout(callback, delay, ...args);
+  };
+  try {
+    const waiter = ensureActionDependencies({ actionPath, runInstaller, pollMs: 2 });
+    await polled;
+    releaseRename();
+    assert.deepEqual(await owner, { status: 'installed', version: '6.0.3' });
+    assert.deepEqual(await waiter, { status: 'ready', version: '6.0.3' });
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    releaseRename();
+  }
+});

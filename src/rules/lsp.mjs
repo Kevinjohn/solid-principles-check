@@ -75,8 +75,9 @@ export const lspContractBypassRule = Object.freeze({
 
           if (method.isPrivate) continue;
           const incompatibleContract = (membersByName.get(method.name) ?? [])
-            .find((member) => member.incompatible === true);
+            .find((member) => member.incompatibilities?.some((item) => item.implementationStart === method.start));
           if (!incompatibleContract) continue;
+          const diagnostic = incompatibleContract.incompatibilities.find((item) => item.implementationStart === method.start);
 
           findings.push(
             createFinding({
@@ -86,12 +87,12 @@ export const lspContractBypassRule = Object.freeze({
               line: method.line,
               endLine: method.endLine,
               symbol: `${cls.name}.${method.name}`,
-              message: `"${cls.name}.${method.name}" suppresses TypeScript diagnostic TS${incompatibleContract.diagnosticCode} for an incompatible contract signature.`,
+              message: `"${cls.name}.${method.name}" suppresses TypeScript diagnostic TS${diagnostic.code} for an incompatible contract signature.`,
               whyItHurts:
                 'Suppressing these diagnostics hides a reported mismatch between the implementation and its declared contract.',
               minimalRefactor:
                 'Align the override signature and return type with the base contract, or adjust the abstraction cleanly.',
-              metrics: { diagnosticCode: incompatibleContract.diagnosticCode, diagnosticStart: incompatibleContract.diagnosticStart, diagnosticLength: incompatibleContract.diagnosticLength, contractSignature: incompatibleContract.typeText, contractFile: incompatibleContract.file, contractLine: incompatibleContract.line },
+              metrics: { diagnosticCode: diagnostic.code, diagnosticStart: diagnostic.start, diagnosticLength: diagnostic.length, contractSignature: incompatibleContract.typeText, contractFile: incompatibleContract.file, contractLine: incompatibleContract.line },
             }),
           );
         }

@@ -418,3 +418,17 @@ test('composite step passes compiler inputs with spaces to the committed snapsho
     await fs.rm(repo.dir, { recursive: true, force: true });
   }
 });
+
+test('malformed all input returns exit 2 without running analysis', async () => {
+  const repo = await createRepo();
+  try {
+    const run = await runActionStep(repo.dir, {
+      EVENT_NAME: 'push', PUSH_BEFORE_SHA: repo.before, PUSH_AFTER_SHA: repo.after, INPUT_ALL: 'yes',
+    });
+    assert.equal(run.outputs.exit_code, '2');
+    assert.equal(run.report, null);
+    assert.match(run.stdout, /all must be either true or false/);
+  } finally {
+    await fs.rm(repo.dir, { recursive: true, force: true });
+  }
+});

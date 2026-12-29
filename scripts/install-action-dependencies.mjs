@@ -128,7 +128,13 @@ export async function ensureActionDependencies({
     }
     await runPnpmInstall(actionPath, runInstaller);
     const version = await validateInstalledTypeScript(actionPath);
-    await fs.writeFile(readyPath, `${version}\n`, { flag: 'w' });
+    const temporaryReadyPath = `${readyPath}.tmp-${process.pid}`;
+    try {
+      await fs.writeFile(temporaryReadyPath, `${version}\n`, { flag: 'wx' });
+      await fs.rename(temporaryReadyPath, readyPath);
+    } finally {
+      await fs.rm(temporaryReadyPath, { force: true });
+    }
     return { status: 'installed', version };
   } finally {
     await fs.rm(lockPath, { recursive: true, force: true });

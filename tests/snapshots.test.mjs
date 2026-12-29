@@ -155,6 +155,58 @@ test('nested package layer config is scoped and default dependency ignores are e
   assert.ok(result.head.omissions.some((item) => item.file === 'node_modules/dep/index.js' && item.reason === 'ignored-by-policy'));
 });
 
+test('nested policies preserve declaration contracts and root unignores', async (t) => {
+  const { root, git } = await fixture(t);
+  const write = async (file, contents) => {
+    await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+    await fs.writeFile(path.join(root, file), contents);
+  };
+  await write('solid.config.json', JSON.stringify({ ignore: ['!packages/a/dist/handwritten.js'] }));
+  await write('packages/a/solid.config.json', JSON.stringify({
+    layers: [{ name: 'local', include: ['src/**'], scopeRoot: 'internal' }],
+    ignore: ['generated/**'],
+  }));
+  await write('packages/a/contracts.d.ts', 'export interface Port { run(value: string): number; }');
+  await write('packages/a/implementation.ts', [
+    "import type { Port } from './contracts';",
+    'export class Refusal implements Port { run(value: string): number { throw new Error("Not implemented"); } }',
+    'export class Mismatch implements Port {',
+    '  // @ts-expect-error incompatible contract',
+    '  run(value: number): number { return value; }',
+    '}',
+  ].join('\n'));
+  await write('packages/a/dist/handwritten.js', 'export const retained = true;');
+  await write('packages/a/generated/ignored.ts', 'export const ignored = true;');
+  git('add', '.'); git('commit', '-qm', 'nested policy');
+  const snapshot = await loadSnapshots({ resolvedRoot: root, scanAll: true, registry });
+  assert.ok(snapshot.head.sources.has('packages/a/contracts.d.ts'));
+  assert.ok(snapshot.head.sources.has('packages/a/dist/handwritten.js'));
+  assert.equal(snapshot.head.sources.has('packages/a/generated/ignored.ts'), false);
+  assert.equal(snapshot.head.config.layers[0].scopeRoot, 'packages/a/internal');
+  const report = await checkSolid({ repoRoot: root, scanAll: true });
+  assert.equal(report.analysisStatus, 'complete');
+  assert.ok(report.findings.some(item => item.ruleId === 'SOLID-L01' && item.symbol === 'Refusal.run'));
+  assert.ok(report.findings.some(item => item.ruleId === 'SOLID-L02' && item.symbol === 'Mismatch.run'), JSON.stringify(report.findings));
+});
+
+test('explicit config ignores apply before reading snapshot metadata', async (t) => {
+  const { root, git } = await fixture(t);
+  git('commit', '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  await fs.mkdir(path.join(root, 'ignored'), { recursive: true });
+  await fs.writeFile(path.join(root, 'ignored', 'package.json'), Buffer.alloc(2 * 1024 * 1024 + 1, 0));
+  await fs.writeFile(path.join(root, 'ignored', 'tsconfig.json'), Buffer.from([0]));
+  await fs.writeFile(path.join(root, 'sample.ts'), 'export const value = 1;');
+  await fs.writeFile(path.join(root, 'custom.json'), JSON.stringify({ ignore: ['ignored/**'] }));
+  git('add', '.'); git('commit', '-qm', 'metadata');
+  const result = await loadSnapshots({ resolvedRoot: root, scanAll: true, configPath: 'custom.json', registry });
+  assert.equal(result.head.omissions.some(item => item.required && item.file.startsWith('ignored/')), false);
+  const committed = await loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..HEAD`, configPath: 'custom.json', registry });
+  assert.equal(committed.head.omissions.some(item => item.required && item.file.startsWith('ignored/')), false);
+  const report = await checkSolid({ repoRoot: root, scanAll: true, configPath: 'custom.json' });
+  assert.equal(report.analysisStatus, 'complete');
+});
+
 test('nested package policy errors instead of dropping repository-wide settings', async (t) => {
   const { root, git } = await fixture(t);
   await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });

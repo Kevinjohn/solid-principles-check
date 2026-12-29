@@ -121,11 +121,11 @@ function excerptFor(text, sourceKind, hunks, findings, fileIR) {
     for (let n = Math.max(1, start); n <= Math.min(lines.length, end); n++) wanted.add(n);
   };
   const isChanged = line => sourceKind === 'changed' && hunks.some(({ start, end }) => line >= start && line <= end);
+  // Reserve finding anchors before spending the excerpt budget in any mode.
+  for (const item of findings) include(item.line, item.line);
   if (sourceKind === 'snapshot' || (sourceKind === 'changed' && !hunks.length)) {
     include(1, lines.length);
   } else {
-    // A long edit must not consume the excerpt before its reported locations.
-    for (const item of findings) include(item.line, item.line);
     if (sourceKind === 'changed') for (const { start, end } of hunks) include(start, end);
     const overlaps = item => {
       const end = item.endLine ?? item.line;

@@ -147,19 +147,29 @@ function transition(item, prior) {
   return { ...item, delta: 'worsened', previousTier: prior.tier, previousMetrics: prior.metrics ?? null };
 }
 
-function policyChanges(old, updated) {
-  const before = grouped(old);
-  const after = grouped(updated);
-  const impacts = [];
-  for (const key of new Set([...before.keys(), ...after.keys()])) {
-    const a = before.get(key) ?? [];
-    const b = after.get(key) ?? [];
-    const change = a.length > b.length ? 'relaxed' : 'introduced';
-    for (const item of (a.length > b.length ? a.slice(b.length) : b.slice(a.length))) {
-      impacts.push({ ...item, change });
-    }
+// Both evaluations use the same source snapshot. Match the actual occurrence
+// before comparing policy, since IDs can change when a bucket changes size.
+function matchPolicyOccurrences(old, updated, snapshot) {
+  const key = item => JSON.stringify([identity(item, undefined, undefined, snapshot.ir.byPath), item.line]);
+  const available = new Map();
+  for (const item of old) {
+    const id = key(item);
+    if (!available.has(id)) available.set(id, []);
+    available.get(id).push(item);
   }
-  return impacts;
+  const previous = new Map();
+  const introduced = [];
+  for (const item of updated) {
+    const prior = available.get(key(item))?.shift();
+    if (prior) previous.set(item, prior);
+    else introduced.push(item);
+  }
+  const relaxed = [...available.values()].flat();
+  const impacts = [
+    ...relaxed.map(item => ({ ...item, change: 'relaxed' })),
+    ...introduced.map(item => ({ ...item, change: 'introduced' })),
+  ];
+  return { previous, introduced, impacts };
 }
 
 function annotate(item, scope, touched) {
@@ -219,12 +229,12 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
   const reference = samePolicy ? old : evaluate(referenceSnapshot, rules, head.config, context);
   const sameInputs = reuseIdenticalInputs && samePolicy;
   const current = sameInputs ? reference : evaluate(head, rules, head.config, { ...context, previous: base });
-  const policyImpacts = samePolicy ? [] : policyChanges(old, reference);
+  const policy = samePolicy ? null : matchPolicyOccurrences(old, reference, referenceSnapshot);
+  const policyImpacts = policy?.impacts ?? [];
   // The head policy establishes which sites to compare, but the old policy
   // establishes whether each existing occurrence was active or excepted.
-  const priorById = new Map(old.map(item => [item.id, item]));
   const baseline = reference.map(item => {
-    const previous = priorById.get(item.id);
+    const previous = policy?.previous.get(item);
     return previous ? { ...item, departure: previous.departure } : item;
   });
   const cycles = compareCycles(baseline.filter(cycle), current.filter(cycle), {
@@ -241,7 +251,7 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
     renames: renamed, classes, files: referenceSnapshot.ir.byPath,
   });
   const after = grouped(current.filter(item => !cycle(item)), { files: head.ir.byPath });
-  const introduced = new Set(policyImpacts.filter(item => item.change === 'introduced').map(item => item.id));
+  const introduced = new Set(policy?.introduced ?? []);
   for (const key of new Set([...before.keys(), ...after.keys()])) {
     const matches = pair(before.get(key) ?? [], after.get(key) ?? [], referenceSnapshot, head, scope);
     for (const [item, prior] of matches.pairs) {
@@ -256,7 +266,7 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
     for (const item of removed) {
       const path = renamed.get(item.file) ?? item.file;
       const file = head.ir.byPath.get(path);
-      if (!file || file.isGenerated || file.isTest || item.departure || introduced.has(item.id)) continue;
+      if (!file || file.isGenerated || file.isTest || item.departure || introduced.has(item)) continue;
       resolved.push({ ...item, baseCommit: scope.baseCommit, delta: 'resolved', headFile: path });
     }
   }

@@ -74,6 +74,9 @@ outputs:
   exit-code:
     description: 'Original mechanical exit code: 0, 1, or 2.'
     value: ${{ steps.run.outputs.exit_code }}
+  mechanical-exit-code:
+    description: 'Original mechanical report exit code when a report is available.'
+    value: ${{ steps.run.outputs.mechanical_exit_code }}
   should-fail:
     description: 'Whether the configured fail-on threshold was exceeded (true/false).'
     value: ${{ steps.run.outputs.should_fail }}
@@ -166,7 +169,11 @@ runs:
           ARGS+=(--fail-on "$INPUT_FAIL_ON")
         fi
 
-        if [ "$INPUT_PREPARE" != "true" ] && [ "$INPUT_PREPARE" != "false" ]; then
+        if [ "$INPUT_ALL" != "true" ] && [ "$INPUT_ALL" != "false" ]; then
+          echo '::error::all must be either true or false.'
+          EXIT_CODE=2
+          ARGS=()
+        elif [ "$INPUT_PREPARE" != "true" ] && [ "$INPUT_PREPARE" != "false" ]; then
           echo '::error::prepare must be either true or false.'
           EXIT_CODE=2
           ARGS=()

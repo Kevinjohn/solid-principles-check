@@ -69,3 +69,15 @@ test('empty or invalid path mappings leave the comparison incomplete', async t =
       item.reason === 'invalid-compiler-config' && item.file === 'tsconfig.json' && item.code === code));
   }
 });
+
+test('init rejects an empty explicit target before writing any file', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-init-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL('../bin/solid-principles-check.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, 'init', '--target', ''], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Empty option --target/);
+  assert.deepEqual(await fs.readdir(cwd), []);
+});

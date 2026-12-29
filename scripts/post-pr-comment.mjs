@@ -95,6 +95,18 @@ export async function listAllIssueComments(apiBase, repo, prNumber, token, { tim
     const { data, link } = await githubRequest(nextUrl, token, {}, timeoutMs);
     if (Array.isArray(data)) all.push(...data);
     nextUrl = parseNextLink(link);
+    if (nextUrl) {
+      let next;
+      try {
+        next = new URL(nextUrl);
+      } catch {
+        throw new PostingError('pagination-failed', 'GitHub comment pagination returned an invalid URL.');
+      }
+      if (next.origin !== new URL(apiBase).origin || next.username || next.password) {
+        throw new PostingError('pagination-failed', 'GitHub comment pagination returned an untrusted URL.');
+      }
+      nextUrl = next.href;
+    }
     pages += 1;
   }
 
@@ -130,7 +142,8 @@ function configScopeFromWorkspace(inputConfig, reportConfig, workspaceRoot) {
   const reported = relativePath(reportConfig);
   if (requested === null || reported === null) return null;
   if (requested && requested !== reported) return null;
-  return reported || requested;
+  // The workflow's requested scope stays stable when the default file appears or disappears.
+  return requested;
 }
 
 function scopedCommentMarker(target, config) {

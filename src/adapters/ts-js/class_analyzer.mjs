@@ -56,7 +56,7 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
       }
       executionOwners.set(initializer, `${name}.${memberName}`);
       recordFunction(initializer, `${name}.${memberName}`, false, true, false, member);
-      methods.push({ name: memberName, line: getLineNumber(sourceFile, member.getStart(sourceFile)),
+      methods.push({ name: memberName, start: member.getStart(sourceFile), line: getLineNumber(sourceFile, member.getStart(sourceFile)),
         endLine: getLineNumber(sourceFile, member.end), isStatic: Boolean(member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)),
         isPrivate: isMemberPrivate(member, sourceFile), isAbstract: false,
         throwsNotImplemented: isThrowingNotImplemented(initializer.body, checker) });
@@ -70,7 +70,7 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
       recordFunction(member, `${name}.${memberName}`, false, true);
     }
     methods.push({
-      name: memberName, line: getLineNumber(sourceFile, member.getStart(sourceFile)), endLine: getLineNumber(sourceFile, member.end),
+      name: memberName, start: member.getStart(sourceFile), line: getLineNumber(sourceFile, member.getStart(sourceFile)), endLine: getLineNumber(sourceFile, member.end),
       isStatic: Boolean(member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)),
       isPrivate: isMemberPrivate(member, sourceFile), isAbstract,
       accessor: ts.isGetAccessorDeclaration(member) ? 'get' : ts.isSetAccessorDeclaration(member) ? 'set' : null,

@@ -17,7 +17,8 @@ export function extractContractEvidence(node, ctx) {
     if (diagnosticCache.has(memberNode)) return diagnosticCache.get(memberNode);
     const projectContext = ctx.projectContext;
     const result = { code: null, start: null, length: null };
-    if (!projectContext?.sources || !memberNode?.name || (!memberNode.body && !memberNode.initializer)) {
+    if (!projectContext?.sources || !memberNode?.name ||
+      (!memberNode.body && !memberNode.initializer && !ts.isMethodDeclaration(memberNode))) {
       diagnosticCache.set(memberNode, result);
       return result;
     }
@@ -149,22 +150,38 @@ export function extractContractEvidence(node, ctx) {
         const relativePath = snapshotPathFor(source);
         const memberType = checker.getTypeOfSymbolAtLocation(member, declaration);
         const callable = checker.getSignaturesOfType(memberType, ts.SignatureKind.Call).length > 0;
-        const ownDeclaration = node.members.find((candidate) => candidate.name?.getText(ctx.sourceFile) === member.getName());
-        const diagnostic = ownDeclaration ? getSuppressedContractDiagnostic(ownDeclaration) : { code: null, start: null, length: null };
-        const incompatible = diagnostic.code === 2416;
+        const ownDeclarations = node.members.filter((candidate) =>
+          candidate.name?.getText(ctx.sourceFile) === member.getName() &&
+          !candidate.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) &&
+          (ts.isMethodDeclaration(candidate) || ts.isGetAccessorDeclaration(candidate) ||
+            ts.isSetAccessorDeclaration(candidate) || ts.isPropertyDeclaration(candidate)),
+        );
+        const incompatibilities = [];
+        for (const own of ownDeclarations) {
+          const diagnostic = getSuppressedContractDiagnostic(own);
+          if (diagnostic.code !== 2416) continue;
+          // A diagnostic on an overload signature belongs to its implementation.
+          const implementation = ts.isMethodDeclaration(own) && !own.body
+            ? ownDeclarations.find((candidate) => ts.isMethodDeclaration(candidate) && candidate.body)
+            : own;
+          if (implementation) incompatibilities.push({
+            implementationStart: implementation.getStart(ctx.sourceFile),
+            code: diagnostic.code, start: diagnostic.start, length: diagnostic.length,
+          });
+        }
+        const property = member.declarations?.some(ts.isPropertySignature) ?? false;
+        const readonly = member.declarations?.some((declaration) =>
+          declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword)) ?? false;
         members.push({
           name: member.getName(),
           optional: Boolean(member.flags & ts.SymbolFlags.Optional),
           file: relativePath,
           line: getLineNumber(source, declaration.getStart(source)),
-          typeText: incompatible ? checker.typeToString(memberType, declaration, ts.TypeFormatFlags.NoTruncation) : undefined,
+          typeText: incompatibilities.length ? checker.typeToString(memberType, declaration, ts.TypeFormatFlags.NoTruncation) : undefined,
           callable,
-          getter: member.declarations?.some(ts.isGetAccessorDeclaration) ?? false,
-          setter: member.declarations?.some(ts.isSetAccessorDeclaration) ?? false,
-          incompatible,
-          diagnosticCode: diagnostic.code,
-          diagnosticStart: diagnostic.start,
-          diagnosticLength: diagnostic.length,
+          getter: property || (member.declarations?.some(ts.isGetAccessorDeclaration) ?? false),
+          setter: (property && !readonly) || (member.declarations?.some(ts.isSetAccessorDeclaration) ?? false),
+          incompatibilities,
         });
       }
     }
