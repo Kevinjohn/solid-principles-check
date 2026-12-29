@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { assemble } from '../skills/solid-pr-review/scripts/result.mjs';
+import { digest } from '../skills/solid-pr-review/scripts/scope.mjs';
+import { run } from '../skills/solid-pr-review/scripts/report.mjs';
+
+const hash = letter => letter.repeat(64);
+const sha = letter => letter.repeat(40);
+const file = 'src/quote.ts';
+const text = 'const gateway = new Gateway();';
+const ruleId = 'SOLID-D03';
+
+function fixture({ path = file, line = 2, source = text, verdict = 'verified', found = true,
+  status = 'pass', project = '/project', base = 'a', head = 'b', snapshot = 'a',
+  rename = {}, omissions = [], analysis = 'complete' } = {}) {
+  const entry = { sourceKind: 'changed', changeRanges: [{ start: line, end: line }], sourceLines: [{ line, text: source }], structuralOmissions: {},
+    omittedLines: 0, omittedChangeRanges: 0 };
+  const context = { snapshotId: hash(snapshot), changedContext: { [path]: entry },
+    renamedFiles: rename, omittedFiles: [], recommendedReviewMode: 'single-pass' };
+  const group = { name: 'all', files: [path], reviewer: 'reviewer', items: [{ id: ruleId, status }] };
+  const bundle = { repoRoot: project, targetPrefix: '', diff: { baseCommit: sha(base), headCommit: sha(head) },
+    coverage: { omissions, unsupportedCodeFiles: [] }, analysisStatus: analysis, findings: [],
+    suppressed: [], resolved: [], disabledRuleIds: [], reviewPolicy: { hasLayerPolicy: false },
+    shouldFail: false, exitCode: 0, summary: {}, policyImpacts: [], failOn: 'none', expiredDepartures: [] };
+  const scope = { bundle, context, groups: [group], checkerCommit: sha('c'), generation: hash(snapshot), departures: [] };
+  const decisions = found ? [{ id: 'candidate', ruleId, verdict, citations: [{ file: path, line, text: source }],
+    harm: 'Concrete coupling.', correction: 'Inject the gateway.', verifier: 'verifier', note: 'Checked.' }] : [];
+  return { scope, review: { groups: [group] }, decisions };
+}
+
+function build(f, options = {}) {
+  return assemble(f.scope, f.review, hash('d'), f.decisions, options);
+}
+
+function confirm(previous, current, overrides = {}) {
+  const entry = previous.history.records[0];
+  return { generation: current.scope.generation, previousReportHash: digest(previous),
+    resolutions: [{ key: entry.key, reviewer: 'reviewer', reason: 'The current implementation uses an injected gateway.',
+      citations: [{ file, line: 2, text: 'return gateway.quote();' }], ...overrides }] };
+}
+
+test('stable keys survive line shifts, changed review wording and a verified rename', () => {
+  const first = build(fixture());
+  const secondFixture = fixture({ line: 20, snapshot: 'b', head: 'c', base: 'b' });
+  secondFixture.decisions[0].harm = 'A different description of the same risk.';
+  const second = build(secondFixture, { previous: first });
+  assert.equal(second.history.records[0].state, 'persisting');
+  assert.equal(second.findings[0].key, first.findings[0].key);
+  const renamed = build(fixture({ path: 'src/new.ts', rename: { 'src/new.ts': file },
+    snapshot: 'c', base: 'c', head: 'd' }), { previous: second });
+  assert.equal(renamed.history.records[0].state, 'persisting');
+  assert.equal(renamed.findings[0].key, first.findings[0].key);
+  assert.match(renamed.history.records[0].file, /new.ts/);
+});
+
+test('missing, partial and unconfirmed reviews carry open findings across repeated runs', () => {
+  const first = build(fixture());
+  const partial = build(fixture({ found: false, snapshot: 'b', base: 'b', head: 'c',
+    omissions: [{ file, reason: 'bounded' }] }), { previous: first });
+  assert.equal(partial.history.records[0].state, 'unassessed');
+  assert.match(partial.history.records[0].reason, /coverage/);
+  const again = build(fixture({ path: 'src/other.ts', found: false, snapshot: 'c', base: 'b', head: 'd' }),
+    { previous: partial });
+  assert.equal(again.history.records[0].key, first.findings[0].key);
+  assert.equal(again.history.records[0].state, 'unassessed');
+  assert.match(again.history.records[0].reason, /missing|outside/);
+});
+
+test('only explicit current, passing same-file evidence can resolve a verified finding', () => {
+  const first = build(fixture());
+  const current = fixture({ found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c' });
+  const resolutions = confirm(first, current);
+  const resolved = build(current, { previous: first, resolutions });
+  assert.equal(resolved.history.records[0].state, 'resolved');
+  assert.match(resolved.history.records[0].reason, /injected/);
+  assert.equal(resolved.history.records[0].resolution.reviewer, 'reviewer');
+  assert.equal(resolved.history.records[0].resolution.citations[0].text, 'return gateway.quote();');
+  assert.match(resolved.history.previousReportHash, /^[a-f0-9]{64}$/);
+  assert.equal(build(current, { previous: resolved }).history.records.length, 0);
+  for (const change of [{ reviewer: 'other' }, { citations: [{ file, line: 2, text: 'wrong' }] },
+    { citations: [{ file: 'src/other.ts', line: 2, text: 'return gateway.quote();' }] }]) {
+    assert.throws(() => build(current, { previous: first, resolutions: confirm(first, current, change) }), /Resolution needs/);
+  }
+  assert.throws(() => build(current, { previous: first, resolutions: { ...resolutions, previousReportHash: hash('e') } }), /Stale/);
+  current.review.groups[0].items[0].status = 'unclear';
+  assert.throws(() => build(current, { previous: first, resolutions }), /Resolution needs/);
+});
+
+test('pending, omitted, unrelated and out-of-scope evidence cannot close findings', () => {
+  const first = build(fixture({ verdict: 'pending' }));
+  const current = fixture({ found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c' });
+  assert.throws(() => build(current, { previous: first, resolutions: confirm(first, current) }), /Resolution needs/);
+  const verified = build(fixture());
+  for (const options of [{ project: '/another' }, { path: 'src/other.ts' }, { analysis: 'incomplete' },
+    { omissions: [{ file, reason: 'omitted' }] }]) {
+    const next = fixture({ found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c', ...options });
+    assert.throws(() => build(next, { previous: verified, resolutions: confirm(verified, next) }), /Resolution needs/);
+    assert.equal(build(next, { previous: verified }).history.records[0].state, 'unassessed');
+  }
+});
+
+test('ambiguous anchors do not match or resolve and keys remain unique', () => {
+  const first = build(fixture());
+  const next = fixture({ snapshot: 'b', base: 'b', head: 'c' });
+  next.decisions.push({ ...next.decisions[0], id: 'other', citations: [{ file, line: 9, text }] });
+  const result = build(next, { previous: first });
+  assert.deepEqual(result.history.records.map(r => r.state), ['new', 'new', 'unassessed']);
+  assert.equal(new Set(result.history.records.map(r => r.key)).size, 3);
+  assert.match(result.history.records[2].reason, /ambiguous/);
+  assert.doesNotThrow(() => build(fixture({ found: false, snapshot: 'c', base: 'c', head: 'd' }), { previous: result }));
+});
+
+test('different project or unproven lineage cannot match even identical anchors', () => {
+  const first = build(fixture());
+  for (const opts of [{ project: '/other', snapshot: 'b', base: 'b', head: 'c' },
+    { snapshot: 'b', base: 'x', head: 'c' }]) {
+    const next = build(fixture(opts), { previous: first });
+    assert.deepEqual(next.history.records.map(r => r.state), ['new', 'unassessed']);
+    assert.notEqual(next.findings[0].key, first.findings[0].key);
+  }
+  const legacy = structuredClone(first);
+  delete legacy.history;
+  delete legacy.projectId;
+  delete legacy.findings[0].key;
+  const migrated = build(fixture({ snapshot: 'b', base: 'b', head: 'c' }), { previous: legacy });
+  assert.equal(migrated.history.records[0].state, 'persisting');
+  const unrelated = build(fixture({ snapshot: 'b', base: 'x', head: 'c' }), { previous: legacy });
+  assert.deepEqual(unrelated.history.records.map(r => r.state), ['new', 'unassessed']);
+});
+
+test('invalid previous reports and malformed command options are rejected', () => {
+  const first = build(fixture());
+  assert.throws(() => build(fixture(), { previous: {} }), /compatible previous/);
+  const bad = structuredClone(first);
+  bad.history.records[0].origin.snapshotId = 'bad';
+  assert.throws(() => build(fixture(), { previous: bad }), /Invalid history origin/);
+  const missing = structuredClone(first);
+  missing.history.records = [];
+  assert.throws(() => build(fixture(), { previous: missing }), /does not match findings/);
+  assert.throws(() => run(['queue', 'bundle', sha('a'), 'run', '--previous', 'file']), /Usage/);
+  assert.throws(() => run(['build', 'bundle', sha('a'), 'run', '--previous']), /Usage/);
+});
+
+test('unrelated omissions do not prevent resolution, but unchanged lines do', () => {
+  const first = build(fixture());
+  const current = fixture({ found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c',
+    omissions: [{ file: 'tests/quote.test.ts', reason: 'unsupported language' }] });
+  const resolutions = confirm(first, current);
+  assert.equal(build(current, { previous: first, resolutions }).history.records[0].state, 'resolved');
+  current.scope.context.changedContext[file].changeRanges = [{ start: 5, end: 5 }];
+  assert.throws(() => build(current, { previous: first, resolutions }), /changed line/);
+});
+
+test('working-tree inventories and diffs retain known-project continuity', () => {
+  for (const mode of ['all', 'diff']) {
+    const first = fixture();
+    const next = fixture({ snapshot: 'b', head: 'c' });
+    first.scope.bundle.diff = mode === 'all' ? null : { baseCommit: sha('a'), headCommit: null };
+    next.scope.bundle.diff = mode === 'all' ? null : { baseCommit: sha('a'), headCommit: null };
+    const previous = build(first);
+    const result = build(next, { previous });
+    assert.equal(result.history.records[0].state, 'persisting');
+    assert.equal(result.findings[0].key, previous.findings[0].key);
+  }
+});
+
+test('out-of-hunk structural summaries do not hide a cited correction, but truncated source blocks it', () => {
+  const prior = build(fixture());
+  const fixed = fixture({ found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c' });
+  const excerpt = fixed.scope.context.changedContext[file];
+  excerpt.structuralOmissions = { functions: 2 };
+  const resolutions = confirm(prior, fixed);
+  const review = build(fixed, { previous: prior, resolutions });
+  assert.equal(review.history.records[0].state, 'resolved');
+  assert.equal(review.omissions.length, 1);
+  excerpt.omittedLines = 1;
+  assert.throws(() => build(fixed, { previous: prior, resolutions }), /Resolution needs/);
+});
+
+test('duplicate quotes stay open on repeated comparisons without recycling a key', () => {
+  const pair = fixture();
+  pair.decisions.push({ ...pair.decisions[0], id: 'other', citations: [{ file, line: 9, text }] });
+  let prior = build(pair);
+  for (let i = 0; i < 2; i++) {
+    prior = build(structuredClone(pair), { previous: structuredClone(prior) });
+    const records = prior.history.records;
+    assert.equal(new Set(records.map(r => r.key)).size, records.length);
+    assert.ok(records.every(entry => ['new', 'unassessed'].includes(entry.state)));
+  }
+});
+
+test('reviewing the same snapshot or quoting the same offending line cannot establish a fix', () => {
+  const first = build(fixture());
+  const current = fixture({ found: false, source: 'return gateway.quote();' });
+  const resolutions = confirm(first, current);
+  assert.throws(() => build(current, { previous: first, resolutions }), /Resolution needs/);
+  const unchanged = fixture({ found: false, snapshot: 'c' });
+  const stale = confirm(first, unchanged, { citations: [{ file, line: 2, text }] });
+  assert.throws(() => build(unchanged, { previous: first, resolutions: stale }), /Resolution needs/);
+  stale.resolutions[0].citations[0].unrelated = 'extra';
+  assert.throws(() => build(unchanged, { previous: first, resolutions: stale }), /resolution citation/);
+  const carried = build(current, { previous: first }).history.records[0];
+  assert.equal(carried.harm, first.findings[0].harm);
+  assert.equal(carried.correction, first.findings[0].correction);
+});
+
+test('significant spaces inside a source literal do not match a different call', () => {
+  const prior = build(fixture({ source: "send('a  b')" }));
+  const again = build(fixture({ source: "send('a b')", snapshot: 'c' }), { previous: prior });
+  assert.deepEqual(again.history.records.map(entry => entry.state), ['new', 'unassessed']);
+});
+
+test('a change in another file cannot resolve an unchanged inventory finding', () => {
+  const prior = fixture();
+  const next = fixture({ snapshot: 'b', found: false });
+  for (const f of [prior, next]) {
+    f.scope.bundle.diff = null;
+    const excerpt = f.scope.context.changedContext[file];
+    excerpt.sourceKind = 'snapshot';
+    excerpt.sourceLines.push({ line: 3, text: 'return gateway.quote();' });
+  }
+  const previous = build(prior);
+  const resolutions = confirm(previous, next, { citations: [{ file, line: 3, text: 'return gateway.quote();' }] });
+  assert.throws(() => build(next, { previous, resolutions }), /Resolution needs/);
+});

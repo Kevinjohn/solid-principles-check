@@ -1,4 +1,5 @@
-import { mechanical } from './scope.mjs';
+import { digest, mechanical } from './scope.mjs';
+import { reconcile } from './history.mjs';
 
 function observations(bundle) {
   const { findings, suppressed, resolved, disabledRuleIds, reviewPolicy, analysisStatus,
@@ -31,7 +32,7 @@ function limits({ bundle, context }) {
   return omissions;
 }
 
-export function assemble(scope, review, reviewHash, decisions) {
+export function assemble(scope, review, reviewHash, decisions, options = {}) {
   const { bundle, context, checkerCommit, generation, departures } = scope;
   const questions = review.groups.flatMap(group => group.items.filter(item => item.status === 'unclear')
     .map(({ id, question, reason }) => ({ group: group.name, id, question, reason })));
@@ -42,14 +43,17 @@ export function assemble(scope, review, reviewHash, decisions) {
   const mode = context.recommendedReviewMode;
   const status = mode.startsWith('skip-') ? mode : omissions.length || summary.pending || summary.unclear
     ? 'reviewed with limits' : 'reviewed supplied excerpts';
-  return {
+  const report = {
     schemaVersion: '1.0', reportType: 'external-review', checkerCommit, generation, reviewHash,
+    projectId: bundle.repoRoot ? digest(bundle.repoRoot) : null,
     mode, status, summary, diff: bundle.diff, snapshotId: context.snapshotId, targetPrefix: bundle.targetPrefix,
     mechanical: observations(bundle), coverage: bundle.coverage, omissions, departures, groups: review.groups,
     supportingRanges: Object.fromEntries(Object.entries(context.additionalContext ?? {}).map(([file, value]) => [file, value.ranges])),
     findings: decisions.filter(item => item.verdict !== 'disproved'),
     dismissed: decisions.filter(item => item.verdict === 'disproved'), questions,
   };
+  report.history = reconcile(report, scope, options, omissions);
+  return report;
 }
 
 // Treat repository paths, reviewer notes and source as literal text in Markdown.
@@ -92,6 +96,19 @@ export function markdown(report) {
     lines.push('## ' + literal(group.name) + ' / ' + literal(group.reviewer), '', group.files.map(literal).join(', '), '',
       ...group.items.map(item => '- ' + item.id + ' (' + item.status + ') ' + literal(item.reason)), '');
   }
+  lines.push('## Review history', '');
+  for (const entry of report.history.records) {
+    lines.push('- ' + entry.state + ' ' + entry.ruleId + ' ' + literal(entry.file) + ':' + entry.line +
+      ' (' + entry.key + ') ' + literal(entry.reason));
+    if (entry.resolution) {
+      lines.push('  Reviewed by ' + literal(entry.resolution.reviewer) + '.');
+      for (const citation of entry.resolution.citations) {
+        lines.push('  - ' + literal(citation.file) + ':' + citation.line + ' ' + literal(citation.text));
+      }
+    }
+  }
+  if (!report.history.records.length) lines.push('No open advisory findings or new resolutions.');
+  lines.push('');
   lines.push('## Coverage', '', report.omissions.length + ' omissions or limits. See [full records](findings.json).', '');
   for (const omission of report.omissions) {
     lines.push('- ' + [omission.side, omission.file, omission.reason, omission.specifier].filter(Boolean).map(literal).join(' / '));

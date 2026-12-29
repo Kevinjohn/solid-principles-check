@@ -196,15 +196,24 @@ try {
     assert.equal(risk.status, 0);
     const preparation = reportFrom(risk);
     assert.deepEqual(preparation.findings, []);
+    const workflow = path.join(installedPackageRoot, 'skills/solid-pr-review/scripts/workflow.mjs');
+    for (const pin of [[], ['--checker', 'invalid']]) {
+      const rejected = run(process.execPath, [workflow, '--target', fixtureRoot, '--all', ...pin], {
+        cwd: fixtureRoot, env: fixtureEnv, allowed: [2],
+      });
+      assert.match(rejected.stderr, /checker|pin|commit/i, 'Installed workflow must require a trusted checker pin');
+    }
     const work = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-installed-report-'));
     try {
-      const script = path.join(installedPackageRoot, 'skills/solid-pr-review/scripts/report.mjs');
       const bundle = path.join(work, 'change.json');
-      const folder = path.join(work, 'run');
-      const step = command => run(process.execPath, [script, command, bundle, 'a'.repeat(40), folder], { cwd: work, env: fixtureEnv });
-      const json = name => JSON.parse(readFileSync(path.join(folder, name), 'utf8'));
+      const step = (...args) => JSON.parse(run(process.execPath, [workflow, ...args], {
+        cwd: work, env: { ...fixtureEnv, TMPDIR: work, TMP: work, TEMP: work },
+      }).stdout);
       await fs.writeFile(bundle, risk.stdout);
-      step('init');
+      const started = step('--bundle', bundle, '--checker', 'a'.repeat(40));
+      assert.equal(started.stage, 'review');
+      const folder = started.directory;
+      const json = name => JSON.parse(readFileSync(path.join(folder, name), 'utf8'));
       const review = json('review.json');
       const [group] = review.groups;
       group.reviewer = 'concurrency-reviewer';
@@ -222,14 +231,14 @@ try {
         }],
       });
       await fs.writeFile(path.join(folder, 'review.json'), JSON.stringify(review));
-      step('queue');
+      assert.equal(step('--resume', folder).stage, 'verify');
       const verification = json('verify.json');
       Object.assign(verification.decisions[0], {
         verifier: 'concurrency-verifier', verdict: 'verified',
         note: 'A writes 1 then suspends. B writes 2 before A resumes and reads 2.',
       });
       await fs.writeFile(path.join(folder, 'verify.json'), JSON.stringify(verification));
-      step('build');
+      assert.equal(step('--resume', folder).stage, 'complete');
       const output = json('result/findings.json');
       assert.deepEqual(output.findings.map(item => item.ruleId), ['SOLID-D06']);
       assert.equal(output.mechanical.checks.length, 5);

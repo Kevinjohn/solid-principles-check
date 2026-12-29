@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { run } from './report.mjs';
+import { checkReview } from './review.mjs';
+import { digest, loadScope, requireThat } from './scope.mjs';
+import { previousEntries } from './history.mjs';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const read = file => JSON.parse(readFileSync(file, 'utf8'));
+const write = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+const prepareOptions = ['target', 'diff', 'all', 'config', 'compiler-inputs', 'context', 'fail-on'];
+const usage = `node workflow.mjs [--target DIR] [--branch | --diff BASE...HEAD | --all] [--previous findings.json]
+node workflow.mjs --bundle FILE [--previous findings.json]
+node workflow.mjs --resume DIRECTORY
+
+Start from a trusted checker checkout, or supply --checker SHA or SOLID_CHECKER_SHA.
+Preparation also accepts --config, --compiler-inputs, --context and --fail-on.
+Pass approved advisory exceptions with --departures FILE at start.
+Fill the named record privately, then resume until stage is complete.`;
+
+function checkerPin(explicit) {
+  let pin = explicit ?? process.env.SOLID_CHECKER_SHA;
+  if (pin === undefined && existsSync(join(root, '.git'))) {
+    const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+    requireThat(realpathSync(git('rev-parse', '--show-toplevel')) === realpathSync(root) &&
+      !git('status', '--porcelain', '--', 'bin', 'src', 'skills/solid-pr-review', 'package.json', 'pnpm-lock.yaml'),
+    'Use a clean trusted checker checkout.');
+    pin = git('rev-parse', 'HEAD');
+  }
+  requireThat(/^[a-f0-9]{40}$/.test(pin ?? ''), 'Supply a trusted checker commit with --checker or SOLID_CHECKER_SHA.');
+  return pin;
+}
+
+// A feature branch often tracks its own remote head. Comparing against that
+// upstream would silently skip work which has already been pushed.
+function branchRange(target) {
+  const git = (...args) => spawnSync('git', ['-C', target, ...args], { encoding: 'utf8' });
+  const symbolic = git('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
+  const bases = symbolic.status === 0 ? [symbolic.stdout.trim()] :
+    ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'];
+  for (const base of bases) {
+    if (git('show-ref', '--verify', '--quiet', base).status === 0) return base + '...HEAD';
+  }
+  throw new Error('Cannot identify the branch base. Supply --diff BASE...HEAD.');
+}
+
+function prepare(values, destination, input) {
+  if (values.bundle !== undefined) {
+    requireThat(!prepareOptions.some(key => Object.hasOwn(values, key)), 'Cannot combine --bundle with preparation options.');
+    write(destination, input);
+    return;
+  }
+  const args = [join(root, 'bin/solid-principles-check.mjs'), 'prepare', '--out', destination];
+  for (const key of prepareOptions) {
+    if (values[key] === true) args.push('--' + key);
+    else if (values[key] !== undefined) args.push('--' + key + '=' + values[key]);
+  }
+  const result = spawnSync(process.execPath, args, { stdio: ['ignore', 'ignore', 'inherit'] });
+  if (result.error) throw result.error;
+  requireThat(result.status === 0 || (result.status === 2 && existsSync(destination) &&
+    read(destination).exitCode === 2), 'Preparation failed. No review was started.');
+}
+
+function targetRoot(target) {
+  const path = realpathSync(target);
+  const git = spawnSync('git', ['-C', path, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  return git.status === 0 ? realpathSync(git.stdout.trim()) : path;
+}
+
+function start(values) {
+  const pin = checkerPin(values.checker);
+  if (values.branch) {
+    requireThat(!values.all && values.diff === undefined && values.bundle === undefined,
+      'Use --branch, --diff, --all or --bundle separately.');
+    values.diff = branchRange(values.target ?? '.');
+  }
+  const previous = values.previous === undefined ? undefined : read(values.previous);
+  if (values.previous !== undefined) {
+    requireThat(previous, 'Expected a previous findings.json report.');
+    previousEntries(previous);
+  }
+  const temporary = realpathSync(tmpdir());
+  const input = values.bundle === undefined ? undefined : read(values.bundle);
+  if (input) {
+    // A CI bundle can name a different machine's repository. Check the actual
+    // output location independently of any path in that input.
+    const tree = spawnSync('git', ['-C', temporary, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' });
+    requireThat(tree.stdout?.trim() !== 'true', 'Set TMPDIR outside the local Git working tree.');
+  }
+  const target = input ? input.repoRoot : targetRoot(values.target ?? '.');
+  if (target) {
+    const path = relative(target, temporary);
+    requireThat(isAbsolute(path) || path === '..' || path.startsWith('..' + sep),
+      'Set TMPDIR to a private location outside the target.');
+  }
+  const parent = mkdtempSync(join(temporary, 'solid-review-'));
+  const directory = join(parent, 'run');
+  const bundle = join(parent, 'bundle.json');
+  prepare(values, bundle, input);
+  chmodSync(bundle, 0o600);
+  const departures = [];
+  if (values.departures !== undefined) {
+    departures.push(join(parent, 'departures.json'));
+    write(departures[0], read(values.departures));
+  }
+  run(['init', bundle, pin, directory, ...departures]);
+  renameSync(bundle, join(directory, 'bundle.json'));
+  if (departures.length) renameSync(departures[0], join(directory, 'departures.json'));
+  const { generation } = read(join(directory, 'review.json'));
+  const previousReportHash = previous ? digest(previous) : null;
+  if (previous) {
+    write(join(directory, 'previous.json'), previous);
+    write(join(directory, 'resolutions.json'), { generation, previousReportHash, resolutions: [] });
+  }
+  write(join(directory, 'session.json'), { pin, generation, previousReportHash, departures: Boolean(departures.length) });
+  return directory;
+}
+
+function advance(directory, initial) {
+  const file = name => join(directory, name);
+  const session = read(file('session.json'));
+  const bundle = file('bundle.json');
+  const departures = session.departures ? [file('departures.json')] : [];
+  const scope = loadScope(bundle, session.pin, ...departures);
+  requireThat(session.generation === scope.generation, 'Review inputs changed. Start a fresh run.');
+  const previous = session.previousReportHash ? ['--previous', file('previous.json')] : [];
+  if (previous.length) requireThat(digest(read(previous[1])) === session.previousReportHash, 'Previous report changed.');
+  const { analysisStatus, exitCode } = scope.bundle;
+  const state = { directory, analysisStatus, exitCode, mode: scope.context.recommendedReviewMode,
+    base: scope.bundle.diff?.baseCommit, head: scope.bundle.diff?.headCommit };
+  const args = [bundle, session.pin, directory, ...departures];
+  const review = read(file('review.json'));
+  const ready = file('result');
+  const reviewing = { ...state, stage: 'review', record: file('review.json') };
+  const queue = file('verify.json');
+  if (!existsSync(queue)) {
+    requireThat(!existsSync(ready), 'Verification record missing from completed review.');
+    requireThat(review.generation === scope.generation, 'Stale review generation');
+    if (scope.groups.length && (initial || review.groups.some(group =>
+      group.reviewer === '' || group.items.some(item => item.status === '' || item.reason === '')))) return reviewing;
+    run(['queue', ...args]);
+  }
+  const verification = read(queue);
+  if (!existsSync(ready) && verification.decisions.some(item =>
+      item.verdict === '' || item.verifier === '' || item.note === '')) {
+    const expected = checkReview(scope, review).queue;
+    const pending = verification.decisions.map(item => ({ ...item, verifier: '', verdict: '', note: '' }));
+    requireThat(digest({ ...verification, decisions: pending }) === digest(expected), 'Stale or changed verification queue.');
+    return { ...state, stage: 'verify', record: queue };
+  }
+  run(['build', ...args, ...previous], { resume: true });
+  return { ...state, stage: 'complete', report: file('result/report.md'),
+    findings: file('result/findings.json'), questions: file('result/unclear.md') };
+}
+
+try {
+  const strings = ['resume', 'bundle', 'checker', 'departures', 'previous', ...prepareOptions.filter(k => k !== 'all')];
+  const { values } = parseArgs({ options: {
+    ...Object.fromEntries(strings.map(key => [key, { type: 'string' }])),
+    branch: { type: 'boolean' }, all: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+  } });
+  if (values.help) console.log(usage);
+  else {
+    const resume = values.resume !== undefined;
+    requireThat(!resume || (values.resume && Object.keys(values).length === 1), 'Use --resume DIRECTORY alone.');
+    const state = advance(resume ? resolve(values.resume) : start(values), !resume);
+    console.log(JSON.stringify(state));
+    if (state.exitCode === 2 || state.analysisStatus === 'incomplete') process.exitCode = 2;
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 2;
+}
