@@ -21,8 +21,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - name: Run the same comparison in advisory mode
+        id: advisory
+        uses: Kevinjohn/solid-principles-check@16edaf4e5c640927876f2ecdd9af0e85afd46a4d
+        with:
+          target: consumer
+          comment: 'false'
+          fail-on: none
+          sarif-file: advisory.sarif
       - name: Check the consumer's layer policy
-        uses: Kevinjohn/solid-principles-check@ce9ec3546300913fcb7f6f8bdc32687f109cfebd
+        uses: Kevinjohn/solid-principles-check@16edaf4e5c640927876f2ecdd9af0e85afd46a4d
         id: solid
         with:
           target: consumer
@@ -33,16 +41,23 @@ jobs:
       - name: Verify the same-job preparation and mechanical result
         if: always()
         env:
+          ADVISORY: ${{ steps.advisory.outputs.json-file }}
+          ADVISORY_BUNDLE: ${{ steps.advisory.outputs.prepare-file }}
           BUNDLE: ${{ steps.solid.outputs.prepare-file }}
           REPORT: ${{ steps.solid.outputs.json-file }}
           EXIT_CODE: ${{ steps.solid.outputs.exit-code }}
         run: |
+          test -z "$ADVISORY_BUNDLE"
+          test -s "$ADVISORY"
           test -s "$BUNDLE"
           test -s "$REPORT"
           node -e '
             const fs = require("node:fs");
             const assert = require("node:assert/strict");
             const report = JSON.parse(fs.readFileSync(process.env.REPORT, "utf8"));
+            const advisory = JSON.parse(fs.readFileSync(process.env.ADVISORY, "utf8"));
+            assert.ok(advisory.exitCode === 0 && !advisory.shouldFail && advisory.analysisStatus === "complete");
+            assert.ok(JSON.stringify(advisory.findings) === JSON.stringify(report.findings));
             let bundle;
             try { bundle = JSON.parse(fs.readFileSync(process.env.BUNDLE, "utf8")); }
             catch { throw new Error("Unreadable preparation bundle"); }
