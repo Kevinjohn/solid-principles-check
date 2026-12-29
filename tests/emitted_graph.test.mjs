@@ -236,9 +236,9 @@ test('only sources with candidate runtime loads request emit evidence', async ()
   const emitted = [];
   const projectContext = {
     ...project,
-    emittedSpecifiersFor(file) {
+    emittedOriginsFor(file) {
       emitted.push(file);
-      return project.emittedSpecifiersFor(file);
+      return project.emittedOriginsFor(file);
     },
   };
   const ir = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: new Map(Object.entries(sources)), projectContext });
@@ -246,4 +246,180 @@ test('only sources with candidate runtime loads request emit evidence', async ()
   assert.equal(ir.byPath.get('use.ts').imports[0].isEmitted, true);
   assert.equal(ir.byPath.get('types.ts').imports[0].isTypeOnly, true);
   assert.ok(ir.byPath.get('broken.ts').parseErrors.length > 0);
+});
+
+test('D01 excludes an inferred type re-export even when the other module loads the barrel', async () => {
+  const sources = {
+    'src/barrel.ts': "export { Port } from './port.js'; export const live = 1;",
+    'src/port.ts': "import { live } from './barrel.js'; export interface Port {} export const value = live;",
+  };
+  await withProject({ 'tsconfig.json': moduleConfig({ noEmit: true }), ...sources }, async root => {
+    const emitted = emitProject(root, Object.keys(sources), {});
+    assert.doesNotMatch(emitted.get('.emitted/src/barrel.js'), /port\.js/);
+    assert.match(emitted.get('.emitted/src/port.js'), /barrel\.js/);
+    const report = await checkSolid({ repoRoot: root, scanAll: true, failOn: 'error' });
+    assert.equal(report.analysisStatus, 'complete');
+    assert.equal(report.exitCode, 0);
+    assert.deepEqual(report.findings.filter(item => item.ruleId === 'SOLID-D01'), []);
+  });
+});
+
+test('D01 follows const enum inlining directly and through a barrel', async () => {
+  const sources = {
+    'src/direct.ts': "import { Code } from './code.js'; export const direct = Code.Ready;",
+    'src/code.ts': "import './direct.js'; import './through.js'; export const enum Code { Ready = 1 }",
+    'src/through.ts': "import { Code } from './barrel.js'; export const through = Code.Ready;",
+    'src/barrel.ts': "export { Code } from './code.js';",
+  };
+  for (const isolatedModules of [false, true]) {
+    const options = { isolatedModules };
+    await withProject({ 'tsconfig.json': moduleConfig(options), ...sources }, async root => {
+      const emitted = emitProject(root, Object.keys(sources), options);
+      for (const name of ['direct', 'through', 'barrel']) {
+        assert.equal(/from\s+['"]\.\/(?:code|barrel)\.js['"]/.test(emitted.get(`.emitted/src/${name}.js`)), isolatedModules);
+      }
+      const result = await checkSolid({ repoRoot: root, scanAll: true, failOn: 'error' });
+      assert.equal(result.analysisStatus, 'complete');
+      assert.equal(result.exitCode, Number(isolatedModules));
+      const cycles = result.findings.filter(item => item.ruleId === 'SOLID-D01');
+      assert.deepEqual(cycles.map(item => item.metrics.cycleMembers), isolatedModules ? [Object.keys(sources).sort()] : []);
+    });
+  }
+});
+
+test('D01 keeps concrete re-exports in mixed TypeScript and JavaScript dependency cycles', async () => {
+  for (const extension of ['ts', 'js']) {
+    const sources = {
+      [`src/barrel.${extension}`]: extension === 'ts' ? "export { Port, value } from './port.js';" : "export { value } from './port.js';",
+      [`src/port.${extension}`]: "import './barrel.js'; export const value = 1;" + (extension === 'ts' ? ' export interface Port {}' : ''),
+    };
+    await withProject({ 'tsconfig.json': moduleConfig({ allowJs: true, noEmit: true }), ...sources }, async root => {
+      const emitted = emitProject(root, Object.keys(sources), { allowJs: true });
+      assert.match(emitted.get('.emitted/src/barrel.js'), /port\.js/);
+      assert.match(emitted.get('.emitted/src/port.js'), /barrel\.js/);
+      const report = await checkSolid({ repoRoot: root, scanAll: true, failOn: 'error' });
+      assert.equal(report.analysisStatus, 'complete');
+      assert.equal(report.exitCode, 1);
+      assert.deepEqual(report.findings.map(item => item.ruleId), ['SOLID-D01']);
+    });
+  }
+});
+
+const cycles = (report) => report.findings.filter(({ ruleId }) => ruleId === 'SOLID-D01');
+
+test('type re-export and deferred import of the same specifier do not close a cycle', async () => {
+  await withProject({
+    'tsconfig.json': moduleConfig({}),
+    'src/a.ts': "export { Port } from './b.js'; export const later = () => import('./b.js');",
+    'src/b.ts': "import './a.js'; export interface Port {} export const ok = true;",
+  }, async (repoRoot) => {
+    const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
+    assert.deepEqual(cycles(report), []);
+    assert.equal(report.analysisStatus, 'complete');
+  });
+});
+
+test('an erased re-export does not hide a later eager import of the same specifier', async () => {
+  await withProject({
+    'tsconfig.json': moduleConfig({}),
+    'src/a.ts': "// solid-ignore(SOLID-D01): staged\nexport { Port } from './b.js';\nimport './b.js';",
+    'src/b.ts': "import './a.js'; export interface Port {} export const ok = true;",
+  }, async (repoRoot) => {
+    const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
+    assert.equal(report.analysisStatus, 'complete');
+    assert.equal(report.exitCode, 1);
+    assert.deepEqual(cycles(report).map(({ metrics }) => metrics.edges.map(({ from, to, line }) => [from, to, line])), [[
+      ['src/a.ts', 'src/b.ts', 3], ['src/b.ts', 'src/a.ts', 1],
+    ]]);
+  });
+});
+
+test('rewritten TypeScript extensions retain runtime cycle identity', async () => {
+  await withProject({
+    'tsconfig.json': moduleConfig({ rewriteRelativeImportExtensions: true }),
+    'src/a.ts': "import './b.ts';",
+    'src/b.ts': "import './a.ts';",
+  }, async (repoRoot) => {
+    const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
+    assert.equal(report.analysisStatus, 'complete');
+    assert.equal(report.exitCode, 1);
+    assert.deepEqual(cycles(report).map(({ metrics }) => metrics.edges.map(({ from, to, line }) => [from, to, line])), [[
+      ['src/a.ts', 'src/b.ts', 1], ['src/b.ts', 'src/a.ts', 1],
+    ]]);
+  });
+});
+
+test('CommonJS, AMD, and System project emits retain eager runtime cycles', async () => {
+  for (const module of ['CommonJS', 'AMD', 'System']) {
+    await withProject({
+      'tsconfig.json': moduleConfig({ module, moduleResolution: 'Node10' }),
+      'src/a.ts': "import { b } from './b'; export const a = b;",
+      'src/b.ts': "import { a } from './a'; export const b = a;",
+    }, async (repoRoot) => {
+      const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
+      assert.equal(report.analysisStatus, 'complete');
+      assert.deepEqual(cycles(report).map(({ metrics }) => new Set(metrics.edges.map(({ from, to }) => `${from} -> ${to}`))), [new Set([
+        'src/a.ts -> src/b.ts', 'src/b.ts -> src/a.ts',
+      ])], `${module} must preserve both eager edges`);
+    });
+  }
+});
+
+test('a deferred and eager import of one specifier keep only the eager cycle edge', async () => {
+  await withProject({
+    'tsconfig.json': moduleConfig({}),
+    'src/a.ts': "import { b } from './b.js';\nexport const later = () => import('./b.js');\nexport const a = b;",
+    'src/b.ts': "import { a } from './a.js'; export const b = a;",
+  }, async (repoRoot) => {
+    const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
+    assert.equal(report.analysisStatus, 'complete');
+    assert.equal(report.exitCode, 1);
+    assert.deepEqual(cycles(report).map(({ metrics }) => metrics.edges.map(({ from, to, line }) => [from, to, line])), [[
+      ['src/a.ts', 'src/b.ts', 1], ['src/b.ts', 'src/a.ts', 1],
+    ]]);
+  });
+});
+
+test('uppercase source extensions can import a lower-case module without aborting the scan', async () => {
+  for (const name of ['src/main.JS', 'src/main.TS']) {
+    await withProject({
+      [name]: "import './helper.js';",
+      'src/helper.js': 'export const ok = true;',
+    }, async repoRoot => {
+      const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
+      assert.equal(report.analysisStatus, 'complete');
+      assert.deepEqual(report.coverage.head.analyzed, ['src/helper.js', name]);
+      assert.equal(report.exitCode, 0);
+    });
+  }
+});
+
+test('a downleveled template literal still identifies its original require call', async () => {
+  for (const target of ['ES5', 'ES2022']) {
+    await withProject({
+      'tsconfig.json': moduleConfig({ target, module: 'CommonJS', moduleResolution: 'Node', allowJs: true }),
+      'src/a.js': "const b = require(`./b.js`); exports.b = b;",
+      'src/b.js': "const a = require('./a.js'); exports.a = a;",
+    }, async repoRoot => {
+      const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
+      assert.equal(report.analysisStatus, 'complete');
+      assert.equal(report.exitCode, 1);
+      assert.deepEqual(cycles(report).map(item => item.metrics.cycleMembers), [['src/a.js', 'src/b.js']]);
+    });
+  }
+});
+
+test('a downleveled dynamic import remains an emitted deferred load', async () => {
+  const sources = {
+    'a.ts': 'export const load = () => import(`./b.js`);',
+    'b.ts': 'export const live = true;',
+  };
+  const files = Object.keys(sources);
+  const config = { compilerOptions: { target: 'ES5', module: 'CommonJS', moduleResolution: 'Node' } };
+  const projectContext = createSnapshotProject({ files, sources, config });
+  const ir = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: new Map(Object.entries(sources)), projectContext });
+  const [edge] = ir.byPath.get('a.ts').imports;
+  assert.equal(edge.resolvedPath, 'b.ts');
+  assert.equal(edge.isEmitted, true);
+  assert.equal(edge.isDeferred, true);
 });

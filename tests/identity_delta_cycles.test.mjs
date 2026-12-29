@@ -30,7 +30,8 @@ function fixture(t, files) {
   for (const [file, content] of Object.entries(files)) put(file, content);
   commit();
   const check = (options = {}) => checkSolid({ repoRoot: root, diffSpec: 'HEAD~1...HEAD', failOn: 'error', ...options });
-  return { root, git, put, commit, check };
+  const changedPaths = () => git('diff', '--name-status', '-M', 'HEAD~1', 'HEAD');
+  return { root, git, put, commit, check, changedPaths };
 }
 
 function cycles(report) {
@@ -201,4 +202,113 @@ test('D01 compares eager loads under the same file selection policy on both side
   assert.equal(result.analysisStatus, 'complete');
   assert.equal(result.exitCode, 0);
   assert.deepEqual(result.suppressed.map(({ file, line }) => [file, line]), [['b.ts', 2]]);
+});
+
+test('D01 keeps a JS helper to TypeScript port from creating a new cycle delta', async (t) => {
+  const f = fixture(t, {
+    'src/main.js': 'import "./helper.js"; export const ready = true;',
+    'src/helper.js': 'import "./main.js"; export function helper(value) { return value; }',
+  });
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
+  const longComment = '// ' + 'ported helper documentation '.repeat(12);
+  f.commit({
+    'src/main.js': 'import "./helper.ts"; export const ready = true;',
+    'src/helper.js': null,
+    'src/helper.ts': `${longComment}\n${longComment}\nimport "./main.js";\nexport function helper(value: string): string { return value; }`,
+  });
+  assert.match(f.changedPaths(), /^D\tsrc\/helper\.js$/m);
+  assert.match(f.changedPaths(), /^A\tsrc\/helper\.ts$/m);
+  const delta = await f.check();
+  assert.deepEqual(cycles(delta), []);
+  assert.deepEqual(delta.resolved, []);
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
+});
+
+test('D01 keeps a module.js to module/index.js reorganization in the same cycle', async (t) => {
+  const f = fixture(t, {
+    'src/module.js': 'import "./helper.js"; export const ready = true;',
+    'src/helper.js': 'import "./module.js"; export const helper = true;',
+  });
+  f.commit({
+    'src/module.js': null,
+    'src/module/index.js': 'import "../helper.js"; export const ready = true;',
+    'src/helper.js': 'import "./module/index.js"; export const helper = true;',
+  });
+  assert.match(f.changedPaths(), /^D\tsrc\/module\.js$/m);
+  assert.match(f.changedPaths(), /^A\tsrc\/module\/index\.js$/m);
+  const delta = await f.check();
+  assert.deepEqual(cycles(delta), []);
+  assert.deepEqual(delta.resolved, []);
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
+});
+
+test('D01 still reports a newly introduced back edge during a same-stem port', async (t) => {
+  const f = fixture(t, {
+    'src/main.js': 'import "./helper.js"; export const ready = true;',
+    'src/helper.js': 'export const helper = true;',
+  });
+  f.commit({
+    'src/main.js': 'import "./helper.ts"; export const ready = true;',
+    'src/helper.js': null,
+    'src/helper.ts': 'import "./main.js"; export const helper: boolean = true;',
+  });
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(cycles(result).map(({ file, line }) => [file, line]), [['src/helper.ts', 1]]);
+  assert.deepEqual(result.resolved, []);
+});
+
+test('D01 reactivates a removed exception across a same-stem port', async (t) => {
+  const f = fixture(t, {
+    'src/main.js': '// solid-ignore(SOLID-D01): staged port\nimport "./helper.js";',
+    'src/helper.js': 'import "./main.js";',
+  });
+  f.commit({
+    'src/main.js': null,
+    'src/main.ts': 'import "./helper.js";',
+  });
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(result.suppressed, []);
+  assert.equal(cycles(result).length, 1);
+  assert.equal(cycles(result)[0].delta, 'reactivated');
+  assert.equal(cycles(result)[0].previousDeparture.reason, 'staged port');
+});
+
+test('D01 does not join an ambiguous index reorganization to hide a new cycle', async (t) => {
+  const f = fixture(t, {
+    'src/module.js': 'import "./consumer.js"; export const ready = true;',
+    'src/module/index.js': 'export const nested = true;',
+    'src/consumer.js': 'import "./module.js";',
+  });
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
+  f.commit({
+    'src/module.js': null,
+    'src/consumer.js': 'import "./module/index.js";',
+    'src/module/index.js': 'import "../consumer.js"; export const nested = true;',
+  });
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.equal(cycles(result).length, 1);
+  assert.deepEqual(result.resolved, []);
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
+});
+
+test('D01 does not join competing same-stem modules to hide a new cycle', async (t) => {
+  const f = fixture(t, {
+    'src/module.js': 'import "./consumer.js"; export const ready = true;',
+    'src/module.jsx': 'export const other = true;',
+    'src/consumer.js': 'import "./module.js";',
+  });
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
+  f.commit({
+    'src/module.js': null,
+    'src/consumer.js': 'import "./module.ts";',
+    'src/module.ts': 'import "./consumer.js"; export const migrated: boolean = true;',
+  });
+  const result = await f.check();
+  assert.equal(result.exitCode, 1);
+  assert.equal(cycles(result).length, 1);
+  assert.deepEqual(result.resolved, []);
+  assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
 });

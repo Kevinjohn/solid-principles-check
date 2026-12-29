@@ -256,7 +256,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
     pending.push({ specifier, isTypeOnly, line, bindings, bindingAliases, flags });
   }
 
-  function publishImport({ specifier, isTypeOnly, line, bindings, bindingAliases, flags, hasLiveBinding }, emitted) {
+  function publishImport({ specifier, line, bindings, bindingAliases, flags, hasLiveBinding }, emitted) {
     const compilerPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode);
     const runtime = emitted ? resolveEmittedTarget(relPath, specifier, resolverCtx, flags.usageNode, compilerPath) : null;
     const resolvedPath = runtime ? runtime.resolvedPath ?? null : compilerPath;
@@ -277,7 +277,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
     const record = {
       specifier,
       resolvedPath,
-      isTypeOnly: emittedBySpecifier ? !emitted : Boolean(isTypeOnly),
+      isTypeOnly: !emitted,
       hasTypeOnlyBindings: Boolean(flags.hasTypeOnlyBindings),
       isEmitted: Boolean(emitted),
       isDeferred,
@@ -323,32 +323,13 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
 
   collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext);
 
-  const candidates = new Map();
+  const emitted = pending.some(entry => !entry.flags.isWholeTypeOnly)
+    ? projectContext?.emittedOriginsFor?.(relPath)
+    : null;
   for (const entry of pending) {
-    if (entry.flags.isWholeTypeOnly) continue;
-    entry.hasLiveBinding = entry.bindings.some(hasRuntimeBindingUse);
-    if (!candidates.has(entry.specifier)) candidates.set(entry.specifier, []);
-    candidates.get(entry.specifier).push(entry);
-  }
-  // Explicit type declarations cannot claim emission. Among repeated value
-  // imports prefer executable binding uses and direct loads over erased uses.
-  function evidenceRank(entry) {
-    return Number(entry.flags.isRuntimeCall || entry.hasLiveBinding ||
-      (!entry.isTypeOnly && (entry.flags.isReExport || entry.bindings.length === 0)));
-  }
-
-  const emittedBySpecifier = candidates.size ? projectContext?.emittedSpecifiersFor?.(relPath) : null;
-  const retained = new Set();
-  for (const [specifier, candidatesForSpecifier] of candidates) {
-    const emittedCount = emittedBySpecifier?.get(specifier) ?? 0;
-    if (candidatesForSpecifier.length > emittedCount && emittedCount > 0) {
-      candidatesForSpecifier.sort((a, b) => evidenceRank(b) - evidenceRank(a));
-    }
-    for (const entry of candidatesForSpecifier.slice(0, emittedCount)) retained.add(entry);
-  }
-  for (const entry of pending) {
-    const emitted = emittedBySpecifier ? retained.has(entry) : !entry.isTypeOnly;
-    publishImport(entry, emitted);
+    const retained = emitted ? emitted.has(entry.flags.usageNode.pos) : !entry.isTypeOnly;
+    entry.hasLiveBinding = retained && entry.bindings.some(hasRuntimeBindingUse);
+    publishImport(entry, retained);
   }
   return { imports, reExports, importByBinding, importedBindingSet, ambientImportCouplings };
 }

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import ts from 'typescript';
+import { getScriptKind } from './ast_utils.mjs';
 import { buildResolverContext, resolveProjectPathAlias, resolveWorkspaceImport } from './import_resolver.mjs';
 
 const INPUT_OR_EMIT_DIAGNOSTICS = new Set([18002, 18003, 5055]);
@@ -119,7 +120,8 @@ export function createSnapshotProject({
     getSourceFile(fileName, languageVersion) {
       const text = absoluteFiles.get(path.resolve(fileName));
       if (text === undefined) return undefined;
-      return ts.createSourceFile(fileName, text, languageVersion, true);
+      const kind = SOURCE_EXTENSIONS.has(path.extname(fileName).toLowerCase()) ? getScriptKind(fileName) : undefined;
+      return ts.createSourceFile(fileName, text, languageVersion, true, kind);
     },
   };
 
@@ -193,36 +195,52 @@ export function createSnapshotProject({
           redirectedReference));
     },
   };
-  const program = ts.createProgram({ rootNames: absoluteRoots, options: compilerOptions, host: programHost });
+  // Ask the snapshot's program what would run, even for type-check-only
+  // projects. Only JavaScript is collected and nothing is written to disk.
+  const emitOptions = {
+    ...compilerOptions,
+    allowNonTsExtensions: true,
+    noEmit: false,
+    noEmitOnError: false,
+    emitDeclarationOnly: false,
+    declaration: false,
+    composite: false,
+    outFile: undefined,
+    // Match TypeScript's in-memory transpiler. A .ts and a .jsx can
+    // share an output name because each source has a separate callback.
+    suppressOutputPathCheck: true,
+  };
+  const program = ts.createProgram({ rootNames: absoluteRoots, options: emitOptions, host: programHost });
   const checker = program.getTypeChecker();
-  // The parsed program covers every source. Only files with a possible runtime
-  // load need a second compiler pass to distinguish retained and erased imports.
-  function emittedSpecifiersFor(relPath) {
+
+  function emittedOriginsFor(relPath) {
     const fileName = path.resolve(root, pathCodec.toHost(relPath));
-    if (program.getSourceFile(fileName)?.isDeclarationFile) return new Map();
-    const sourceText = normalizedSources.get(relPath);
-    const output = ts.transpileModule(sourceText, {
-      fileName,
-      compilerOptions: { ...compilerOptions, noEmit: false },
-      reportDiagnostics: true,
-    });
-    const emitted = new Map();
-    const markEmitted = (specifier) => emitted.set(specifier, (emitted.get(specifier) ?? 0) + 1);
-    const emittedFile = ts.createSourceFile(`${relPath}.js`, output.outputText, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-    const visit = (node) => {
-      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-        if (node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) markEmitted(node.moduleSpecifier.text);
-      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteralLike(node.arguments[0])) {
-        markEmitted(node.arguments[0].text);
-      } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require' && ts.isStringLiteralLike(node.arguments[0])) {
-        markEmitted(node.arguments[0].text);
+    const file = program.getSourceFile(fileName);
+    const emitted = new Set();
+    if (file?.isDeclarationFile) return emitted;
+    if (!file) throw new Error(`Missing snapshot source for dependency analysis: ${relPath}`);
+
+    // Track original positions within this file. Downleveling a template
+    // literal can replace the node while preserving its source position.
+    // Two references with the same spelling may load at different times,
+    // and a rewritten extension need not match its original specifier.
+    function recordOrigins(node) {
+      if (ts.isStringLiteralLike(node)) {
+        const pos = ts.getOriginalNode(node).pos;
+        if (pos >= 0) emitted.add(pos);
       }
-      ts.forEachChild(node, visit);
+      ts.forEachChild(node, recordOrigins);
+    }
+    const after = () => transformed => {
+      recordOrigins(transformed);
+      return transformed;
     };
-    visit(emittedFile);
-    diagnostics.push(...(output.diagnostics ?? []));
+    const output = program.emit(file, () => {}, undefined, false, { after: [after] });
+    if (output.emitSkipped) throw new Error(`Cannot determine emitted imports for ${relPath}`);
+    diagnostics.push(...output.diagnostics);
     return emitted;
   }
+
   const sourceFiles = new Map();
   for (const sourceFile of program.getSourceFiles()) {
     const relPath = sourceRelativePath(sourceFile.fileName, root, pathCodec);
@@ -265,7 +283,7 @@ export function createSnapshotProject({
     }
   }
 
-  return { checker, program, compilerOptions, sourceFiles, sources: normalizedSources, files: fileNames, partitioned, emittedSpecifiersFor, diagnostics, projectDiagnostics, resolveModule, isCommonJsFile, currentDirectory: root };
+  return { checker, program, compilerOptions, sourceFiles, sources: normalizedSources, files: fileNames, partitioned, emittedOriginsFor, diagnostics, projectDiagnostics, resolveModule, isCommonJsFile, currentDirectory: root };
 }
 
 function normalizeConfigPath(configPath, root) {

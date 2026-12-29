@@ -36,8 +36,38 @@ function selectTrigger(finding, candidates, changes, changedFiles, head) {
   return candidates.length ? { edge: select(candidates) } : changes[0];
 }
 
-export function compareCycles(before, after, {renamed, changedFiles, base, head}) {
-  const map = file => renamed.get(file) ?? file;
+// A JS to TS port or a move to a directory entry point can change
+// enough lines for Git to see a deletion and an addition. Only D01
+// compares logical modules. Other rules still need the physical path.
+function moduleEntries(files) {
+  const entries = new Map();
+  for (const file of files) {
+    if (!/\.[jt]sx?$/.test(file) || file.endsWith('.d.ts')) continue;
+    const key = file.replace(/(?:\/index)?\.[jt]sx?$/, '');
+    entries.set(key, entries.has(key) ? null : file);
+  }
+  return entries;
+}
+
+function cycleRenames(renamed, deletedFiles, base, head) {
+  if (!deletedFiles.size) return renamed;
+  const before = moduleEntries(base.files);
+  const after = moduleEntries(head.files);
+  const moves = new Map(renamed);
+  const destinations = new Set(renamed.values());
+  for (const [key, from] of before) {
+    if (!deletedFiles.has(from)) continue;
+    const to = after.get(key);
+    if (!to || destinations.has(to)) continue;
+    if (base.ir.byPath.get(from)?.adapter !== 'ts-js' || head.ir.byPath.get(to)?.adapter !== 'ts-js') continue;
+    moves.set(from, to);
+  }
+  return moves;
+}
+
+export function compareCycles(before, after, {renamed, changedFiles, deletedFiles, base, head}) {
+  const moves = after.length ? cycleRenames(renamed, deletedFiles, base.reference ?? base, head) : renamed;
+  const map = file => moves.get(file) ?? file;
   const previousEdges = new Map();
   for (const finding of before) {
     for (const { from, to, line } of finding.metrics.edges) {
@@ -52,7 +82,6 @@ export function compareCycles(before, after, {renamed, changedFiles, base, head}
   for (const finding of after) {
     const { edges } = finding.metrics;
     const fresh = [];
-    const retained = new Set();
     const changes = [];
     for (const edge of edges) {
       const key = edgeKey(edge.from, edge.to);
@@ -62,7 +91,6 @@ export function compareCycles(before, after, {renamed, changedFiles, base, head}
         fresh.push(edge);
         continue;
       }
-      retained.add(old.finding);
       const prior = exceptionAt(old.finding, old.edge, base);
       const current = exceptionAt(finding, edge, head);
       if (Boolean(prior) !== Boolean(current)) {
@@ -91,7 +119,7 @@ export function compareCycles(before, after, {renamed, changedFiles, base, head}
       metrics: { ...finding.metrics, witness, newlyCyclicEdges: fresh },
     };
     if (fresh.length) {
-      for (const old of retained) replacements.set(old, result);
+      for (const member of finding.metrics.cycleMembers) replacements.set(member, result);
     }
     added.push(result);
   }
@@ -103,7 +131,8 @@ export function compareCycles(before, after, {renamed, changedFiles, base, head}
     if (path.slice(1).every((next, i) => currentEdges.has(edgeKey(map(path[i]), map(next))))) continue;
     // A replacement loop is still active. Show the retired route alongside it,
     // without crediting a fix for a loop rerouted by the same edit.
-    const replacement = replacements.get(old);
+    const shared = path.find(file => replacements.has(map(file)));
+    const replacement = shared && replacements.get(map(shared));
     if (replacement) (replacement.metrics.replacedWitnesses ??= []).push(path);
     else removed.push(old);
   }

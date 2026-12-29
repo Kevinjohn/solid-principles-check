@@ -268,7 +268,9 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
     const previous = priorById.get(item.id);
     return previous ? { ...item, departure: previous.departure } : item;
   });
-  const cycles = compareCycles(baseline.filter(cycle), current.filter(cycle), {renamed, changedFiles: changedFileSet, base, head});
+  const cycles = compareCycles(baseline.filter(cycle), current.filter(cycle), {
+    renamed, changedFiles: changedFileSet, deletedFiles: context.deletedFileSet, base, head,
+  });
   // A cycle in a diff is anchored to the triggering edge, which can differ
   // from its full-scan anchor. Apply directives only at that final location.
   const reanchored = cycles.added.map(({departure, ...item}) => item);
