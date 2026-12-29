@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assemble } from '../skills/solid-pr-review/scripts/result.mjs';
+import { assemble, unclear } from '../skills/solid-pr-review/scripts/result.mjs';
 import { digest } from '../skills/solid-pr-review/scripts/scope.mjs';
 import { run } from '../skills/solid-pr-review/scripts/report.mjs';
 
@@ -181,11 +181,13 @@ test('duplicate quotes stay open on repeated comparisons without recycling a key
   const pair = fixture();
   pair.decisions.push({ ...pair.decisions[0], id: 'other', citations: [{ file, line: 9, text }] });
   let prior = build(pair);
+  const keys = prior.findings.map(item => item.key);
   for (let i = 0; i < 2; i++) {
     prior = build(structuredClone(pair), { previous: structuredClone(prior) });
     const records = prior.history.records;
     assert.equal(new Set(records.map(r => r.key)).size, records.length);
-    assert.ok(records.every(entry => ['new', 'unassessed'].includes(entry.state)));
+    assert.deepEqual(records.map(r => r.key), keys);
+    assert.ok(records.every(entry => entry.state === 'persisting'));
   }
 });
 
@@ -238,4 +240,128 @@ test('approved caller evidence can support a resolution but cannot serve as its 
   caller.text = 'const gateway = injected;';
   citations.reverse();
   assert.throws(() => build(current, { previous: prior, resolutions }), /Resolution needs/);
+});
+
+test('ambiguous matches across snapshots stop growing on an exact replay', () => {
+  const prior = build(fixture());
+  const pair = fixture({ snapshot: 'b' });
+  pair.decisions.push({ ...pair.decisions[0], id: 'other', citations: [{ file, line: 9, text }] });
+  const changed = build(pair, { previous: prior });
+  const again = build(structuredClone(pair), { previous: changed });
+  assert.deepEqual(again.history.records.map(r => r.key), changed.history.records.map(r => r.key));
+  assert.deepEqual(again.history.records.map(r => r.state), ['persisting', 'persisting', 'unassessed']);
+});
+
+test('cumulative and inventory fixes need fresh evidence even if the excerpt changed', () => {
+  for (const inventory of [false, true]) {
+    const before = fixture();
+    const after = fixture({ snapshot: 'b', head: 'c', found: false });
+    const stale = { file, line: 3, text: 'export const version = 1;' };
+    const guard = { file, line: 1, text: 'if (gateway) return gateway.quote();' };
+    for (const f of [before, after]) {
+      const excerpt = f.scope.context.changedContext[file];
+      excerpt.sourceLines.push({ line: 3, text: stale.text });
+      excerpt.changeRanges = [{ start: 1, end: 4 }];
+      if (inventory) {
+        f.scope.bundle.diff = null;
+        excerpt.sourceKind = 'snapshot';
+      }
+    }
+    const previous = build(before);
+    const lines = after.scope.context.changedContext[file].sourceLines;
+    lines.push({ line: 4, text: '// unrelated' });
+    const resolve = citation => build(after, { previous, resolutions: confirm(previous, after, { citations: [citation] }) });
+    assert.throws(() => resolve(stale), /Resolution needs/);
+    lines.unshift({ line: 1, text: guard.text });
+    assert.equal(resolve(guard).history.records[0].state, 'resolved');
+    before.scope.context.changedContext[file].omittedLines = 1;
+    const limited = build(before);
+    assert.throws(() => build(after, { previous: limited,
+      resolutions: confirm(limited, after, { citations: [guard] }) }), /Resolution needs/);
+  }
+});
+
+test('a cumulative deletion needs a new boundary, even when the endpoint survives', () => {
+  const before = fixture();
+  const after = fixture({ found: false, snapshot: 'c', head: 'c', source: 'return gateway.quote();' });
+  const endpoint = { line: 3, text: 'return gateway.quote();' };
+  const old = before.scope.context.changedContext[file];
+  old.sourceLines.push(endpoint);
+  const current = after.scope.context.changedContext[file];
+  current.changeRanges = [];
+  current.deletionRanges = [{ start: 2, end: 2 }];
+  const resolve = () => {
+    const previous = build(before);
+    return build(after, { previous, resolutions: confirm(previous, after) });
+  };
+  assert.equal(resolve().history.records[0].state, 'resolved');
+  old.deletionRanges = [{ start: 3, end: 3 }];
+  assert.throws(resolve, /Resolution needs/);
+});
+
+test('a finding in another file does not prevent a file-specific passing review', () => {
+  const previous = build(fixture());
+  const other = 'src/other.ts';
+  for (const sharded of [false, true]) {
+    const next = fixture({ path: other, snapshot: 'b', base: 'b', head: 'c', status: 'fail' });
+    const fixed = fixture({ found: false, source: 'return gateway.quote();' });
+    next.scope.context.changedContext[file] = fixed.scope.context.changedContext[file];
+    const group = next.review.groups[0];
+    group.items[0].candidates = next.decisions;
+    if (sharded) {
+      const separate = { ...fixed.review.groups[0], name: 'fixed' };
+      next.review.groups.push(separate);
+      next.scope.groups.push(separate);
+    } else group.files.push(file);
+    const resolutions = confirm(previous, next);
+    const result = build(next, { previous, resolutions });
+    assert.deepEqual(result.history.records.map(item => item.state), ['new', 'resolved']);
+    assert.equal(result.findings[0].citations[0].file, other);
+    if (!sharded) {
+      group.items[0].candidates = [{ citations: [{ file, line: 2, text: 'return gateway.quote();' }] }];
+      assert.throws(() => build(next, { previous, resolutions }), /Resolution needs/);
+    }
+  }
+});
+
+test('only an independently disproved matching pending claim leaves follow-up', () => {
+  const previous = build(fixture({ verdict: 'pending' }));
+  const next = fixture({ verdict: 'disproved' });
+  const result = build(next, { previous });
+  assert.equal(result.dismissed[0].key, previous.findings[0].key);
+  assert.equal(result.history.records[0].state, 'dismissed');
+  assert.equal(build(fixture({ found: false }), { previous: result }).history.records.length, 0);
+  next.decisions[0].harm = 'A different problem.';
+  const open = build(next, { previous });
+  assert.equal(open.history.records[0].state, 'unassessed');
+  assert.match(unclear(open), /Concrete coupling/);
+  assert.doesNotMatch(unclear(open), /No open questions/);
+  assert.equal(open.status, 'reviewed with limits');
+});
+
+test('older reports with duplicate unassessed entries retain their active keys without further growth', () => {
+  const pair = fixture();
+  pair.decisions.push({ ...pair.decisions[0], id: 'other', citations: [{ file, line: 9, text }] });
+  pair.scope.context.changedContext[file].sourceLines.push({ line: 9, text });
+  let previous = build(pair);
+  previous.history.records.push(...previous.history.records.map((entry, i) => ({
+    ...entry, key: ruleId + '-' + String(i).repeat(24), state: 'unassessed',
+  })));
+  const keys = previous.history.records.map(r => r.key);
+  for (let i = 0; i < 3; i++) {
+    previous = build(structuredClone(pair), { previous });
+    assert.deepEqual(previous.history.records.map(r => r.key), keys);
+    assert.deepEqual(previous.history.records.map(r => r.state), ['persisting', 'persisting', 'unassessed', 'unassessed']);
+  }
+});
+
+test('a dismissal at another occurrence cannot close a pending claim after an edit', () => {
+  const before = fixture({ verdict: 'pending' });
+  before.scope.context.changedContext[file].sourceLines.push({ line: 9, text });
+  const next = fixture({ verdict: 'disproved', line: 9, snapshot: 'b', head: 'c' });
+  next.scope.context.changedContext[file].sourceLines.push({ line: 2, text }, { line: 11, text: '// unrelated' });
+  const report = build(next, { previous: build(before) });
+  assert.equal(report.history.records[0].state, 'unassessed');
+  assert.equal(report.dismissed[0].key, undefined);
+  assert.match(unclear(report), /Carried pending/);
 });

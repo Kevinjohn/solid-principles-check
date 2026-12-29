@@ -129,3 +129,51 @@ test('affected files seed direct imports and callers after a resolved alias chan
   const request = await f.request(prep.snapshotId, ['src/infra/db.ts', 'src/caller.ts']);
   assert.ok(f.prepare('--context', request).additionalContext['src/caller.ts']);
 });
+
+test('type-only and out-of-target resolution changes do not expose hidden paths', async t => {
+  const config = (types, runtime) => JSON.stringify({ compilerOptions: { paths: {
+    '@contract': [types], '@external': [runtime],
+  } } });
+  const f = await fixture(t, {
+    'tsconfig.json': config('./src/contracts/old.ts', './outside/old.ts'),
+    'src/contracts/old.ts': 'export interface Contract {}\n',
+    'src/contracts/new.ts': 'export interface Contract {}\n',
+    'outside/old.ts': 'export class External {}\n',
+    'outside/new.ts': 'export class External {}\n',
+    'src/app.ts': "import type { Contract } from '@contract';\nimport {\n  External,\n} from '@external';\nexport const value = new External();\n",
+  });
+  await f.put('tsconfig.json', config('./src/contracts/new.ts', './outside/new.ts'));
+  const result = JSON.parse((await f.run()).stdout);
+  const prep = result.prepareContext;
+  assert.equal(prep.recommendedReviewMode, 'single-pass');
+  assert.ok(prep.runtimeBindingChanges.some(change =>
+    change.file === 'src/app.ts' && change.line === 2 && change.specifier === null && change.specifierOmitted &&
+    change.before === null && change.after === null &&
+    change.beforeOutsideTarget && change.afterOutsideTarget));
+  assert.equal(prep.runtimeBindingChanges.some(change => change.specifier === '@contract'), false);
+  assert.ok(prep.changedContext['src/app.ts'].bindingLines.includes(2));
+  const output = JSON.stringify(prep);
+  assert.doesNotMatch(output, /outside\/old\.ts|outside\/new\.ts/);
+});
+
+test('emitted non-type re-exports and escaped specifiers retain runtime binding evidence', async t => {
+  const config = target => JSON.stringify({ compilerOptions: { paths: { '@db': [target] } } });
+  const f = await fixture(t, {
+    'tsconfig.json': config('./src/db1.ts'),
+    'src/db1.ts': 'export class Db { id = 1; }\n',
+    'src/db2.ts': 'export class Db { id = 2; }\n',
+    'src/multi.ts': "import {\n  Db,\n} from '@db';\nexport const db = new Db();\n",
+    'src/barrel.ts': "export { Db } from '@db';\n",
+    'src/escaped.ts': "import { Db } from '@\\u0064b';\nexport const db = new Db();\n",
+  });
+  await f.put('tsconfig.json', config('./src/db2.ts'));
+  const prep = f.prepare();
+  for (const [file, line] of [['src/multi.ts', 1], ['src/barrel.ts', 1], ['src/escaped.ts', 1]]) {
+    assert.ok(prep.runtimeBindingChanges.some(change => change.file === file && change.line === line), file);
+    assert.ok(prep.changedContext[file].bindingLines.includes(line));
+    assert.ok(prep.changedContext[file].sourceLines.some(row => row.line === line));
+  }
+  const escaped = prep.runtimeBindingChanges.find(change => change.file === 'src/escaped.ts');
+  assert.equal(escaped.specifier, null);
+  assert.equal(escaped.specifierOmitted, true);
+});

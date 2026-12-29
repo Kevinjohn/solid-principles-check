@@ -189,11 +189,13 @@ function filterRenameMap(rawRenames, allFileSet) {
 function readDiffHunks(gitRoot, diffArgs, changedPaths) {
   return new Promise((resolve, reject) => {
     const child = spawn('git', [
-      '-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ...diffArgs,
+      '-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short',
+      '--inter-hunk-context=0', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ...diffArgs,
       ...(changedPaths.pathspecArgs ?? []),
     ], { cwd: gitRoot, stdio: ['ignore', 'pipe', 'pipe'] });
     const changedLinesByFile = new Map();
     const deletionBoundariesByFile = new Map();
+    const replacementsByFile = new Map();
     let pathIndex = -1;
     let currentFile = null;
     let previousHeader = null;
@@ -217,6 +219,10 @@ function readDiffHunks(gitRoot, diffArgs, changedPaths) {
       const oldCount = match[2] === undefined ? 1 : Number(match[2]);
       const start = Number(match[3]);
       const count = match[4] === undefined ? 1 : Number(match[4]);
+      if (oldCount && count) {
+        if (!replacementsByFile.has(currentFile)) replacementsByFile.set(currentFile, []);
+        replacementsByFile.get(currentFile).push({ start, count });
+      }
       if (count > 0) changedLinesByFile.get(currentFile).push({ start, end: start + count - 1 });
       // A zero-length head range identifies a deletion between surviving lines.
       // Keep that boundary separate from additions until head line counts are known.
@@ -245,7 +251,7 @@ function readDiffHunks(gitRoot, diffArgs, changedPaths) {
       if (code !== 0) {
         reject(new Error(`git diff failed${signal ? ` (${signal})` : ''}: ${stderr.trim() || `exit ${code}`}`));
       } else {
-        resolve({ changedLinesByFile, deletionBoundariesByFile });
+        resolve({ changedLinesByFile, deletionBoundariesByFile, replacementsByFile });
       }
     });
   });
@@ -253,7 +259,7 @@ function readDiffHunks(gitRoot, diffArgs, changedPaths) {
 
 async function collectDiffMetadata(gitRoot, diffArgs, targetPrefix) {
   const pathspecArgs = targetPrefix ? ['--', targetPrefix.slice(0, -1)] : [];
-  const nameStatusRaw = runGit(gitRoot, ['diff', '--name-status', '-M', '-z', ...diffArgs, ...pathspecArgs], {
+  const nameStatusRaw = runGit(gitRoot, ['diff', '--no-color', '--name-status', '-M', '-z', ...diffArgs, ...pathspecArgs], {
     allowFailure: false,
   });
   const parsed = parseNameStatusZ(nameStatusRaw);
@@ -310,6 +316,7 @@ async function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignor
     renameMap: filterRenameMap(meta.renameMap, allFileSet),
     changedLinesByFile: meta.changedLinesByFile,
     deletionBoundariesByFile: meta.deletionBoundariesByFile,
+    replacementsByFile: meta.replacementsByFile,
     untrackedFiles: [],
   };
 }
@@ -367,6 +374,7 @@ async function resolveWorktreeDiffScope({ gitRoot, targetPrefix, ignorePatterns 
     renameMap: filterRenameMap(meta.renameMap, allFileSet),
     changedLinesByFile: meta.changedLinesByFile,
     deletionBoundariesByFile: meta.deletionBoundariesByFile,
+    replacementsByFile: meta.replacementsByFile,
     untrackedFiles,
   };
 }
@@ -388,6 +396,7 @@ function buildFullScanScope({ gitRoot, rootForFiles, targetPrefix, allFiles }) {
     renameMap: new Map(),
     changedLinesByFile: new Map(),
     deletionBoundariesByFile: new Map(),
+    replacementsByFile: new Map(),
     untrackedFiles: [],
   };
 }

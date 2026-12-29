@@ -82,8 +82,8 @@ For each item supply a specific `reason` and one `status`.
 
 Leave `candidates` empty for the first three statuses. Each candidate needs a specific consequence, the smallest useful correction and exact citations. Use a nonblank first citation from this group's supplied `sourceLines`.
 
-- In changed files use `changeRanges`, including new untracked files. A deletion can instead use either nonblank endpoint of a range in `deletionRanges`. Explain the consequence from the remaining behavior. Do not quote deleted text.
-- In an unchanged affected file use only a mechanical location listed in `affectedLines`. Explain the changed dependency or policy and its effect without claiming the source line was edited.
+- In changed files use `changeRanges`, including new untracked files. A deletion, including replacement with only whitespace, can instead use either nonblank endpoint of a range in `deletionRanges`. Explain the consequence from the remaining behavior. Do not quote deleted text.
+- For an affected location, use a mechanical site in `affectedLines` or a runtime import in `bindingLines`. Check `runtimeBindingChanges` for the previous and current targets. A move or configuration edit may redirect a binding without editing its import. Trace the behavior before claiming harm.
 - In an inventory use any supplied source line. Surrounding lines and `additionalContext` can support a candidate. If no eligible primary citation exists, use `unclear`.
 
 One example candidate follows.
@@ -103,9 +103,9 @@ One example candidate follows.
 
 ## 5. Recheck previous findings
 
-Review the new evidence first. Compare against `previous.json` using each finding's stable `key`. A unique matching primary line survives line moves and proven renames. Never copy a prior verdict. A missing candidate, reviewer disagreement or an absent file cannot demonstrate a fix.
+Review the new evidence first. Compare against `previous.json` using each finding's stable `key`. A unique matching primary line survives line moves and proven renames. On the identical snapshot, use exact locations to distinguish repeated lines. Across edits leave ambiguous matches open. Never copy a prior verdict. A missing candidate, reviewer disagreement or an absent file cannot demonstrate a fix.
 
-For each **verified** prior issue actually fixed, add one entry to the prefilled `resolutions` array in `resolutions.json` before resuming. Keep the generation and previous report hash. Use the assigned reviewer, a passing assessment and an exact changed line, surviving deletion boundary or inventory line in that file. An affected location alone cannot establish a fix. Require a changed snapshot and source excerpt. Do not reuse the original offending line. After that primary citation, include exact supporting lines from the bundle, including approved additional context. Explain how the new behavior rules out the original harm.
+For each **verified** prior issue actually fixed, add one entry to the prefilled `resolutions` array in `resolutions.json` before resuming. Keep the generation and previous report hash. Use the assigned reviewer and cite the exact correction in that file. Pass the assessment for that file. If the group fails or has departures solely in other files, retain their candidates and explain the file-specific pass in this resolution. An affected location alone cannot establish a fix. Require a changed snapshot and source excerpt. For a cumulative diff or inventory, cite a line or deletion boundary that is new since the prior review. A line already in the branch diff is insufficient. If the earlier report lacks the comparison evidence, leave the issue open and establish a new baseline. Do not reuse the original offending line. After that primary citation, include exact supporting lines from the bundle, including approved additional context. Explain how the new behavior rules out the original harm.
 
 ```json
 {
@@ -116,12 +116,12 @@ For each **verified** prior issue actually fixed, add one entry to the prefilled
 }
 ```
 
-If the project, scope, revision, coverage or correction is uncertain, leave the entry out. A pending finding needs a fresh verdict before it can earn resolution credit. The report distinguishes new, persisting, resolved and unassessed findings. Unassessed items remain open across reviews. Retain the report privately for the next comparison.
+If the project, scope, revision, coverage or correction is uncertain, leave the entry out. A pending finding needs a fresh verdict before it can earn resolution credit. A verifier can disprove a resubmitted pending claim. Its dismissal is separate from fix credit. Report new, persisting, resolved, dismissed and unassessed records separately. Include carried pending questions from earlier runs. Unassessed items remain open across reviews. Retain the report privately for the next comparison.
 
 ## 6. Verify independently and report
 
 Resume after review. With no candidates the workflow builds immediately. For each queued candidate, a different reviewer must read the same bundle, rubric and candidate. Try to disprove the consequence with scope, lifetime, compatibility, optional capabilities, finite protocols or another concrete explanation. Fill only `verifier`, `verdict` and `note`. Record the evidence that supports or defeats the claim. Use `verified` for demonstrated harm, `disproved` for a defeated claim and `pending` for insufficient evidence. State what would settle each pending claim. A concrete call sequence with a traceable result can demonstrate harm without a production incident. Resume after verification.
 
-Only a successful build produces `result/`. Read `report.md` for the review, `findings.json` for full evidence and coverage, and `unclear.md` for open questions. Original item statuses record first-pass reasoning. Count final verdicts only. Disproved candidates remain in `dismissed` and never erase mechanical findings. Pending and verified candidates remain distinct in `findings`. A blocked or interrupted run has no final decision. Resume the unfinished stage with the original inputs. If a queued review changes, start a fresh run. Preserve prior reports separately.
+Only a successful build produces `result/`. Read `report.md` for the review, `findings.json` for full evidence and coverage, and `unclear.md` for open questions. Original item statuses record first-pass reasoning. Count final verdicts only. Disproved candidates remain in `dismissed` and never erase mechanical findings. Pending and verified candidates remain distinct in `findings`. A blocked or interrupted run has no final decision. Resume the unfinished stage with the original inputs. Verification binds the recheck to the queued resolutions. If the record is missing or changed, restore the original or start a fresh run. Never edit queued evidence to force completion. Preserve prior reports separately.
 
 All run files can contain private source. Share only with authorized recipients. The script checks structure, attribution labels and exact evidence against operator-supplied inputs. It cannot authenticate the bundle, prove a judgment or alter the CLI or Action exit.

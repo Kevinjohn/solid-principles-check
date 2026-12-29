@@ -129,6 +129,39 @@ function selectionFor(snapshot) {
   };
 }
 
+function importBindings(ir, file) {
+  return (ir.byPath.get(file)?.imports ?? [])
+    .filter(item => item.isEmitted && !item.isTypeOnly)
+    .map(item => ({ line: item.line, specifier: item.specifier,
+      bindings: [...(item.bindings ?? [])].sort(), resolvedPath: item.resolvedPath ?? null }))
+    .sort((a, b) => a.line - b.line || a.specifier.localeCompare(b.specifier));
+}
+
+function resolvedRuntimeBindingDeltas(baseIR, headIR, renameMap = new Map()) {
+  const result = [];
+  for (const file of headIR.byPath.keys()) {
+    const oldFile = renameMap.get(file) ?? file;
+    const previous = importBindings(baseIR, oldFile);
+    const next = importBindings(headIR, file);
+    const buckets = new Map();
+    for (const item of previous) {
+      const key = JSON.stringify([item.specifier, item.bindings]);
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(item);
+    }
+    for (const item of next) {
+      const key = JSON.stringify([item.specifier, item.bindings]);
+      const old = buckets.get(key)?.shift();
+      const previousTarget = old?.resolvedPath;
+      const currentTarget = renameMap.get(item.resolvedPath) ?? item.resolvedPath;
+      if (!old || previousTarget === currentTarget) continue;
+      result.push({ file, line: item.line, specifier: item.specifier,
+        before: old.resolvedPath, after: item.resolvedPath });
+    }
+  }
+  return result.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.specifier.localeCompare(b.specifier));
+}
+
 const REUSABLE_INPUT = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 function reusableInputsMatch(base, head, scope) {
   if (base.compilerInputs?.sha256 !== head.compilerInputs?.sha256) return false;
@@ -259,6 +292,7 @@ export async function runSolidCheck({
     result.prepareContext = await prepareContextBuilder({
       scope: { ...scope, allFiles: scope.allFiles.filter(inTarget), changedFiles, deletedFiles, renameMap }, headIR: head.ir, headSources: head.sources,
       unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings, analysisStatus,
+      runtimeBindingChanges: base && !reusedBaseAnalysis ? resolvedRuntimeBindingDeltas(base.ir, head.ir, scope.renameMap) : [],
       policy: { config: head.config, expired: head.expired }, compilerInputs: head.compilerInputs, contextRequest: prepareContextRequest,
     });
   }

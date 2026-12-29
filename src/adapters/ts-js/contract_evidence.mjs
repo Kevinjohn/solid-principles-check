@@ -1,10 +1,14 @@
 import ts from 'typescript';
-import { getLineNumber } from './ast_utils.mjs';
+import { getLineNumber, unwrapTypeExprs } from './ast_utils.mjs';
 import { createSnapshotProject } from './project.mjs';
 
-export function isFunctionProperty(node) {
-  return ts.isPropertyDeclaration(node) && Boolean(node.initializer &&
-    (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)));
+export function isCallableProperty(node, checker) {
+  if (!ts.isPropertyDeclaration(node)) return false;
+  const initializer = node.initializer && unwrapTypeExprs(node.initializer);
+  if (initializer && (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) return true;
+  if (!checker) return false;
+  const type = checker.getTypeAtLocation(node.initializer ?? node);
+  return checker.getSignaturesOfType(type, ts.SignatureKind.Call).length > 0;
 }
 
 export function extractContractEvidence(node, ctx) {
@@ -159,7 +163,7 @@ export function extractContractEvidence(node, ctx) {
           candidate.name?.getText(ctx.sourceFile) === member.getName() &&
           !candidate.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword) &&
           (ts.isMethodDeclaration(candidate) || ts.isGetAccessorDeclaration(candidate) ||
-            ts.isSetAccessorDeclaration(candidate) || isFunctionProperty(candidate)),
+            ts.isSetAccessorDeclaration(candidate) || isCallableProperty(candidate, checker)),
         );
         const incompatibilities = [];
         for (const own of ownDeclarations) {

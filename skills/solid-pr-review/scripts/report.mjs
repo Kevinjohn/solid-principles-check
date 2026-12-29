@@ -10,7 +10,8 @@ const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, value) => writeFileSync(file,
   typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 
-export function run([command, bundle, pin, directory, ...options], { resume = false } = {}) {
+export function run([command, bundle, pin, directory, ...options], { resume = false, requireResolutions = false,
+  launcherResolutionHash } = {}) {
   const usage = 'Usage: node report.mjs init|queue|build BUNDLE CHECKER_SHA RUN_DIRECTORY [DEPARTURES] [--previous FILE (build only)]';
   requireThat(['init', 'queue', 'build'].includes(command) && bundle && pin && directory, usage);
   let previousFile;
@@ -32,12 +33,21 @@ export function run([command, bundle, pin, directory, ...options], { resume = fa
   }
   const review = read(reviewFile);
   const checked = checkReview(scope, review);
-  if (command === 'queue') return write(verificationFile, checked.queue);
-  const verified = verifyDecisions(checked, read(verificationFile), review.groups);
+  if (command === 'queue') {
+    if (launcherResolutionHash !== undefined) checked.queue.resolutionHash = launcherResolutionHash;
+    return write(verificationFile, checked.queue);
+  }
+  const verification = read(verificationFile);
   const resolutionsFile = join(directory, 'resolutions.json');
   const previous = previousFile ? read(previousFile) : null;
   requireThat(!previousFile || previous, 'Expected a previous findings.json report.');
   const resolutions = existsSync(resolutionsFile) ? read(resolutionsFile) : null;
+  const { resolutionHash, ...decisionRecord } = verification;
+  if (requireResolutions || resolutionHash !== undefined) {
+    requireThat(previous && resolutions && resolutionHash === digest(resolutions),
+      'Launcher resolution record changed or is missing. Restore the original resolutions.json or start a fresh run.');
+  }
+  const verified = verifyDecisions(checked, decisionRecord, review.groups);
   const report = assemble(scope, review, checked.queue.reviewHash, verified, { previous, resolutions });
   const result = join(directory, 'result');
   if (resume && existsSync(result)) {

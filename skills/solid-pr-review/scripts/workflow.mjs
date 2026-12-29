@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname as pathDirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { run } from './report.mjs';
@@ -39,10 +39,11 @@ function checkerPin(explicit) {
 // A feature branch often tracks its own remote head. Comparing against that
 // upstream would silently skip work which has already been pushed.
 function branchRange(target) {
-  const git = (...args) => spawnSync('git', ['-C', target, ...args], { encoding: 'utf8' });
+  const root = targetRoot(target);
+  const git = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
   const symbolic = git('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD');
-  const bases = symbolic.status === 0 ? [symbolic.stdout.trim()] :
-    ['refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'];
+  const bases = [...new Set([...(symbolic.status === 0 ? [symbolic.stdout.trim()] : []),
+    'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'])];
   for (const base of bases) {
     if (git('show-ref', '--verify', '--quiet', base).status === 0) return base + '...HEAD';
   }
@@ -67,9 +68,22 @@ function prepare(values, destination, input) {
 }
 
 function targetRoot(target) {
-  const path = realpathSync(target);
+  let existing = resolve(target);
+  while (!existsSync(existing)) {
+    const parent = pathDirname(existing);
+    if (parent === existing) throw new Error('Cannot identify the target location.');
+    existing = parent;
+  }
+  const path = realpathSync(existing);
   const git = spawnSync('git', ['-C', path, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   return git.status === 0 ? realpathSync(git.stdout.trim()) : path;
+}
+
+function checkLauncherResolutions(directory, session, verification) {
+  if (!session.previousReportHash) return;
+  const file = join(directory, 'resolutions.json');
+  requireThat(existsSync(file) && verification.resolutionHash === digest(read(file)),
+    'Launcher resolution record changed or is missing. Restore the original resolutions.json or start a fresh run.');
 }
 
 function start(values) {
@@ -101,24 +115,29 @@ function start(values) {
   const parent = mkdtempSync(join(temporary, 'solid-review-'));
   const directory = join(parent, 'run');
   const bundle = join(parent, 'bundle.json');
-  prepare(values, bundle, input);
-  chmodSync(bundle, 0o600);
-  const departures = [];
-  if (values.departures !== undefined) {
-    departures.push(join(parent, 'departures.json'));
-    write(departures[0], read(values.departures));
+  try {
+    prepare(values, bundle, input);
+    chmodSync(bundle, 0o600);
+    const departures = [];
+    if (values.departures !== undefined) {
+      departures.push(join(parent, 'departures.json'));
+      write(departures[0], read(values.departures));
+    }
+    run(['init', bundle, pin, directory, ...departures]);
+    renameSync(bundle, join(directory, 'bundle.json'));
+    if (departures.length) renameSync(departures[0], join(directory, 'departures.json'));
+    const { generation } = read(join(directory, 'review.json'));
+    const previousReportHash = previous ? digest(previous) : null;
+    if (previous) {
+      write(join(directory, 'previous.json'), previous);
+      write(join(directory, 'resolutions.json'), { generation, previousReportHash, resolutions: [] });
+    }
+    write(join(directory, 'session.json'), { pin, generation, previousReportHash, departures: Boolean(departures.length) });
+    return directory;
+  } catch (error) {
+    rmSync(parent, { recursive: true, force: true });
+    throw error;
   }
-  run(['init', bundle, pin, directory, ...departures]);
-  renameSync(bundle, join(directory, 'bundle.json'));
-  if (departures.length) renameSync(departures[0], join(directory, 'departures.json'));
-  const { generation } = read(join(directory, 'review.json'));
-  const previousReportHash = previous ? digest(previous) : null;
-  if (previous) {
-    write(join(directory, 'previous.json'), previous);
-    write(join(directory, 'resolutions.json'), { generation, previousReportHash, resolutions: [] });
-  }
-  write(join(directory, 'session.json'), { pin, generation, previousReportHash, departures: Boolean(departures.length) });
-  return directory;
 }
 
 function advance(directory, initial) {
@@ -143,17 +162,20 @@ function advance(directory, initial) {
     requireThat(review.generation === scope.generation, 'Stale review generation');
     if (scope.groups.length && (initial || review.groups.some(group =>
       group.reviewer === '' || group.items.some(item => item.status === '' || item.reason === '')))) return reviewing;
-    run(['queue', ...args]);
+    const launcherResolutionHash = session.previousReportHash ? digest(read(file('resolutions.json'))) : undefined;
+    run(['queue', ...args], { launcherResolutionHash });
   }
   const verification = read(queue);
+  checkLauncherResolutions(directory, session, verification);
   if (!existsSync(ready) && verification.decisions.some(item =>
       item.verdict === '' || item.verifier === '' || item.note === '')) {
     const expected = checkReview(scope, review).queue;
+    if (verification.resolutionHash !== undefined) expected.resolutionHash = verification.resolutionHash;
     const pending = verification.decisions.map(item => ({ ...item, verifier: '', verdict: '', note: '' }));
     requireThat(digest({ ...verification, decisions: pending }) === digest(expected), 'Stale or changed verification queue.');
     return { ...state, stage: 'verify', record: queue };
   }
-  run(['build', ...args, ...previous], { resume: true });
+  run(['build', ...args, ...previous], { resume: true, requireResolutions: Boolean(previous.length) });
   return { ...state, stage: 'complete', report: file('result/report.md'),
     findings: file('result/findings.json'), questions: file('result/unclear.md') };
 }
@@ -168,7 +190,14 @@ try {
   else {
     const resume = values.resume !== undefined;
     requireThat(!resume || (values.resume && Object.keys(values).length === 1), 'Use --resume DIRECTORY alone.');
-    const state = advance(resume ? resolve(values.resume) : start(values), !resume);
+    const directory = resume ? resolve(values.resume) : start(values);
+    let state;
+    try {
+      state = advance(directory, !resume);
+    } catch (error) {
+      if (!resume) rmSync(pathDirname(directory), { recursive: true, force: true });
+      throw error;
+    }
     console.log(JSON.stringify(state));
     if (state.exitCode === 2 || state.analysisStatus === 'incomplete') process.exitCode = 2;
   }

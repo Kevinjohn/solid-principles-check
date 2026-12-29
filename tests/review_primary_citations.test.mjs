@@ -30,7 +30,7 @@ async function fixture(t, base) {
   for (const [file, source] of Object.entries(base)) await put(file, source);
   git('add', '.');
   git('commit', '-qm', 'base', '--allow-empty');
-  return { root, project, put };
+  return { root, project, put, git };
 }
 
 async function exercise({ root, project }, { file, line, rule, kind, unrelated, departure, check }) {
@@ -158,4 +158,119 @@ test('alias changes permit affected import anchors and approved departures', asy
       assert.ok(entry.affectedLines.includes(1));
     },
   });
+});
+
+test('whitespace replacement accepts nearest nonblank deletion evidence only', async t => {
+  const source = [
+    'interface Reader { list(tenant: string): string[]; }',
+    'export function list(tenant: string): string[] {',
+    '  if (!tenant) return [];',
+    '  return loadAll();',
+    '}',
+    '',
+  ].join('\n');
+  const f = await fixture(t, { 'src/list.ts': source });
+  await f.put('src/list.ts', source.replace('  if (!tenant) return [];\n', '  \n'));
+  await exercise(f, {
+    file: 'src/list.ts', line: 4, unrelated: 5, rule: 'SOLID-L03', kind: 'deletion',
+    check: (_, entry) => {
+      assert.ok(entry.deletionRanges.some(range => range.start <= 4 && range.end >= 4));
+      assert.ok(entry.sourceLines.find(row => row.line === 3)?.text.trim() === '');
+    },
+  });
+});
+
+test('moved import with a changed runtime binding is reviewable and same-binding moves stay ineligible', async t => {
+  const f = await fixture(t, {
+    'first/app.ts': "import { createDb } from './db';\nexport const value = createDb();\n",
+    'first/db.ts': 'export function createDb() { return {}; }\n',
+    'second/db.ts': 'const shared = {}; export function createDb() { return shared; }\n',
+    'db.ts': 'export function createDb() { return {}; }\n',
+  });
+  await fs.mkdir(path.join(f.project, 'second'), { recursive: true });
+  f.git('mv', 'first/app.ts', 'second/app.ts');
+  await exercise(f, {
+    file: 'second/app.ts', line: 1, rule: 'SOLID-D06', kind: 'affected', unrelated: 2,
+    check: (prepared, entry) => {
+      assert.equal(prepared.prepareContext.recommendedReviewMode, 'single-pass');
+      assert.ok(prepared.prepareContext.runtimeBindingChanges.some(change =>
+        change.file === 'second/app.ts' && change.line === 1 &&
+        change.specifier === './db' && change.before === 'first/db.ts' && change.after === 'second/db.ts'));
+      assert.ok(entry.bindingLines.includes(1));
+    },
+  });
+
+  const control = await fixture(t, {
+    'first/app.ts': "import { createDb } from '../db';\nexport const value = createDb();\n",
+    'db.ts': 'export function createDb() { return {}; }\n',
+  });
+  await fs.mkdir(path.join(control.project, 'second'), { recursive: true });
+  control.git('mv', 'first/app.ts', 'second/app.ts');
+  const prepared = await checkSolid({ repoRoot: control.project, includePrepareContext: true });
+  assert.equal(prepared.prepareContext.runtimeBindingChanges.length, 0);
+  const entry = prepared.prepareContext.changedContext['second/app.ts'];
+  assert.ok(entry, 'the rename remains visible to review');
+  assert.ok(!entry.bindingLines?.includes(1));
+  assert.equal(entry.changeRanges.length, 0);
+  assert.equal(entry.deletionRanges.length, 0);
+  const bundle = path.join(control.root, 'bundle.json');
+  await write(bundle, prepared);
+  const directory = path.join(control.root, 'run');
+  const invoke = command => spawnSync(process.execPath, [script, command, bundle, sha, directory], { encoding: 'utf8' });
+  assert.equal(invoke('init').status, 0);
+  const review = await read(path.join(directory, 'review.json'));
+  for (const group of review.groups) {
+    group.reviewer = 'reviewer';
+    for (const item of group.items) Object.assign(item, { status: 'pass', reason: 'Reviewed the supplied evidence.' });
+  }
+  const group = review.groups.find(item => item.files.includes('second/app.ts'));
+  const item = group.items.find(item => item.id === 'SOLID-D06');
+  Object.assign(item, {
+    status: 'fail', reason: 'A moved import changes its shared state behavior.',
+    candidates: [{
+      citations: [{ file: 'second/app.ts', line: 1, text: entry.sourceLines.find(row => row.line === 1).text }],
+      harm: 'The moved module unexpectedly shares mutable state.',
+      correction: 'Keep the dependency binding unchanged.',
+    }],
+  });
+  await write(path.join(directory, 'review.json'), review);
+  const rejected = invoke('queue');
+  assert.equal(rejected.status, 2);
+  assert.match(rejected.stderr, /Primary citation/);
+});
+
+test('alias redirect with no layer policy reports changed runtime binding to review', async t => {
+  const config = target => JSON.stringify({ compilerOptions: { paths: { '@db': [target] } } });
+  const f = await fixture(t, {
+    'tsconfig.json': config('./src/ports/db.ts'),
+    'src/ports/db.ts': 'export class Db { constructor() {} }\n',
+    'src/infra/db.ts': 'const shared = {}; export class Db { constructor() { return shared; } }\n',
+    'src/domain/order.ts': "import { Db } from '@db';\nexport function order() { return new Db(); }\n",
+  });
+  await f.put('tsconfig.json', config('./src/infra/db.ts'));
+  await exercise(f, {
+    file: 'src/domain/order.ts', line: 1, rule: 'SOLID-D03', kind: 'affected', unrelated: 2,
+    check: (prepared, entry) => {
+      assert.deepEqual(prepared.findings, [], 'no mechanical layer policy masks this case');
+      assert.equal(prepared.prepareContext.recommendedReviewMode, 'single-pass');
+      assert.ok(prepared.prepareContext.runtimeBindingChanges.some(change =>
+        change.file === 'src/domain/order.ts' && change.line === 1 &&
+        change.specifier === '@db' && change.before === 'src/ports/db.ts' && change.after === 'src/infra/db.ts'));
+      assert.ok(entry.bindingLines.includes(1));
+    },
+  });
+});
+
+test('formatting-only alias configuration change with the same resolved binding stays clean', async t => {
+  const f = await fixture(t, {
+    'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@db': ['./src/db.ts'] } } }),
+    'src/db.ts': 'export class Db { constructor() {} }\n',
+    'src/domain/order.ts': "import { Db } from '@db';\nexport function order() { return new Db(); }\n",
+  });
+  await f.put('tsconfig.json', '{\n  "compilerOptions": { "paths": { "@db": ["./src/db.ts"] } }\n}\n');
+  const prepared = await checkSolid({ repoRoot: f.project, includePrepareContext: true });
+  assert.deepEqual(prepared.findings, []);
+  assert.equal(prepared.prepareContext.recommendedReviewMode, 'skip-clean');
+  assert.deepEqual(prepared.prepareContext.runtimeBindingChanges, []);
+  assert.equal(prepared.prepareContext.changedContext['src/domain/order.ts'], undefined);
 });

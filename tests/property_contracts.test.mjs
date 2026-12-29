@@ -51,6 +51,7 @@ abstract class Base {
   abstract transform: (value: string) => string;
   abstract get label(): string;
 }
+const wrong = (value: number) => String(value);
 class Data extends Base {
   // @ts-expect-error incompatible data field
   value: number = 1;
@@ -61,6 +62,35 @@ class Callable extends Base {
   value = 'value';
   // @ts-expect-error incompatible callable property
   transform = (value: number) => String(value);
+  get label(): string { return 'label'; }
+}
+class Parenthesized extends Base {
+  value = 'value';
+  // @ts-expect-error incompatible parenthesized callable property
+  transform = ((value: number) => String(value));
+  get label(): string { return 'label'; }
+}
+class Asserted extends Base {
+  value = 'value';
+  // @ts-expect-error incompatible asserted callable property
+  transform = ((value: number) => String(value)) as (value: number) => string;
+  get label(): string { return 'label'; }
+}
+class Satisfied extends Base {
+  value = 'value';
+  // @ts-expect-error incompatible satisfies callable property
+  transform = ((value: number) => String(value)) satisfies (value: number) => string;
+  get label(): string { return 'label'; }
+}
+class Indirect extends Base {
+  value = 'value';
+  // @ts-expect-error incompatible indirect callable property
+  transform = wrong;
+  get label(): string { return 'label'; }
+}
+class Compatible extends Base {
+  value = 'value';
+  transform = ((value: string) => value) satisfies (value: string) => string;
   get label(): string { return 'label'; }
 }
 class Accessor extends Base {
@@ -97,15 +127,21 @@ class Accessor extends Base {
   const callable = evidence('Callable');
   assert.equal(replays, 1);
   assert.equal(callable.find(m => m.name === 'transform').incompatibilities[0]?.code, 2416);
+  for (const name of ['Parenthesized', 'Asserted', 'Satisfied', 'Indirect', 'Compatible']) {
+    const properties = evidence(name);
+    if (name === 'Compatible') assert.equal(properties.find(m => m.name === 'transform').incompatibilities.length, 0);
+    else assert.equal(properties.find(m => m.name === 'transform').incompatibilities[0]?.code, 2416, name);
+  }
+  assert.equal(replays, 5);
   const accessor = evidence('Accessor');
-  assert.equal(replays, 2);
+  assert.equal(replays, 6);
   assert.equal(accessor.find(m => m.name === 'label').incompatibilities[0]?.code, 2416);
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-property-replay-'));
   try {
     await fs.writeFile(path.join(root, 'fixture.ts'), source);
     const report = await checkSolid({ repoRoot: root, scanAll: true });
     assert.deepEqual(report.findings.filter(f => f.ruleId === 'SOLID-L02').map(f => f.symbol),
-      ['Callable.transform', 'Accessor.label']);
+      ['Callable.transform', 'Parenthesized.transform', 'Asserted.transform', 'Satisfied.transform', 'Indirect.transform', 'Accessor.label']);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

@@ -54,6 +54,7 @@ export function assemble(scope, review, reviewHash, decisions, options = {}) {
     dismissed: decisions.filter(item => item.verdict === 'disproved'), questions,
   };
   report.history = reconcile(report, scope, options, omissions);
+  if (carriedPending(report).length && !mode.startsWith('skip-')) report.status = 'reviewed with limits';
   return report;
 }
 
@@ -64,6 +65,10 @@ const literal = value => String(value)
   .replace(/^( {0,3})([#=+\-]|\d{1,9}[.)](?=\s))/, (_, spaces, marker) =>
     spaces + marker.slice(0, -1) + '\\' + marker.at(-1));
 
+function carriedPending(report) {
+  return report.history.records.filter(entry => entry.state === 'unassessed' && entry.verdict === 'pending');
+}
+
 export function unclear(report) {
   const lines = ['# Questions for follow-up', '', 'Generation `' + report.generation + '`', ''];
   for (const item of report.questions) {
@@ -72,7 +77,11 @@ export function unclear(report) {
   for (const item of report.findings.filter(f => f.verdict === 'pending')) {
     lines.push('- ' + item.id + ' ' + literal(item.note));
   }
-  if (!report.questions.length && !report.summary.pending) lines.push('No open questions recorded.');
+  const pending = carriedPending(report);
+  for (const entry of pending) {
+    lines.push('- Carried pending ' + entry.key + ' ' + literal(entry.file) + ':' + entry.line + ' ' + literal(entry.harm));
+  }
+  if (!report.questions.length && !report.summary.pending && !pending.length) lines.push('No open questions recorded.');
   return lines.join('\n') + '\n';
 }
 
@@ -91,7 +100,7 @@ export function markdown(report) {
   const lines = ['# SOLID advisory review', '',
     'Checker `' + report.checkerCommit + '`. Generation `' + report.generation + '`.', '',
     report.status + ' (' + report.mode + '). Scope is limited to the supplied evidence.', '',
-    summary.verified + ' verified, ' + summary.disproved + ' disproved, ' + summary.pending +
+    'This review: ' + summary.verified + ' verified, ' + summary.disproved + ' disproved, ' + summary.pending +
       ' pending, ' + summary.unclear + ' unclear. [Follow-up questions](unclear.md)', '',
     '## Mechanical result', '', result.analysisStatus + ', exit ' + result.exitCode + '. Advisory decisions cannot change this result.', '',
     '| Check | Status | Active | Departures | Resolved |', '|---|---|---:|---:|---:|',
@@ -103,7 +112,7 @@ export function markdown(report) {
     lines.push('## ' + literal(group.name) + ' / ' + literal(group.reviewer), '', group.files.map(literal).join(', '), '',
       ...group.items.map(item => '- ' + item.id + ' (' + item.status + ') ' + literal(item.reason)), '');
   }
-  lines.push('## Review history', '');
+  lines.push('## Review history', '', carriedPending(report).length + ' pending from earlier reviews.', '');
   for (const entry of report.history.records) {
     lines.push('- ' + entry.state + ' ' + entry.ruleId + ' ' + literal(entry.file) + ':' + entry.line +
       ' (' + entry.key + ') ' + literal(entry.reason));

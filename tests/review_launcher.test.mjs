@@ -200,15 +200,43 @@ test('branch uses the default base even when the feature is already pushed, then
     assert.equal(prior.history.records[0].state, 'new');
     const fixed = 'export async function echo(n) { await tick(); return n; }';
     await put('counter.js', fixed + '\n');
-    git('commit', '-qam', 'keep the argument local');
+    await put('gateway.ts', 'export function quote() { return new Gateway(); }\n');
+    git('add', '.');
+    git('commit', '-qm', 'keep the argument local and add gateway use');
     const next = stage(...args, '--previous', previous);
     const current = await read(next.record);
     completeReview(current);
+    const newCandidate = current.groups[0].items.find(item => item.id === 'SOLID-D03');
+    Object.assign(newCandidate, { status: 'fail', reason: 'The new call constructs a concrete gateway.',
+      candidates: [{ citations: [{ file: 'gateway.ts', line: 1, text: 'export function quote() { return new Gateway(); }' }],
+        harm: 'The caller cannot provide a test gateway.', correction: 'Pass the gateway to the function.' }] });
     await write(next.record, current);
     const confirmation = path.join(next.directory, 'resolutions.json');
     const form = await read(confirmation);
-    form.resolutions.push({ key: prior.findings[0].key, reviewer: 'reviewer', reason: 'The result uses the local parameter.',
-      citations: [{ file: 'counter.js', line: 1, text: fixed }] });
+    const resolution = { key: prior.findings[0].key, reviewer: 'reviewer', reason: 'The result uses the local parameter.',
+      citations: [{ file: 'counter.js', line: 1, text: fixed }] };
+    form.resolutions.push(resolution);
+    await write(confirmation, form);
+    const queued = stage('--resume', next.directory);
+    assert.equal(queued.stage, 'verify');
+    const queuedResolutions = path.join(next.directory, 'resolutions.json');
+    const displacedResolutions = path.join(next.directory, 'resolutions.interrupted.json');
+    const originalResolutions = await read(queuedResolutions);
+    await fs.rename(queuedResolutions, displacedResolutions);
+    assert.match(invoke('--resume', next.directory).stderr, /Restore the original resolutions\.json/);
+    await write(queuedResolutions, originalResolutions);
+    await fs.rm(displacedResolutions);
+    assert.equal(stage('--resume', next.directory).stage, 'verify');
+    const currentVerification = await read(queued.record);
+    const construction = currentVerification.decisions.find(decision => decision.candidate.ruleId === 'SOLID-D03');
+    assert.ok(construction);
+    Object.assign(construction, { verifier: 'independent', verdict: 'verified', note: 'New construction evidence.' });
+    await write(queued.record, currentVerification);
+    const savedReason = resolution.reason;
+    resolution.reason += ' edited after queue';
+    await write(confirmation, form);
+    assert.match(invoke('--resume', next.directory).stderr, /resolution record changed or is missing/);
+    resolution.reason = savedReason;
     await write(confirmation, form);
     const original = path.join(next.directory, 'previous.json');
     await write(original, {});
@@ -217,9 +245,54 @@ test('branch uses the default base even when the feature is already pushed, then
     const final = stage('--resume', next.directory);
     assert.equal(final.stage, 'complete');
     const result = await read(final.findings);
-    assert.equal(result.history.records[0].state, 'resolved');
-    assert.equal(result.history.records[0].key, prior.findings[0].key);
+    const resolved = result.history.records.find(entry => entry.key === prior.findings[0].key);
+    assert.equal(resolved?.state, 'resolved');
+    assert.equal(resolved?.key, prior.findings[0].key);
     assert.match(await fs.readFile(final.report, 'utf8'), /uses the local parameter/);
+  });
+});
+
+test('snapshot-only deleted target launches and dangling origin default falls back to local main', async () => {
+  await fixture(async ({ project, git, put, invoke, stage }) => {
+    await put('src/index.ts', 'export const value = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'add target');
+    const base = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'feature');
+    git('rm', '-qr', 'src');
+    git('commit', '-qm', 'remove target');
+    const deleted = stage('--target', path.join(project, 'src'), '--diff', base + '..HEAD', '--checker', checker);
+    assert.equal(deleted.stage, 'complete');
+    assert.equal(deleted.base, base);
+    assert.equal(deleted.exitCode, 0);
+    const deletedBranch = stage('--branch', '--target', path.join(project, 'src'), '--checker', checker);
+    assert.equal(deletedBranch.stage, 'complete');
+
+    await put('counter.js', 'export const changed = true;\n');
+    git('add', '.');
+    git('commit', '-qm', 'feature change');
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/missing');
+    const branch = stage('--branch', '--target', project, '--checker', checker);
+    assert.equal(branch.base, base);
+    assert.equal(branch.stage, 'review');
+  });
+});
+
+test('failed start removes only its private staging directory', async () => {
+  await fixture(async ({ project, put }) => {
+    await put('private.ts', 'export const sensitiveValue = 42;\n');
+    const temp = path.join(path.dirname(project), 'launcher-temp');
+    await fs.mkdir(temp);
+    const departures = path.join(path.dirname(project), 'bad-departures.json');
+    await write(departures, {});
+    const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp };
+    const failed = spawnSync(process.execPath, [workflow, '--target', project, '--all', '--checker', checker,
+      '--departures', departures], { cwd: project, env, encoding: 'utf8' });
+    assert.equal(failed.status, 2);
+    assert.match(failed.stderr, /Expected an array of advisory departures/);
+    assert.equal(failed.stdout, '');
+    assert.deepEqual((await fs.readdir(temp)).filter(name => name.startsWith('solid-review-')), []);
+    assert.equal(await fs.readFile(departures, 'utf8'), '{}');
   });
 });
 

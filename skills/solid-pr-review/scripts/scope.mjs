@@ -70,6 +70,7 @@ function validateBundle(bundle) {
 export function primaryAnchor(entry, line) {
   if (!Number.isSafeInteger(line) || line < 1 ||
       !entry?.sourceLines.some(row => row.line === line && row.text.trim())) return null;
+  if (entry.bindingLines?.includes(line)) return 'affected';
   if (entry.sourceKind === 'snapshot') return 'snapshot';
   if (entry.sourceKind === 'affected' && entry.affectedLines?.includes(line)) return 'affected';
   if (entry.sourceKind !== 'changed') return null;
