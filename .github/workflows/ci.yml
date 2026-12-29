@@ -1,17 +1,17 @@
-name: Check consumer report delivery
+name: Check read-only report delivery
 
 on:
   pull_request:
-    branches: [checks/report-baseline]
+    branches: [checks/fork-baseline]
   push:
-    branches: [checks/report-baseline]
+    branches: [checks/fork-baseline]
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   solid:
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.fork && github.event.pull_request.head.repo.owner.id != github.event.repository.owner.id)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -22,19 +22,42 @@ jobs:
         with:
           node-version: 24
       - name: Check the consumer's layer policy
-        uses: Kevinjohn/solid-principles-check@842269c75713e80cc691fe52a110cfbcaa697c02
+        uses: Kevinjohn/solid-principles-check@16edaf4e5c640927876f2ecdd9af0e85afd46a4d
         id: solid
         with:
           target: consumer
           all: ${{ github.event_name == 'push' }}
           comment: 'false'
+          prepare: 'false'
           fail-on: error
-      - name: Upload the analysis even if the threshold failed
-        if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('solid-principles-check.sarif') != ''
-        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
-        with:
-          sarif_file: ${{ steps.solid.outputs.sarif-file }}
-          category: solid-consumer-validation
+      - name: Check the mechanical result and comparison scope
+        if: always()
+        env:
+          REPORT: ${{ steps.solid.outputs.json-file }}
+          EXIT_CODE: ${{ steps.solid.outputs.exit-code }}
+          POSTING: ${{ steps.solid.outputs.posting-status }}
+          PREPARATION: ${{ steps.solid.outputs.prepare-file }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$POSTING" = disabled
+          test -z "$PREPARATION"
+          test -n "$EXIT_CODE"
+          node -e '
+            const assert = require("node:assert/strict");
+            const report = JSON.parse(require("node:fs").readFileSync(process.env.REPORT, "utf8"));
+            assert.equal(report.reportType, "mechanical");
+            assert.equal(report.analysisStatus, "complete");
+            assert.ok(!("prepareContext" in report || "reviewPolicy" in report));
+            assert.equal(report.exitCode, Number(process.env.EXIT_CODE));
+            assert.equal(report.exitCode, Number(report.shouldFail));
+            if (process.env.GITHUB_EVENT_NAME === "pull_request") {
+              assert.equal(report.diff.baseCommit, process.env.BASE);
+              assert.equal(report.diff.headCommit, process.env.HEAD);
+            } else {
+              assert.equal(report.exitCode, 0);
+            }
+          '
       - name: Retain the three mechanical reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -45,4 +68,4 @@ jobs:
             ${{ steps.solid.outputs.json-file }}
             ${{ steps.solid.outputs.markdown-file }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
