@@ -35,6 +35,10 @@ inputs:
     description: 'Create a new PR comment even when there are zero findings, signals, or resolved items.'
     required: false
     default: 'false'
+  prepare:
+    description: 'Write a local source-bearing preparation bundle for an explicitly authorized handoff.'
+    required: false
+    default: 'false'
   sarif-file:
     description: 'Path where the SARIF 2.1.0 report will be written.'
     required: false
@@ -78,6 +82,9 @@ outputs:
   json-file:
     description: 'Path to the generated JSON report.'
     value: ${{ steps.run.outputs.json_file }}
+  prepare-file:
+    description: 'Path to the local preparation bundle when prepare is true and generation succeeds.'
+    value: ${{ steps.run.outputs.prepare_file }}
   posting-status:
     description: 'Comment write outcome, skip reason or posting failure. Independent of mechanical exit.'
     value: ${{ steps.post.outputs.status || 'disabled' }}
@@ -132,6 +139,7 @@ runs:
         INPUT_ALL: ${{ inputs.all }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_PREPARE: ${{ inputs.prepare }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -142,14 +150,22 @@ runs:
         WORK_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/solid-principles-check-XXXXXX")
         JSON_OUT="${WORK_DIR}/report.json"
         MD_OUT="${WORK_DIR}/comment.md"
+        PREPARE_OUT="${WORK_DIR}/preparation.json"
 
         ARGS=(check --target "$INPUT_TARGET" --json-out "$JSON_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
+        if [ "$INPUT_PREPARE" = "true" ]; then
+          ARGS+=(--prepare-out "$PREPARE_OUT")
+        fi
 
         if [ -n "$INPUT_FAIL_ON" ]; then
           ARGS+=(--fail-on "$INPUT_FAIL_ON")
         fi
 
-        if [ "$INPUT_ALL" = "true" ] && [ -n "$INPUT_DIFF" ]; then
+        if [ "$INPUT_PREPARE" != "true" ] && [ "$INPUT_PREPARE" != "false" ]; then
+          echo '::error::prepare must be either true or false.'
+          EXIT_CODE=2
+          ARGS=()
+        elif [ "$INPUT_ALL" = "true" ] && [ -n "$INPUT_DIFF" ]; then
           echo '::error::Choose either all or a diff range, not both.'
           EXIT_CODE=2
           ARGS=()
@@ -196,6 +212,22 @@ runs:
             ];
             fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
           ' "$JSON_OUT" "$MD_OUT" || echo '::warning::Could not read the generated JSON report for outputs.'
+        fi
+
+        # Exit 2 can mean a complete bundle describing incomplete analysis, or a failed write.
+        if [ "$INPUT_PREPARE" = "true" ] && [ -f "$PREPARE_OUT" ]; then
+          if node -e '
+            const bytes = require("node:fs").readFileSync(process.argv[1], "utf8");
+            let bundle;
+            try { bundle = JSON.parse(bytes); } catch { process.exit(1); }
+            if (bundle?.reportType !== "preparation" || !bundle.prepareContext ||
+                !bundle.reviewPolicy || bundle.exitCode !== Number(process.argv[2])) process.exit(1);
+          ' "$PREPARE_OUT" "$EXIT_CODE"; then
+            echo "prepare_file=$PREPARE_OUT" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Invalid preparation bundle. No handoff is available."
+            EXIT_CODE=2
+          fi
         fi
 
         if [ -f "$MD_OUT" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

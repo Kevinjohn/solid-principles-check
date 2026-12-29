@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { checkSolid } from '../src/index.mjs';
+import { checkSolid, formatReport } from '../src/index.mjs';
 
 async function writeProject(repoRoot, files) {
   await Promise.all(Object.entries(files).map(async ([name, contents]) => {
@@ -339,6 +339,34 @@ test('invalid selected compiler config and missing declared alias make analysis 
   assert.equal(missingAlias.analysisStatus, 'incomplete');
   assert.deepEqual(missingAlias.coverage.omissions.filter(({ reason }) => reason === 'unresolved-local-import')
     .map(({ file, specifier }) => [file, specifier]), [['src/main.ts', '@local/missing']]);
+});
+
+test('coverage reports explain absent compiler presets and identify unresolved specifiers on both sides', async () => {
+  const result = await scan({
+    'tsconfig.json': '{"extends":"@example/tsconfig/web"}',
+    'app.ts': "import './missing.js'; export const value = 1;",
+  }, { 'app.ts': "import './missing.js'; export const value = 2;" });
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.analysisStatus, 'incomplete');
+  for (const format of ['terminal', 'markdown']) {
+    const text = formatReport(format, result, { color: false });
+    assert.match(text, /@example\/tsconfig\/web/);
+    const lines = text.split('\n');
+    for (const side of ['head', 'base']) {
+      assert.ok(lines.some(line => line.includes(`(${side})`) && line.includes('./missing.js')), text);
+    }
+    assert.equal(text.match(/version-matched local config/g)?.length, 1);
+    assert.equal(text.match(/package entry point/g)?.length, 1);
+  }
+  const recovered = await scan({
+    'tsconfig.json': '{"extends":"./config/web.json"}',
+    'config/web.json': '{"compilerOptions":{"strict":true}}',
+    'app.ts': "import './missing.js'; export const value = 1;",
+    'missing.ts': 'export {};',
+  });
+  assert.equal(recovered.exitCode, 0);
+  assert.equal(recovered.analysisStatus, 'complete');
+  assert.doesNotMatch(formatReport('terminal', recovered), /version-matched local config|package entry point/);
 });
 
 test('declared required contracts remain enforceable whether declarations are context or included files', async () => {

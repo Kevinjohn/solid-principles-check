@@ -31,7 +31,7 @@ pnpm exec solid-principles-check explain SOLID-L01
 
 ## Configure an import boundary
 
-Create `solid.config.json` at the repository root. `init` can create a starter file and refuses to replace an existing file without `--force`.
+Run `pnpm exec solid-principles-check init` at the repository root to create `solid.config.json`. The command refuses to replace an existing file without `--force`. For a domain that cannot import infrastructure, edit the starter file as follows.
 
 ```json
 {
@@ -67,15 +67,15 @@ Use the [pinned workflow template](docs/ACTION.md). Supply the full reviewed che
 
 ## Use the portable review skill
 
-Run `prepare` with the same scope as your check. To capture both reports from one comparison, use the following command.
+Run `prepare` with the same scope as your check. Successful preparation exits 0 even if the bundle records a threshold breach with `exitCode: 1`. Incomplete required analysis exits 2. To enforce a threshold and capture both reports from one comparison, use `check --prepare-out`.
 
 ```sh
 reports=$(mktemp -d)
-pnpm exec solid-principles-check check --diff origin/main...HEAD --fail-on none \
+pnpm exec solid-principles-check check --diff origin/main...HEAD --fail-on error \
   --format json --out "$reports/check.json" --prepare-out "$reports/change.json"
 ```
 
-`check.json` contains the mechanical decision. `change.json` also contains selected source lines and policy. Keep it out of ordinary CI artifacts. Give an authorized external agent the bundle, the checker commit SHA, the [skill](skills/solid-pr-review/SKILL.md) and its [rubrics](skills/solid-pr-review/rubrics.md) from that same revision. The skill accounts for omissions and returns a separate advisory review. The checker never starts an agent or transmits that bundle.
+`check.json` contains the mechanical decision. `change.json` also contains selected source lines and policy. Keep it out of ordinary CI artifacts. Give an authorized external agent the bundle, the checker commit SHA, the [skill](skills/solid-pr-review/SKILL.md) and its [rubrics](skills/solid-pr-review/rubrics.md) from that same revision. The skill accounts for omissions and returns a separate advisory review. The checker never starts an agent or transmits that bundle. In the [Action](docs/ACTION.md#private-preparation), `prepare: 'true'` makes the same bundle available to a trusted step in that job.
 
 ## Development
 

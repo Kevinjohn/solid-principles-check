@@ -102,9 +102,11 @@ jobs:
           all: 'true'
           comment: 'false'
           fail-on: error
+          prepare: 'true'
           sarif-file: threshold-report.sarif
-      - name: Verify threshold failure and retained source-free reports
+      - name: Verify threshold failure, local preparation and retained mechanical reports
         env:
+          PREPARE_FILE: ${{ steps.solid.outputs.prepare-file }}
           STEP_OUTCOME: ${{ steps.solid.outcome }}
           EXIT_CODE: ${{ steps.solid.outputs.exit-code }}
           SHOULD_FAIL: ${{ steps.solid.outputs.should-fail }}
@@ -115,6 +117,7 @@ jobs:
           test "$STEP_OUTCOME" = failure
           test "$EXIT_CODE" = 1
           test "$SHOULD_FAIL" = true
+          test -s "$PREPARE_FILE"
           test -s "$JSON_FILE"
           test -s "$MARKDOWN_FILE"
           test -s "$SARIF_FILE"
@@ -122,6 +125,13 @@ jobs:
           node --input-type=module -e '
             import fs from "node:fs";
             const report = JSON.parse(fs.readFileSync(process.env.JSON_FILE, "utf8"));
+            const bytes = fs.readFileSync(process.env.PREPARE_FILE, "utf8");
+            let bundle;
+            try { bundle = JSON.parse(bytes); } catch { throw new Error("Invalid preparation bundle"); }
+            if (bundle.reportType !== "preparation" || !bundle.prepareContext || !bundle.reviewPolicy ||
+                bundle.exitCode !== report.exitCode || JSON.stringify(bundle.findings) !== JSON.stringify(report.findings)) {
+              throw new Error("Preparation must preserve the mechanical decision and supply the review inputs");
+            }
             if (!report.shouldFail || report.exitCode !== 1 || report.analysisStatus !== "complete") process.exit(1);
             if (report.prepareContext !== undefined) throw new Error("Mechanical JSON must not contain source-bearing preparation context");
             if (!report.findings.some((finding) => finding.ruleId === "SOLID-D01")) throw new Error("Expected D01 in retained JSON report");
@@ -165,6 +175,8 @@ jobs:
         working-directory: checker
         env:
           ANALYSIS: ${{ steps.consumer.outputs.analysis-status }}
+          PREPARE_FILE: ${{ steps.consumer.outputs.prepare-file }}
         run: |
           test "$ANALYSIS" = complete
+          test -z "$PREPARE_FILE"
           test "$(pnpm --version)" = '10.21.0'

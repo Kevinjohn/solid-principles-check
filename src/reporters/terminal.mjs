@@ -1,3 +1,4 @@
+import { coverageGuidance } from './coverage.mjs';
 import { requestedRange } from './comparison.mjs';
 
 function useColor(options) {
@@ -55,10 +56,12 @@ function appendCoverage(lines, result) {
     const location = Number.isInteger(item.line) ? `:${item.line}` : '';
     const stage = item.stage ? ` at ${item.stage}` : '';
     const side = item.side ? ` (${item.side})` : '';
-    lines.push(`  - ${item.file ?? '(project)'}${location}${side}${stage}: ${item.reason ?? 'unspecified'}`);
+    const specifier = item.specifier ? ` ${JSON.stringify(item.specifier)}` : '';
+    lines.push(`  - ${item.file ?? '(project)'}${location}${side}${stage}: ${item.reason ?? 'unspecified'}${specifier}`);
     for (const diagnostic of item.diagnostics ?? []) lines.push(`      Diagnostic: ${diagnostic}`);
     if (item.message) lines.push(`      ${item.message}`);
   }
+  for (const hint of coverageGuidance(omissions)) lines.push(`  ${hint}`);
   for (const file of unsupported) lines.push(`  - Unsupported code: ${file}`);
   for (const file of nonCode) lines.push(`  - Non-code change: ${file}`);
 }

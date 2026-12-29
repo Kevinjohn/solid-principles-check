@@ -59,6 +59,7 @@ async function runActionStep(repoDir, overrides = {}) {
     INPUT_ALL: 'false',
     INPUT_CONFIG: '',
     INPUT_FAIL_ON: '',
+    INPUT_PREPARE: 'false',
     INPUT_SARIF_FILE: path.join(runnerTemp, 'report.sarif'),
     PR_BASE_SHA: '',
     PR_HEAD_SHA: '',
@@ -87,8 +88,19 @@ async function runActionStep(repoDir, overrides = {}) {
   const summary = outputs.markdown_file ? await fs.readFile(summaryFile, 'utf8') : null;
   const markdown = outputs.markdown_file ? await fs.readFile(outputs.markdown_file, 'utf8') : null;
   const report = outputs.json_file ? JSON.parse(await fs.readFile(outputs.json_file, 'utf8').catch(() => 'null')) : null;
+  const preparation = outputs.prepare_file ? JSON.parse(await fs.readFile(outputs.prepare_file, 'utf8')) : null;
+  const prepareFile = outputs.prepare_file ?? '';
+  const sarif = report ? await fs.readFile(env.INPUT_SARIF_FILE, 'utf8') : null;
+  if (env.INPUT_PREPARE !== 'true') {
+    for (const entry of await fs.readdir(runnerTemp, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        const files = await fs.readdir(path.join(runnerTemp, entry.name));
+        assert.ok(!files.includes('preparation.json'));
+      }
+    }
+  }
   await fs.rm(runnerTemp, { recursive: true, force: true });
-  return { ...result, outputs, report, summary, markdown };
+  return { ...result, outputs, report, summary, markdown, sarif, preparation, prepareFile, runnerTemp };
 }
 
 test('composite step compares normal push before..after and reports exit 0', async () => {
@@ -102,10 +114,105 @@ test('composite step compares normal push before..after and reports exit 0', asy
     assert.equal(run.code, 0, run.stderr);
     assert.equal(run.outputs.exit_code, '0');
     assert.equal(run.outputs.analysis_status, 'complete');
+    assert.equal(run.outputs.prepare_file, undefined);
     const report = run.report;
     assert.deepEqual(report.changedFiles, ['base.ts']);
     assert.equal(report.diff.baseCommit, repo.before);
     assert.equal(report.diff.headCommit, repo.after);
+  } finally {
+    await fs.rm(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('preparation opt-in keeps private source excerpts out of the three mechanical reports', async () => {
+  const repo = await createRepo();
+  try {
+    await fs.writeFile(path.join(repo.dir, 'base.ts'), 'export const value = 2; // private handoff marker\n');
+    git(repo.dir, 'add', '.');
+    git(repo.dir, 'commit', '--amend', '--no-edit');
+    const head = git(repo.dir, 'rev-parse', 'HEAD');
+    const run = await runActionStep(repo.dir, {
+      EVENT_NAME: 'push', PUSH_BEFORE_SHA: repo.before, PUSH_AFTER_SHA: head, INPUT_PREPARE: 'true',
+    });
+    assert.equal(run.code, 0, run.stderr);
+    assert.equal(run.outputs.exit_code, '0');
+    assert.ok(run.prepareFile.startsWith(`${run.runnerTemp}/solid-principles-check-`));
+    assert.equal(path.basename(run.prepareFile), 'preparation.json');
+    assert.equal(run.preparation.reportType, 'preparation');
+    assert.match(JSON.stringify(run.preparation), /private handoff marker/);
+    for (const publicText of [run.stdout, run.stderr, JSON.stringify(run.report), run.summary, run.markdown, run.sarif]) {
+      assert.doesNotMatch(publicText ?? '', /private handoff marker/);
+    }
+  } finally {
+    await fs.rm(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('preparation bundle preserves breach and incomplete exit codes', async () => {
+  const repo = await createRepo();
+  try {
+    await fs.writeFile(path.join(repo.dir, 'a.ts'), "import { b } from './b.js';\nexport const a = () => b();\n");
+    await fs.writeFile(path.join(repo.dir, 'b.ts'), "import { a } from './a.js';\nexport const b = () => a();\n");
+    git(repo.dir, 'add', '.');
+    git(repo.dir, 'commit', '-m', 'introduce cycle');
+    const breachHead = git(repo.dir, 'rev-parse', 'HEAD');
+    const breach = await runActionStep(repo.dir, {
+      EVENT_NAME: 'push', PUSH_BEFORE_SHA: repo.after, PUSH_AFTER_SHA: breachHead,
+      INPUT_FAIL_ON: 'error', INPUT_PREPARE: 'true',
+    });
+    assert.equal(breach.outputs.exit_code, '1');
+    assert.equal(breach.summary, breach.markdown);
+    assert.match(breach.summary, /SOLID-D01/);
+    assert.ok(breach.preparation);
+    assert.equal(breach.preparation.exitCode, 1);
+
+    await fs.writeFile(path.join(repo.dir, 'broken.ts'), "import { missing } from './not-present.js';\nexport const value = missing;\n");
+    git(repo.dir, 'add', '.');
+    git(repo.dir, 'commit', '-m', 'add incomplete source');
+    const incompleteHead = git(repo.dir, 'rev-parse', 'HEAD');
+    const incomplete = await runActionStep(repo.dir, {
+      EVENT_NAME: 'push', PUSH_BEFORE_SHA: breachHead, PUSH_AFTER_SHA: incompleteHead, INPUT_PREPARE: 'true',
+    });
+    assert.equal(incomplete.outputs.exit_code, '2');
+    assert.equal(incomplete.outputs.analysis_status, 'incomplete');
+    assert.equal(incomplete.preparation.analysisStatus, 'incomplete');
+    assert.equal(incomplete.preparation.exitCode, 2);
+  } finally {
+    await fs.rm(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test('a partial preparation write cannot publish a bundle path or log private data', async t => {
+  const repo = await createRepo();
+  t.after(() => fs.rm(repo.dir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(repo.dir, 'bin'));
+  await fs.writeFile(path.join(repo.dir, 'bin', 'solid-principles-check.mjs'), `
+    import fs from 'node:fs';
+    const index = process.argv.indexOf('--prepare-out');
+    if (index < 0) throw new Error('Missing preparation argument');
+    fs.writeFileSync(process.argv[index + 1], '{"private handoff marker":');
+    process.exitCode = 2;
+  `);
+  const run = await runActionStep(repo.dir, {
+    ACTION_PATH: repo.dir, INPUT_ALL: 'true', INPUT_PREPARE: 'true',
+  });
+  assert.equal(run.code, 0);
+  assert.equal(run.outputs.exit_code, '2');
+  assert.equal(run.outputs.prepare_file, undefined);
+  assert.match(run.stdout, /Invalid preparation bundle/);
+  assert.doesNotMatch(run.stdout + run.stderr, /private handoff marker/);
+});
+
+test('malformed prepare input returns exit 2 without generating a bundle', async () => {
+  const repo = await createRepo();
+  try {
+    const run = await runActionStep(repo.dir, {
+      EVENT_NAME: 'push', PUSH_BEFORE_SHA: repo.before, PUSH_AFTER_SHA: repo.after, INPUT_PREPARE: 'yes',
+    });
+    assert.equal(run.outputs.exit_code, '2');
+    assert.equal(run.outputs.prepare_file, undefined);
+    assert.match(run.stdout, /prepare must be either true or false/);
+    assert.equal(run.report, null);
   } finally {
     await fs.rm(repo.dir, { recursive: true, force: true });
   }

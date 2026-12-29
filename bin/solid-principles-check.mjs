@@ -38,7 +38,9 @@ Options:
   --markdown-out <file>   Also write Markdown PR comment to file
   --json-out <file>       Also write JSON report to file
   --prepare-out <file>    Also write the source-bearing bundle for the external skill
-  --fail-on <mode>        Exit 1 policy: none | error | warning (default: config or none)
+  --fail-on <mode>        Threshold: none | error | warning (default: config or none)
+                          check exits 1 on breach. prepare records the breach but exits
+                          0 on successful preparation. Required gaps exit 2 for both.
   --tier <list>           Filter findings by tier(s): law,rule,signal
   --principle <list>      Filter findings by SOLID principle(s): S,O,L,I,D
   --top <N>               Limit displayed findings to the top N items (never hides CI failures)

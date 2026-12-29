@@ -41,6 +41,14 @@ O03 and D05 use the file path to identify business logic. Both treat every `.jsx
 
 The checker builds a TypeScript program from the supplied snapshot, using the nearest conventional project config where available. It follows local extended configuration files. Module resolution uses compiler evidence and local package mappings. A bundler plugin, an external declaration package, an arbitrary runtime loader or a generated project-reference output can behave differently. The checker does not run the consumer build. For package target arrays, an inactive or invalid alternative can lead to the next entry. A selected local target with no matching source leaves required coverage incomplete. Successful compiler path aliases take precedence.
 
+### Recover an incomplete comparison
+
+Start with the side, path, reason and any line number in `coverage.omissions`. Inspect each committed input with `git show <sha>:<path>`. For a working tree comparison, also inspect the files on disk. An incomplete base can prevent a comparison even after a fix on the head.
+
+- For a missing TypeScript preset, inspect the selected `tsconfig.json` and its `extends` chain. For reproducible future checks, keep the matching configuration files in the repository and refer to them with relative paths such as `"extends": "./config/web.json"`. Preserve any paths relative to those files. Check the effective compiler options in the consumer before adopting a copied preset. An unrecorded version range cannot establish what an earlier build used.
+- For `unresolved-local-import`, inspect the actual specifier. Check filename case, alias mappings and the package entry point. A generated entry point absent from the committed tree can leave the result incomplete even if an installed checkout works.
+- If only production code is in scope, choose `--target src` before measuring results. Verify the changed files belong to that scope. A narrower check cannot certify the rest of the repository, and required dependencies can still cross that boundary.
+
 ## Policy and comparison
 
 - The target uses repository-relative paths. Project facts are computed before selecting reported locations. A caller in the target can acquire a problem when a declaration, path alias or dependency outside the target changes. A full scan describes existing evidence. Diffs compare active and excepted occurrences and can report `new`, `worsened`, `reactivated` and `resolved`.

@@ -1,3 +1,4 @@
+import { coverageGuidance } from './coverage.mjs';
 import { requestedRange } from './comparison.mjs';
 import { ruleDocUrl } from '../core/explain.mjs';
 
@@ -99,7 +100,8 @@ function resolvedBlock(resolved, result) {
 function coverageBlocks(result) {
   const blocks = [];
   const coverage = result.coverage ?? {};
-  for (const omission of coverage.omissions ?? []) {
+  const omissions = coverage.omissions ?? [];
+  for (const omission of omissions) {
     const side = omission.side ? ` (${omission.side})` : '';
     const stage = omission.stage ? ` at ${omission.stage}` : '';
     let block = `- Coverage omission: ${formatCodeSpan(omission.file ?? '(project)')}${sanitizeText(side)}${sanitizeText(stage)}: ${sanitizeText(omission.reason ?? 'unspecified')}`;
@@ -109,6 +111,7 @@ function coverageBlocks(result) {
     for (const diagnostic of omission.diagnostics ?? []) block += `\n  - Diagnostic: ${sanitizeText(diagnostic)}`;
     blocks.push(block);
   }
+  for (const hint of coverageGuidance(omissions)) blocks.push(`- ${hint}`);
   for (const file of coverage.unsupportedCodeFiles ?? []) blocks.push(`- Unsupported code: ${formatCodeSpan(file)}`);
   for (const file of coverage.nonCodeChangedFiles ?? []) blocks.push(`- Non-code change: ${formatCodeSpan(file)}`);
   return blocks;
