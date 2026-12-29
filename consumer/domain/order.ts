@@ -1,5 +1,3 @@
-import { unitPrice } from '../infra/prices.js';
-
-export function orderTotal(quantity: number, sku: string) {
-  return quantity * unitPrice(sku);
+export function orderTotal(quantity: number, unitPrice: number) {
+  return quantity * unitPrice;
 }
