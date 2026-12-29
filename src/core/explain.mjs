@@ -3,248 +3,66 @@ import { RULE_CATALOG } from './ir.mjs';
 export const RULES_DOC_BASE_URL = 'https://github.com/Kevinjohn/solid-principles-check/blob/main/docs/RULES.md';
 
 export const RULE_GUIDES = Object.freeze({
-  'SOLID-S01': {
-    why: 'When a class contains methods that touch completely disjoint sets of fields, changes for one actor risk breaking or bloating an unrelated actor.',
-    fix: 'Split each disconnected state-and-behavior cluster into its own focused class or module.',
-    badExample: `class OrderManager {
-  db; mailer;
-  saveOrder(o) { return this.db.insert(o); }
-  sendReceipt(addr) { return this.mailer.send(addr); }
-}`,
-    goodExample: `class OrderRepository { constructor(db) { this.db = db; } save(o) { return this.db.insert(o); } }
-class OrderNotifier { constructor(mailer) { this.mailer = mailer; } sendReceipt(addr) { return this.mailer.send(addr); } }`,
-    exceptions: 'Small facade/coordinator classes whose explicit job is delegating across collaborators, or pure data-holder DTOs.',
-  },
-  'SOLID-S02': {
-    why: 'A single file importing across DB, HTTP, FS, and UI concerns mixes transport, persistence, and domain rules, making unit tests require heavy mocks.',
-    fix: 'Keep domain logic pure and move I/O adapters (HTTP handlers, DB queries, file readers) to separate boundary files.',
-    badExample: `import fs from 'node:fs';
-import express from 'express';
-import pg from 'pg';
-// route handler doing SQL + disk writes + domain pricing`,
-    goodExample: `// pricing.ts (pure domain), orderRepo.ts (pg), orderRoutes.ts (express)
-// wired together in src/index.ts`,
-    exceptions: 'Composition roots, CLI entrypoints, bootstrap files, and end-to-end test harnesses.',
-  },
-  'SOLID-S03': {
-    why: 'A rapidly growing file crossing 500 code lines is often accumulating multiple responsibilities before anyone notices.',
-    fix: 'Review whether a cohesive sub-responsibility (parser, validator, formatter, repository) can be extracted along a natural seam.',
-    badExample: `// 600-line service.ts that grew +120 lines in one PR with validation, persistence, and email templates`,
-    goodExample: `// Extract emailTemplates.ts and orderValidator.ts while keeping service.ts focused on orchestration`,
-    exceptions: 'Declarative tables, generated schemas, or lookup catalogs where length does not reflect mixed behavioral actors.',
-  },
   'SOLID-S04': {
-    why: 'Functions that are both long (>=80 code lines) and deeply branched (cyclomatic complexity >=12) interleave validation, orchestration, and edge-case handling.',
-    fix: 'Extract cohesive helper functions for distinct phases (parse, validate, transform, persist) so each piece has one clear reason to change.',
-    badExample: `export function syncAccount(input) {
-  // 110 lines: validate payload, normalize fields, branch on 8 plan states, write DB, emit webhooks
+    why: 'The checker measures code lines and cyclomatic complexity. A signal requires both configured thresholds.',
+    fix: 'Trace the branches and consider whether a separate behavior would be easier to understand and test.',
+    badExample: `// With functionMaxLines 3 and functionMaxComplexity 3
+export function clamp(value: number) {
+  if (value < 0) return 0;
+  if (value > 100) return 100;
+  return value;
 }`,
-    goodExample: `export function syncAccount(input) {
-  const normalized = normalizeAccountInput(input);
-  const transition = resolvePlanTransition(normalized);
-  return persistAndNotify(transition);
+    goodExample: `export function clamp(value: number) {
+  return Math.min(100, Math.max(0, value));
 }`,
-    exceptions: 'Compact table-driven parsers or state machines where splitting destroys readability.',
-  },
-  'SOLID-S05': {
-    why: 'A class constructor with >=7 injected collaborators or a non-composition file with >=15 local runtime imports is usually acting as a God orchestrator.',
-    fix: 'Group related collaborators behind a cohesive domain service or split the workflow into smaller pipeline stages.',
-    badExample: `class CheckoutService {
-  constructor(cart, tax, promo, shipping, billing, fraud, audit, mailer) {}
-}`,
-    goodExample: `class CheckoutService {
-  constructor(pricingEngine, paymentGateway, orderFulfillment) {}
-}`,
-    exceptions: 'Explicit composition roots, DI containers, CLI routers, and barrel index files.',
-  },
-  'SOLID-S06': {
-    why: 'A functional module exporting unrelated clusters of functions with zero shared local calls or imports acts as a grab-bag "utils" dumping ground.',
-    fix: 'Split unrelated exported function clusters into topic-focused modules (e.g., dateFormatting.ts vs cryptoTokens.ts).',
-    badExample: `// helpers.ts
-export function formatInvoiceDate(d) { ... }
-export function verifyWebhookHmac(sig) { ... }`,
-    goodExample: `// invoiceDates.ts + webhookSecurity.ts`,
-    exceptions: 'Intentional public SDK entrypoints or thin re-export barrels.',
-  },
-  'SOLID-O01': {
-    why: 'Adding a new variant by editing multiple switch/if-else chains across files (shotgun surgery) causes missed cases and regression bugs.',
-    fix: 'Replace repeated variant dispatch with a handler registry/map or polymorphic strategy keyed by variant.',
-    badExample: `// Repeated in billing.ts, notifications.ts, and exports.ts:
-switch (channel) { case 'email': ... case 'sms': ... case 'push': ... }`,
-    goodExample: `const channelHandlers = { email: emailChannel, sms: smsChannel, push: pushChannel };
-channelHandlers[channel].deliver(payload);`,
-    exceptions: 'A single exhaustive switch over a small, closed discriminated union (where TypeScript never-checks every case).',
-  },
-  'SOLID-O02': {
-    why: 'Consumers branching on instanceof across multiple subtypes or constructor.name break whenever a new subtype is added.',
-    fix: 'Move the variant-specific operation onto the shared interface/base contract so callers invoke it polymorphically.',
-    badExample: `if (shape instanceof Circle) return Math.PI * shape.r ** 2;
-else if (shape instanceof Rect) return shape.w * shape.h;`,
-    goodExample: `interface Shape { area(): number; }
-function totalArea(shapes: Shape[]) { return shapes.reduce((s, x) => s + x.area(), 0); }`,
-    exceptions: 'Boundary serializers, error-to-HTTP mappers, or AST node visitors traversing a closed language grammar.',
-  },
-  'SOLID-O03': {
-    why: 'Domain logic branching on concrete vendor names ("stripe", "s3", "postgres", "sqlite") forces business files to change whenever a provider is added.',
-    fix: 'Define a narrow port (e.g., StoragePort) and select the concrete adapter once in your composition root or factory.',
-    badExample: `if (driver === 's3') await uploadS3(file);
-else if (driver === 'gcs') await uploadGcs(file);
-else await writeLocal(file);`,
-    goodExample: `await this.storagePort.put(file.key, file.bytes); // concrete adapter chosen in composition root`,
-    exceptions: 'Explicit adapter factories, provider registries, and bootstrap wiring files.',
+    exceptions: 'The first example meets the illustrative thresholds. The defaults are 80 lines and complexity 12. Neither measurement establishes a cohesion or performance problem.',
   },
   'SOLID-L01': {
-    why: 'Throwing NotImplementedError/UnsupportedOperationError from an overridden contract method breaks callers that rely on the base contract.',
-    fix: 'Split the optional capability into a separate narrower interface so implementations only implement contracts they truly support.',
-    badExample: `class ReadOnlyStore implements Store {
-  read(id) { return this.rows.get(id); }
-  write() { throw new Error('Not implemented'); }
+    why: 'A resolved required contract operation throws an unsupported-operation error in its implementation.',
+    fix: 'Check the contract and caller expectations. Implement the operation or change the contract if the capability is genuinely optional.',
+    badExample: `interface Store { write(value: string): void; }
+class ReadOnlyStore implements Store {
+  write(value: string) { throw new Error('Not implemented'); }
 }`,
-    goodExample: `interface ReadableStore { read(id: string): Row | null; }
-interface WritableStore extends ReadableStore { write(row: Row): void; }`,
-    exceptions: 'Unimplemented test stubs in test directories (already skipped by default).',
+    goodExample: `interface Reader { read(): string; }
+interface Writer { write(value: string): void; }
+class ReadOnlyStore implements Reader { read() { return ''; } }`,
+    exceptions: 'An optional operation or an unresolved contract does not establish this law.',
   },
   'SOLID-L02': {
-    why: 'Suppressing type errors (@ts-expect-error, @ts-ignore, or `as any`) inside an override hides incompatible parameter or return types from callers.',
-    fix: 'Align the subclass signature with the base contract or redesign the base type to express the real variance.',
-    badExample: `class StrictCache extends BaseCache {
+    why: 'Removing a suppression on an override exposes a TypeScript signature incompatibility.',
+    fix: 'Align the override with its declared contract or revise the contract to express the intended types.',
+    badExample: `class Base { read(): string { return ''; } }
+class Derived extends Base {
   // @ts-expect-error incompatible return type
-  get(key: string): number { return 42; }
+  read(): number { return 1; }
 }`,
-    goodExample: `class StrictCache extends BaseCache<number> {
-  get(key: string): number { return 42; }
-}`,
-    exceptions: 'Documented workaround for broken third-party .d.ts typings (record with a solid-ignore departure + reason).',
-  },
-  'SOLID-L03': {
-    why: 'Ignoring parameters declared by an inherited contract often signals a forced fit where the subtype cannot honor the contract semantics.',
-    fix: 'Check whether the parameter belongs on the contract; if unused intentionally by a no-op/fallback, prefix with `_` or split the contract.',
-    badExample: `class MemoryLimiter implements RateLimiter {
-  check(key: string, cost: number) { return this.hits.get(key) < 10; } // silently ignores cost
-}`,
-    goodExample: `class MemoryLimiter implements RateLimiter {
-  check(key: string, cost: number) { return (this.hits.get(key) ?? 0) + cost <= 10; }
-}`,
-    exceptions: 'Standard callback signatures or explicit `_unused` parameters.',
-  },
-  'SOLID-L04': {
-    why: 'Checking `"method" in dep` or `typeof dep.method === "function"` on a typed contract means subtypes do not uniformly satisfy the contract.',
-    fix: 'Introduce a dedicated capability interface (e.g., `BatchableRepo`) or require the method on the contract with safe default semantics.',
-    badExample: `function flush(store: Store) {
-  if ('flushBatch' in store && typeof store.flushBatch === 'function') store.flushBatch();
-}`,
-    goodExample: `function flush(store: FlushableStore) { store.flush(); }`,
-    exceptions: 'Validating untrusted external JSON/DOM/Web API objects at system boundaries.',
-  },
-  'SOLID-L05': {
-    why: 'Overriding a base class method with an empty no-op body silently drops inherited behavior and surprises callers expecting the base postcondition.',
-    fix: 'Prefer composition over inheritance, or make the hook explicitly optional on a narrow interface instead of overriding with a blank body.',
-    badExample: `class PreviewExporter extends BaseExporter {
-  writeAuditLog() {} // silently skips required audit trail
-}`,
-    goodExample: `class Exporter { constructor(private audit: AuditSink) {} } // inject NoopAuditSink explicitly`,
-    exceptions: 'Explicit Null Object implementations (e.g., NoopLogger, NullMetrics, FakeNotifier).',
-  },
-  'SOLID-I01': {
-    why: 'Implementing an interface with empty no-op bodies proves the interface forces implementers to carry methods they do not need.',
-    fix: 'Split the fat interface into smaller role interfaces so each class implements only the roles it supports.',
-    badExample: `class WebhookOnlyChannel implements NotificationChannel {
-  sendEmail() {}
-  sendSms() {}
-  sendWebhook(p) { return post(p); }
-}`,
-    goodExample: `interface WebhookSender { sendWebhook(p: Payload): Promise<void>; }`,
-    exceptions: 'Explicit Null Object / Noop / Fake test doubles.',
-  },
-  'SOLID-I02': {
-    why: 'Accepting a wide service/interface/context object while using only 1-2 members couples the function to unrelated changes and bloats test setup.',
-    fix: 'Narrow the parameter type to only the members used (e.g., `Pick<AppContext, "logger" | "clock">` or a focused port).',
-    badExample: `function formatGreeting(ctx: AppContext) { return \`Hi \${ctx.currentUser.name}\`; }`,
-    goodExample: `function formatGreeting(user: { name: string }) { return \`Hi \${user.name}\`; }`,
-    exceptions: 'Framework middleware signatures (e.g., Express/Adonis HttpContext) where the signature is fixed by the framework.',
-  },
-  'SOLID-I03': {
-    why: 'Exported interfaces with >= 10 methods force every implementer and mock to absorb unrelated capabilities.',
-    fix: 'Split along the caller-usage roles reported by solid-principles-check (e.g., separate ReadPort, WritePort, and AdminPort).',
-    badExample: `export interface AccountPort {
-  findById(); list(); create(); update(); delete(); suspend(); restore(); impersonate(); auditLog(); exportCsv();
-}`,
-    goodExample: `export interface AccountReader { findById(); list(); }
-export interface AccountAdmin { suspend(); impersonate(); exportCsv(); }`,
-    exceptions: 'Standard protocol adapters that faithfully mirror an external specification.',
-  },
-  'SOLID-I04': {
-    why: 'A behavioral interface with many optional methods (`foo?(): void`) signals an unsegregated grab-bag of opt-in capabilities.',
-    fix: 'Extract optional capability groups into dedicated role interfaces and compose them via intersection types where needed.',
-    badExample: `export interface Plugin {
-  init(): void;
-  onAuth?(): void;
-  onBilling?(): void;
-  onExport?(): void;
-}`,
-    goodExample: `export interface AuthHook { onAuth(): void; }
-export interface BillingHook { onBilling(): void; }`,
-    exceptions: 'Declarative configuration option bags (data DTOs without behavioral methods).',
-  },
-  'SOLID-I05': {
-    why: 'Public functions taking >=2 boolean control flags or >=6 positional parameters hide multiple behaviors behind cryptic call sites (`run(x, true, false, true)`).',
-    fix: 'Split distinct modes into named functions or accept a clearly typed options object.',
-    badExample: `export function exportUsers(orgId: string, includeDeleted: boolean, maskEmails: boolean, dryRun: boolean) {}`,
-    goodExample: `export function exportUsers(orgId: string, options: ExportUsersOptions = {}) {}`,
-    exceptions: 'Low-level mathematical, graphics, or coordinate functions with natural positional arguments.',
+    goodExample: `class Base { read(): string { return ''; } }
+class Derived extends Base { read(): string { return 'value'; } }`,
+    exceptions: 'A suppression alone is insufficient. The compiler must confirm the override signature diagnostic.',
   },
   'SOLID-D01': {
-    why: 'Runtime circular dependencies cause undefined imports, fragile module initialization order, and tangled architectural boundaries.',
-    fix: 'Extract the shared types or helper contract into a lower-level module that both sides depend on, or invert one edge via dependency injection.',
-    badExample: `// auth.ts imports users.ts, and users.ts imports auth.ts at runtime`,
-    goodExample: `// auth.ts and users.ts both depend on identityTypes.ts; composition root wires collaborators`,
-    exceptions: 'Type-only imports (`import type`) are already excluded and never trigger SOLID-D01.',
+    why: 'The runtime dependency graph contains a directed cycle of eager module loads.',
+    fix: 'Inspect initialization order and the actual dependency direction. Move a shared contract or invert an edge when the cycle creates a constraint.',
+    badExample: `// a.ts
+import { b } from './b.js';
+export function a(): unknown { return b; }
+// b.ts
+import { a } from './a.js';
+export function b(): unknown { return a; }`,
+    goodExample: `// a.ts and b.ts both import a shared contract from types.ts`,
+    exceptions: 'A cycle alone does not establish a runtime failure. Type-only imports and deferred loads do not form an eager cycle.',
   },
   'SOLID-D02': {
-    why: 'Importing across a forbidden architectural boundary violates your repo’s explicit layer contract in solid.config.json.',
-    fix: 'Move the shared abstraction into an allowed lower layer or inject the concrete implementation from the composition root.',
-    badExample: `// src/core/billing.ts imports src/adapters/stripeClient.ts when core disallows adapters`,
-    goodExample: `// src/core/billing.ts depends on PaymentPort; src/index.ts injects StripeClient`,
-    exceptions: 'Documented migration bridges tracked in solid.config.json departures with an owner and expiry.',
-  },
-  'SOLID-D03': {
-    why: 'Instantiating volatile I/O clients (`new PrismaClient()`, `new S3Client()`, `new Redis()`) inside domain logic prevents deterministic unit testing and locks in one vendor.',
-    fix: 'Accept the client or a narrow port through constructor/function parameters and instantiate it in the composition root.',
-    badExample: `export class BillingService {
-  async charge(id) { const stripe = new Stripe(key); return stripe.charges.create(id); }
-}`,
-    goodExample: `export class BillingService {
-  constructor(private payments: PaymentGateway) {}
-  charge(id) { return this.payments.charge(id); }
-}`,
-    exceptions: 'Factories, adapter modules, and composition roots.',
-  },
-  'SOLID-D04': {
-    why: 'When a heavily imported stable module starts depending on a volatile leaf module, changes in the leaf ripple across the whole codebase.',
-    fix: 'Invert the dependency: define a small interface/callback in the stable module and have the leaf implement or register with it.',
-    badExample: `// core/ir.ts (imported by 20 files) starts importing reporters/markdown.ts`,
-    goodExample: `// reporters/markdown.ts imports core/ir.ts; core/ir.ts stays leaf-free`,
-    exceptions: 'Intentional top-level facades or entrypoints.',
-  },
-  'SOLID-D05': {
-    why: 'Reading process.env or calling concrete I/O/framework singletons directly inside business-logic modules (outside boundary, infra, config, and UI layers) creates hidden global dependencies and brittle tests.',
-    fix: 'Read environment variables once in a config loader at startup and inject plain config values or port abstractions into domain logic.',
-    badExample: `export function calculateExpiry(now: Date) {
-  const ttl = Number(process.env.SESSION_TTL_MS);
-  return new Date(now.getTime() + ttl);
-}`,
-    goodExample: `export function calculateExpiry(now: Date, sessionTtlMs: number) {
-  return new Date(now.getTime() + sessionTtlMs);
-}`,
-    exceptions: 'Boundary, infra, config, UI, and CLI modules are skipped by default, and standard runtime environment variables (NODE_ENV, NO_COLOR, FORCE_COLOR, TERM, CI, DEBUG, TZ, TMPDIR, HOME, PATH) are ignored.',
-  },
-  'SOLID-D06': {
-    why: 'Mutating top-level module variables (`let` bindings) or top-level mutable collections (`Map`/`Set`) inside module functions creates hidden global state that leaks between tests and concurrent requests.',
-    fix: 'Encapsulate state inside an instantiated class/factory or pass an explicit state/store dependency.',
-    badExample: `let currentTenant = null;
-export function setTenant(id) { currentTenant = id; }`,
-    goodExample: `export function createTenantScope(initialTenant = null) { ... }`,
-    exceptions: 'Local shadowed variables/parameters, pure caches/memo tables (*Cache, *Memo, *Catalog, *Regex, *Compiled), and composition roots are ignored automatically.',
+    why: 'A resolved import crosses a boundary disallowed by an explicit consumer layer configuration.',
+    fix: 'Review the import and the configured policy. Change the dependency or policy to reflect the intended boundary.',
+    badExample: `// The configured domain layer disallows infrastructure imports.
+// src/domain/order.ts
+import { save } from '../infra/store.js';
+export const persist = save;`,
+    goodExample: `// src/domain/order.ts
+import type { Store } from './store-contract.js';`,
+    exceptions: 'Type-only edges are checked when the layer declares disallowTypes. The checker does not infer layers.',
   },
 });
 
@@ -257,13 +75,7 @@ export function ruleDocUrl(ruleId) {
 export function explainRule(ruleId) {
   const id = String(ruleId ?? '').trim().toUpperCase();
   if (!Object.hasOwn(RULE_CATALOG, id)) return null;
-  const meta = RULE_CATALOG[id];
-  const guide = RULE_GUIDES[id];
-  return {
-    ...meta,
-    ...guide,
-    docUrl: ruleDocUrl(id),
-  };
+  return { ...RULE_CATALOG[id], ...RULE_GUIDES[id], docUrl: ruleDocUrl(id) };
 }
 
 export function formatRuleExplanation(ruleId) {
@@ -271,23 +83,23 @@ export function formatRuleExplanation(ruleId) {
   if (!info) return null;
 
   const lines = [
-    `${info.id} — ${info.title}`,
+    `${info.id} - ${info.title}`,
     `Principle: ${info.principle} | Tier: ${info.tier} | Severity: ${info.severity}`,
     `Summary: ${info.shortDescription}`,
     '',
-    'Why it hurts:',
+    'What the checker observes:',
     `  ${info.why}`,
     '',
-    'Minimal refactor:',
+    'Review question:',
     `  ${info.fix}`,
     '',
-    'Before (problematic):',
-    ...info.badExample.split('\n').map((l) => `  ${l}`),
+    'Illustration A:',
+    ...info.badExample.split('\n').map((line) => `  ${line}`),
     '',
-    'After (clean):',
-    ...info.goodExample.split('\n').map((l) => `  ${l}`),
+    'Illustration B:',
+    ...info.goodExample.split('\n').map((line) => `  ${line}`),
     '',
-    'Anti-dogma exceptions:',
+    'Limits:',
     `  ${info.exceptions}`,
     '',
     `Docs: ${info.docUrl}`,
@@ -297,35 +109,23 @@ export function formatRuleExplanation(ruleId) {
 
 const PRINCIPLE_SECTIONS = Object.freeze([
   ['S', 'Single Responsibility Principle (S)'],
-  ['O', 'Open/Closed Principle (O)'],
   ['L', 'Liskov Substitution Principle (L)'],
-  ['I', 'Interface Segregation Principle (I)'],
   ['D', 'Dependency Inversion Principle (D)'],
 ]);
 
-/**
- * Generates docs/RULES.md directly from RULE_CATALOG and RULE_GUIDES
- * so documentation and `solid-principles-check explain` never drift.
- */
 export function renderRulesMarkdown() {
   const lines = [
-    '<!-- Generated from src/core/explain.mjs via `npm run docs:rules`. Do not edit by hand. -->',
+    '<!-- Generated from src/core/explain.mjs via `pnpm run docs:rules`. Do not edit by hand. -->',
     '# SOLID Principles Check: Rule Reference',
     '',
-    'Every rule in `solid-principles-check` belongs to one of three severity tiers:',
+    'The checker reports five mechanical checks. Laws are eligible for `--fail-on error`. The S04 signal is advisory and never sets the failure threshold. Review the evidence and coverage before requiring a check.',
     '',
-    '- **Law (`error`):** Objective structural break (e.g., runtime cycle, forbidden layer import, throwing `NotImplemented` override). Safe to gate CI with `--fail-on error`.',
-    '- **Rule (`warning`):** High-precision structural smell (e.g., `instanceof` subtype dispatch, caller capability sniffing, empty no-op interface methods). Opt-in gating via `--fail-on warning`.',
-    '- **Signal (`note`):** Advisory architectural prompt designed to focus human or Layer 2 AI review. **Signals never fail CI.**',
-    '',
-    'Run `solid-principles-check explain <RULE-ID>` in your terminal at any time to view any rule offline.',
-    '',
-    '---',
+    'Run `solid-principles-check explain <RULE-ID>` to view a rule offline. The sketches illustrate possible shapes and may omit the context required for a finding. Architectural judgments belong in the [portable review skill](../skills/solid-pr-review/SKILL.md). See the [migration table](SPEC.md#rule-and-configuration-migration) for retired IDs and configuration changes.',
   ];
-
   for (const [principleKey, heading] of PRINCIPLE_SECTIONS) {
+    const rules = Object.values(RULE_CATALOG).filter((rule) => rule.principle === principleKey);
+    if (!rules.length) continue;
     lines.push('', `## ${heading}`);
-    const rules = Object.values(RULE_CATALOG).filter((r) => r.principle === principleKey);
     for (const meta of rules) {
       const guide = RULE_GUIDES[meta.id];
       lines.push(
@@ -335,20 +135,19 @@ export function renderRulesMarkdown() {
         '',
         meta.shortDescription,
         '',
-        `- **Why it hurts:** ${guide.why}`,
-        `- **Minimal refactor:** ${guide.fix}`,
-        `- **Anti-dogma exceptions:** ${guide.exceptions}`,
+        `- **What the checker observes:** ${guide.why}`,
+        `- **Review question:** ${guide.fix}`,
+        `- **Limits:** ${guide.exceptions}`,
         '',
         '```ts',
-        '// Before (problematic)',
+        '// Illustration A',
         guide.badExample,
         '',
-        '// After (clean)',
+        '// Illustration B',
         guide.goodExample,
         '```',
       );
     }
   }
-
   return `${lines.join('\n')}\n`;
 }

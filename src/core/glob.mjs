@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 /**
  * Zero-dependency glob matcher supporting *, **, ?, and nested {a,b} brace expansion
  * with compiled RegExp memoization.
@@ -6,10 +8,12 @@
 const REGEX_CACHE = new Map();
 
 export function normalizePath(filePath) {
-  return String(filePath).replaceAll('\\', '/').replace(/^\.\//, '');
+  const value = String(filePath);
+  return (path.sep === '\\' ? value.replaceAll('\\', '/') : value).replace(/^\.\//, '');
 }
 
-function expandBraces(pattern) {
+function expandBraces(pattern, level = 0) {
+  if (level > 32) throw new Error('Glob brace nesting exceeds 32 levels.');
   const open = pattern.indexOf('{');
   if (open === -1) return [pattern];
 
@@ -42,9 +46,12 @@ function expandBraces(pattern) {
   const prefix = pattern.slice(0, open);
   const suffix = pattern.slice(close + 1);
   const expanded = [];
+  const tails = expandBraces(suffix, level + 1);
   for (const part of parts) {
-    for (const tail of expandBraces(suffix)) {
-      for (const inner of expandBraces(part)) {
+    const alternatives = expandBraces(part, level + 1);
+    if (expanded.length + alternatives.length * tails.length > 1024) throw new Error('Glob has more than 1024 alternatives.');
+    for (const tail of tails) {
+      for (const inner of alternatives) {
         expanded.push(`${prefix}${inner}${tail}`);
       }
     }
@@ -99,6 +106,7 @@ export function globToRegExp(pattern) {
 
   const alternatives = expandBraces(normalized).map(compileSingleGlob);
   const compiled = new RegExp(`^(?:${alternatives.join('|')})$`);
+  if (REGEX_CACHE.size >= 512) REGEX_CACHE.delete(REGEX_CACHE.keys().next().value);
   REGEX_CACHE.set(normalized, compiled);
   return compiled;
 }
@@ -106,10 +114,11 @@ export function globToRegExp(pattern) {
 export function matchesAnyGlob(relPath, patterns = []) {
   if (!patterns || patterns.length === 0) return false;
   const normalized = normalizePath(relPath);
+  let matched = false;
   for (const pattern of patterns) {
-    if (globToRegExp(pattern).test(normalized)) {
-      return true;
-    }
+    const negated = pattern.startsWith('!');
+    const value = negated ? pattern.slice(1) : pattern;
+    if (value && globToRegExp(value).test(normalized)) matched = !negated;
   }
-  return false;
+  return matched;
 }

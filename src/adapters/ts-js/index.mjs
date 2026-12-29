@@ -1,104 +1,75 @@
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
 import { parseInlineIgnoresFromComments } from '../../core/departures.mjs';
 import {
   createFileIR,
   createStructuralIR,
-  isCompositionRootPath,
   isGeneratedSource,
   isMinifiedSource,
   isTestFilePath,
 } from '../../core/ir.mjs';
 import {
-  classifyConcernBucket,
-  isAmbientSingletonSpecifier,
-  isOptionsLikeTypeName,
-} from '../../core/taxonomy.mjs';
-import {
-  countCodeLines,
-  extractCommentsFromSource,
-  getLineNumber,
-  getScriptKind,
-  isTypeGuardFunction,
-  unwrapParens,
+  countCodeLines, extractCommentsFromSource, getLineNumber, getScriptKind, unwrapParens, unwrapTypeExprs,
 } from './ast_utils.mjs';
-import { analyzeMethodBody, extractInterfaceMembers, extractParamSpecs } from './body_analyzer.mjs';
+import { analyzeMethodBody, extractParamSpecs } from './body_analyzer.mjs';
+import { publicSurface } from './public_surface.mjs';
+import { analyzeNestedFunctions } from './nested_functions.mjs';
 import { analyzeClassNode } from './class_analyzer.mjs';
-import { buildResolverContext, resolveImportSpecifier } from './import_resolver.mjs';
-import { detectMutableSingletons } from './pattern_detectors.mjs';
+import { buildResolverContext, resolveEmittedTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
+import { resolveDirectoryEntry } from './directory_entry.mjs';
+import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
 
 const TS_JS_EXTENSIONS = Object.freeze(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 
-function unwrapTypeExprs(expr) {
-  let current = expr;
-  while (
-    current &&
-    (ts.isParenthesizedExpression(current) ||
-      ts.isAsExpression(current) ||
-      ts.isSatisfiesExpression(current) ||
-      ts.isTypeAssertionExpression(current))
-  ) {
-    current = current.expression;
+function commonJsExport(node, checker) {
+  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return null;
+  let lhs = node.left;
+  const path = [];
+  while (ts.isPropertyAccessExpression(lhs)) {
+    path.unshift(lhs.name.text);
+    lhs = lhs.expression;
   }
-  return current;
+  if (!ts.isIdentifier(lhs)) return null;
+  const symbol = checker?.getSymbolAtLocation(lhs);
+  if (
+    symbol?.valueDeclaration &&
+    symbol.valueDeclaration !== node &&
+    symbol.valueDeclaration !== node.left &&
+    symbol.valueDeclaration.getSourceFile() === lhs.getSourceFile()
+  ) return null;
+  if (lhs.text === 'module' && path[0] === 'exports') path.shift();
+  else if (lhs.text !== 'exports' || path.length === 0) return null;
+  if (path.length > 1) return null;
+  return { name: path[0] ?? '<default>', value: node.right };
 }
 
-function detectBarrelFile(sourceFile) {
-  if (sourceFile.statements.length === 0) return false;
-  let hasReExport = false;
-  for (const stmt of sourceFile.statements) {
-    if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier) {
-      hasReExport = true;
-      continue;
+function addExportedValue(expr, exported) {
+  if (ts.isIdentifier(expr)) {
+    exported.add(expr.text);
+  } else if (ts.isObjectLiteralExpression(expr)) {
+    for (const prop of expr.properties) {
+      if (ts.isShorthandPropertyAssignment(prop)) exported.add(prop.name.text);
+      else if (ts.isPropertyAssignment(prop)) addExportedValue(unwrapTypeExprs(prop.initializer), exported);
     }
-    if (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt) || ts.isEmptyStatement(stmt)) continue;
-    return false;
+  } else if (ts.isConditionalExpression(expr)) {
+    addExportedValue(unwrapTypeExprs(expr.whenTrue), exported);
+    addExportedValue(unwrapTypeExprs(expr.whenFalse), exported);
   }
-  return hasReExport;
 }
 
-function collectExplicitExportedNames(sourceFile) {
+function collectExplicitExportedNames(sourceFile, checker) {
   const exported = new Set();
   for (const stmt of sourceFile.statements) {
     if (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
       for (const el of stmt.exportClause.elements) {
-        exported.add(el.propertyName ? el.propertyName.text : el.name.text);
+        if (!stmt.isTypeOnly && !el.isTypeOnly) exported.add((el.propertyName ?? el.name).text);
       }
-      continue;
-    }
-    if (ts.isExportAssignment(stmt) && stmt.expression && ts.isIdentifier(unwrapTypeExprs(stmt.expression))) {
-      exported.add(unwrapTypeExprs(stmt.expression).text);
-      continue;
-    }
-    if (
-      ts.isExpressionStatement(stmt) &&
-      ts.isBinaryExpression(stmt.expression) &&
-      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
-    ) {
-      const lhs = stmt.expression.left;
-      const rhs = unwrapParens(stmt.expression.right);
-      const isModuleExports =
-        ts.isPropertyAccessExpression(lhs) &&
-        ts.isIdentifier(lhs.expression) &&
-        lhs.expression.text === 'module' &&
-        lhs.name.text === 'exports';
-      const isExportsProp =
-        ts.isPropertyAccessExpression(lhs) &&
-        ts.isIdentifier(lhs.expression) &&
-        lhs.expression.text === 'exports';
-      if (isModuleExports) {
-        if (ts.isIdentifier(rhs)) exported.add(rhs.text);
-        else if (ts.isObjectLiteralExpression(rhs)) {
-          for (const prop of rhs.properties) {
-            if (ts.isShorthandPropertyAssignment(prop)) exported.add(prop.name.text);
-            else if (ts.isPropertyAssignment(prop) && ts.isIdentifier(unwrapParens(prop.initializer))) {
-              exported.add(unwrapParens(prop.initializer).text);
-            }
-          }
-        }
-      } else if (isExportsProp && ts.isIdentifier(rhs)) {
-        exported.add(rhs.text);
-      }
+    } else if (ts.isExportAssignment(stmt)) {
+      addExportedValue(unwrapTypeExprs(stmt.expression), exported);
+    } else if (ts.isExpressionStatement(stmt)) {
+      const assignment = commonJsExport(unwrapParens(stmt.expression), checker);
+      if (assignment) addExportedValue(unwrapTypeExprs(assignment.value), exported);
     }
   }
   return exported;
@@ -111,6 +82,7 @@ function collectStaticImportStatement(stmt, sourceFile, recordImport) {
   const bindings = [];
   const bindingAliases = {};
   let allSpecifiersTypeOnly = false;
+  let hasTypeOnlyBindings = false;
 
   if (clause?.name) {
     bindings.push(clause.name.text);
@@ -123,6 +95,7 @@ function collectStaticImportStatement(stmt, sourceFile, recordImport) {
       const elements = clause.namedBindings.elements;
       allSpecifiersTypeOnly = !clause.name && elements.length > 0 && elements.every((el) => el.isTypeOnly);
       for (const el of elements) {
+        hasTypeOnlyBindings ||= el.isTypeOnly;
         const local = el.name.text;
         bindings.push(local);
         bindingAliases[local] = el.propertyName ? el.propertyName.text : local;
@@ -136,46 +109,31 @@ function collectStaticImportStatement(stmt, sourceFile, recordImport) {
     getLineNumber(sourceFile, stmt.getStart(sourceFile)),
     bindings,
     bindingAliases,
+    { isDeferred: false, hasTypeOnlyBindings, isWholeTypeOnly: isDeclTypeOnly, usageNode: stmt.moduleSpecifier },
   );
 }
 
-function collectExportFromStatement(stmt, sourceFile, relPath, resolverCtx, reExports, recordImport) {
-  const specifier = stmt.moduleSpecifier.text;
-  const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx);
-  let allNamedTypeOnly = false;
-  const exportedNames = [];
-  const isStar = !stmt.exportClause;
-  let namespaceAlias = null;
-
-  if (stmt.exportClause && ts.isNamespaceExport(stmt.exportClause)) {
-    namespaceAlias = stmt.exportClause.name.text;
-  } else if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
-    const els = stmt.exportClause.elements;
-    allNamedTypeOnly = els.length > 0 && els.every((el) => el.isTypeOnly);
-    for (const el of els) {
-      exportedNames.push({
-        local: el.name.text,
-        imported: el.propertyName ? el.propertyName.text : el.name.text,
-      });
-    }
-  }
-
-  if (resolvedPath) {
-    reExports.push(
-      namespaceAlias
-        ? { resolvedPath, isStar: false, namespaceAlias, names: [] }
-        : { resolvedPath, isStar, names: exportedNames },
-    );
-  }
-  recordImport(specifier, Boolean(stmt.isTypeOnly) || allNamedTypeOnly, getLineNumber(sourceFile, stmt.getStart(sourceFile)), []);
+function collectExportFromStatement(stmt, sourceFile, recordImport) {
+  const elements = stmt.exportClause && ts.isNamedExports(stmt.exportClause) ? stmt.exportClause.elements : [];
+  const allNamedTypeOnly = elements.length > 0 && elements.every((element) => element.isTypeOnly);
+  recordImport(stmt.moduleSpecifier.text, Boolean(stmt.isTypeOnly) || allNamedTypeOnly,
+    getLineNumber(sourceFile, stmt.getStart(sourceFile)), [], {},
+    { isDeferred: false, hasTypeOnlyBindings: allNamedTypeOnly, isWholeTypeOnly: stmt.isTypeOnly,
+      isReExport: true, usageNode: stmt.moduleSpecifier });
 }
 
-function collectDynamicAndCjsCalls(sourceFile, recordImport) {
+function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
   function walk(node) {
     if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteralLike(node.arguments[0])) {
       const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
       const isDynImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
       if (isRequire || isDynImport) {
+        const requireSymbol = isRequire ? projectContext?.checker?.getSymbolAtLocation(node.expression) : null;
+        const isShadowedRequire = Boolean(requireSymbol?.declarations?.some((declaration) => declaration.getSourceFile() === sourceFile));
+        if (isShadowedRequire) {
+          ts.forEachChild(node, walk);
+          return;
+        }
         const bindings = [];
         if (ts.isVariableDeclaration(node.parent)) {
           if (ts.isIdentifier(node.parent.name)) {
@@ -186,7 +144,16 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport) {
             }
           }
         }
-        recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings);
+        let isDeferred = isDynImport;
+        if (isRequire) {
+          for (let parent = node.parent; parent && parent !== sourceFile; parent = parent.parent) {
+            if (ts.isFunctionLike(parent) || ts.isMethodDeclaration(parent) || ts.isGetAccessor(parent) || ts.isSetAccessor(parent)) {
+              isDeferred = true;
+              break;
+            }
+          }
+        }
+        recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, isRequire, isRuntimeCall: true, usageNode: node.arguments[0] });
       }
     }
     ts.forEachChild(node, walk);
@@ -194,32 +161,110 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport) {
   walk(sourceFile);
 }
 
-function collectImportsAndReExports(sourceFile, relPath, resolverCtx) {
-  const imports = [];
-  const reExports = [];
-  const importByBinding = new Map();
-  const importedBindingSet = new Set();
-  const ambientImportCouplings = [];
+// A relative path into the installed dependency tree has the same scope
+// as its bare package spelling. Normalize before classifying escapes.
+function installedSpecifier(from, specifier, packages) {
+  if (!/^\.\.?\//.test(specifier) || !specifier.includes('node_modules/')) return null;
+  const target = path.posix.join(path.posix.dirname(from), specifier);
+  if (target.startsWith('../') || /[\\%]/.test(target)) return null;
+  if (target.split('/').filter(segment => segment === 'node_modules').length !== 1) return null;
+  const match = /(?:^|\/)node_modules\/((?:@[\w.-]+\/)?[\w-][\w.-]*)\/(.+)$/.exec(target);
+  if (!match || packages.some(pkg => pkg.name === match[1])) return null;
+  return match[1] + '/' + match[2];
+}
 
-  function recordImport(specifier, isTypeOnly, line, bindings, bindingAliases = {}) {
-    const resolvedPath = resolveImportSpecifier(relPath, specifier, resolverCtx);
-    const isExternal =
-      !resolvedPath &&
+// Package roots collapse deep imports. Built-ins and URLs are still runtime loads.
+function packageIdentity(specifier) {
+  if (isBuiltin(specifier) || specifier.includes(':')) return null;
+  return specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
+}
+
+function collectImports(sourceFile, relPath, resolverCtx, projectContext) {
+  const imports = [];
+  const importByBinding = new Map();
+  const pending = [];
+
+  function isTypePosition(identifier) {
+    for (let parent = identifier.parent; parent && parent !== sourceFile; parent = parent.parent) {
+      if (ts.isTypeNode(parent)) return true;
+      if (ts.isExpression(parent) || ts.isStatement(parent)) return false;
+    }
+    return false;
+  }
+
+  function hasRuntimeBindingUse(bindingName) {
+    const checker = projectContext?.checker;
+    if (!checker) return false;
+    let declaration;
+    function findDeclaration(node) {
+      if (ts.isImportClause(node) && node.name?.text === bindingName) declaration = node.name;
+      if (ts.isNamespaceImport(node) && node.name.text === bindingName) declaration = node.name;
+      if (ts.isImportSpecifier(node) && node.name.text === bindingName) declaration = node.name;
+      if (ts.isImportEqualsDeclaration(node) && node.name.text === bindingName) declaration = node.name;
+      if (!declaration) ts.forEachChild(node, findDeclaration);
+    }
+    findDeclaration(sourceFile);
+    if (!declaration) return false;
+    const symbol = checker.getSymbolAtLocation(declaration);
+    if (!symbol) return false;
+    let used = false;
+    function findUse(node) {
+      if (ts.isIdentifier(node) && node !== declaration && node.text === bindingName && !isTypePosition(node)) {
+        const usedSymbol = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+          ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+        used ||= usedSymbol === symbol;
+      }
+      if (!used) ts.forEachChild(node, findUse);
+    }
+    findUse(sourceFile);
+    return used;
+  }
+
+  function recordImport(specifier, isTypeOnly, line, bindings, bindingAliases = {}, flags = {}) {
+    pending.push({ specifier, isTypeOnly, line, bindings, bindingAliases, flags });
+  }
+
+  function publishImport({ specifier, line, bindings, bindingAliases, flags, hasLiveBinding }, emitted) {
+    const compilerPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode)
+      ?? (emitted && flags.isRequire && /^\.\.?($|\/)/.test(specifier)
+        ? resolveDirectoryEntry(relPath, specifier, resolverCtx) : null);
+    const runtime = emitted ? resolveEmittedTarget(relPath, specifier, resolverCtx, flags.usageNode, compilerPath) : null;
+    const resolvedPath = runtime ? runtime.resolvedPath ?? null : compilerPath;
+    const packageTarget = runtime?.external;
+    const missingTarget = Boolean(runtime && !packageTarget && !resolvedPath);
+    const installed = !resolvedPath && !missingTarget && installedSpecifier(relPath, specifier, resolverCtx.workspacePackages);
+    const isExternal = Boolean(installed) || (
+      !resolvedPath && !missingTarget &&
       specifier !== '.' &&
       specifier !== '..' &&
       !specifier.startsWith('./') &&
       !specifier.startsWith('../') &&
       !specifier.startsWith('/') &&
-      !specifier.startsWith('#');
-    const concernBucket = isExternal ? classifyConcernBucket(specifier) : null;
-    const record = { specifier, resolvedPath, isTypeOnly, isExternal, concernBucket, line, bindings, bindingAliases };
+      (!specifier.startsWith('#') || Boolean(packageTarget)));
+    const dependency = installed || packageTarget || specifier;
+    const externalPackage = isExternal ? packageIdentity(dependency) : null;
+    const isDeferred = Boolean(flags.isDeferred);
+    const hasRuntimeUse = Boolean(emitted && !flags.isReExport &&
+      (flags.isRuntimeCall || bindings.length === 0 || hasLiveBinding));
+    const record = {
+      specifier,
+      resolvedPath,
+      isTypeOnly: !emitted,
+      hasTypeOnlyBindings: Boolean(flags.hasTypeOnlyBindings),
+      isEmitted: Boolean(emitted),
+      isDeferred,
+      hasRuntimeUse,
+      isExternal,
+      ...(installed && { installedPackage: installed }),
+      isLocalAlias: missingTarget || isLocalProjectAlias(specifier, projectContext),
+      externalPackage,
+      line,
+      bindings,
+      bindingAliases,
+    };
     imports.push(record);
     for (const binding of bindings) {
-      importedBindingSet.add(binding);
       importByBinding.set(binding, record);
-    }
-    if (!isTypeOnly && isAmbientSingletonSpecifier(specifier)) {
-      ambientImportCouplings.push({ kind: 'ambient-singleton-import', detail: specifier, line });
     }
   }
 
@@ -227,7 +272,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx) {
     if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
       collectStaticImportStatement(stmt, sourceFile, recordImport);
     } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
-      collectExportFromStatement(stmt, sourceFile, relPath, resolverCtx, reExports, recordImport);
+      collectExportFromStatement(stmt, sourceFile, recordImport);
     } else if (
       ts.isImportEqualsDeclaration(stmt) &&
       ts.isExternalModuleReference(stmt.moduleReference) &&
@@ -239,260 +284,146 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx) {
         Boolean(stmt.isTypeOnly),
         getLineNumber(sourceFile, stmt.getStart(sourceFile)),
         [stmt.name.text],
+        { [stmt.name.text]: 'default' },
+        { isWholeTypeOnly: stmt.isTypeOnly, usageNode: stmt.moduleReference.expression },
       );
     }
   }
 
-  collectDynamicAndCjsCalls(sourceFile, recordImport);
-  return { imports, reExports, importByBinding, importedBindingSet, ambientImportCouplings };
-}
+  collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext);
 
-function extractInterfaceExtendsNames(node, sourceFile) {
-  const extendsNames = [];
-  for (const clause of node.heritageClauses ?? []) {
-    if (clause.token !== ts.SyntaxKind.ExtendsKeyword) continue;
-    for (const typeNode of clause.types) {
-      extendsNames.push(typeNode.expression.getText(sourceFile));
-    }
+  const emitted = pending.some(entry => !entry.flags.isWholeTypeOnly)
+    ? projectContext?.emittedOriginsFor?.(relPath)
+    : null;
+  for (const entry of pending) {
+    const retained = emitted ? emitted.has(entry.flags.usageNode.pos) : !entry.isTypeOnly;
+    entry.hasLiveBinding = retained && entry.bindings.some(hasRuntimeBindingUse);
+    publishImport(entry, retained);
   }
-  return extendsNames;
+  return { imports, importByBinding };
 }
 
-function recordInterfaceLike(name, members, node, sourceFile, exportedNames, interfaces) {
-  const { methods, optionalMethods, properties } = extractInterfaceMembers(members, sourceFile);
-  const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
-  const exported = hasExportMod || exportedNames.has(name);
-  interfaces.push({
-    name,
-    line: getLineNumber(sourceFile, node.getStart(sourceFile)),
-    endLine: getLineNumber(sourceFile, node.getEnd()),
-    exported,
-    extendsNames: ts.isInterfaceDeclaration(node) ? extractInterfaceExtendsNames(node, sourceFile) : [],
-    methods,
-    optionalMethods,
-    properties,
-    memberCount: methods.length + properties.length,
-    isDataOnly: methods.length === 0,
-    isOptionsLike: isOptionsLikeTypeName(name),
-  });
+function recordInterface(node, sourceFile, checker, interfaces) {
+  const extendsNames = (node.heritageClauses ?? []).filter((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
+    .flatMap((clause) => clause.types.map((type) => type.expression.getText(sourceFile)));
+  interfaces.push({ name: node.name.text, line: getLineNumber(sourceFile, node.getStart(sourceFile)),
+    endLine: getLineNumber(sourceFile, node.end), extendsNames, ...publicSurface(node, checker) });
 }
 
-function findInlineCallbackArgs(callExpr) {
-  const callbacks = [];
-  for (const arg of callExpr.arguments ?? []) {
-    const inner = unwrapTypeExprs(arg);
-    if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
-      callbacks.push(inner);
-    }
-  }
-  return callbacks;
-}
-
-function analyzeSingleFile(relPath, sourceText, resolverCtx) {
+export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectContext = null) {
   const ext = path.extname(relPath).toLowerCase();
   const language = ext.startsWith('.ts') || ext === '.mts' || ext === '.cts' ? 'typescript' : 'javascript';
-
-  if (isMinifiedSource(sourceText)) {
-    return createFileIR({
-      path: relPath,
-      language,
-      adapter: 'ts-js',
-      totalLines: sourceText.split(/\r?\n/).length,
-      codeLines: 0,
-      isTest: isTestFilePath(relPath),
-      isGenerated: true,
-    });
+  const asSource = /^\uFEFF?(?:#![^\r\n]*\r?\n)?[ \t]*\/\/[ \t]*solid-analyze-as-source[ \t]*(?:\r?\n|$)/.test(sourceText);
+  if (!asSource && isMinifiedSource(sourceText)) {
+    return createFileIR({ path: relPath, language, adapter: 'ts-js', totalLines: sourceText.split(/\r?\n/).length,
+      codeLines: 0, isTest: isTestFilePath(relPath), isGenerated: true, isMinified: true });
   }
-
-  const sourceFile = ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, true, getScriptKind(relPath));
-  const lines = sourceText.split(/\r?\n/);
+  const sourceFile = projectContext?.sourceFiles?.get(relPath) ??
+    ts.createSourceFile(relPath, sourceText, ts.ScriptTarget.Latest, true, getScriptKind(relPath));
+  const parseErrors = (sourceFile.parseDiagnostics ?? []).map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+  const checker = projectContext?.checker;
   const allComments = extractCommentsFromSource(sourceFile, sourceText);
-  const exportedNames = collectExplicitExportedNames(sourceFile);
-  const { imports, reExports, importByBinding, importedBindingSet, ambientImportCouplings } =
-    collectImportsAndReExports(sourceFile, relPath, resolverCtx);
-
+  const exportedNames = collectExplicitExportedNames(sourceFile, checker);
+  const { imports, importByBinding } = collectImports(sourceFile, relPath, resolverCtx, projectContext);
   const classes = [];
   const interfaces = [];
   const functions = [];
-  const switches = [];
-  const ambientCouplings = [...ambientImportCouplings];
+  const executionOwners = new WeakMap();
 
-  const classCtx = {
-    sourceFile,
-    sourceText,
-    allComments,
-    exportedNames,
-    importedBindingSet,
-    importByBinding,
-    classes,
-    interfaces,
-    functions,
-    switches,
-    ambientCouplings,
-  };
-
-  function analyzeTopLevelFunction(fnNode, fnName, startPos, endPos, isExported) {
-    if (!fnNode.body) return;
-    const paramSpecs = extractParamSpecs(fnNode.parameters, sourceFile);
-    const bodyInfo = analyzeMethodBody(fnNode.body, sourceFile, paramSpecs, importedBindingSet, importByBinding);
-    for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: fnName });
-    for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: fnName });
-
-    functions.push({
-      name: fnName,
-      line: getLineNumber(sourceFile, startPos),
-      endLine: getLineNumber(sourceFile, endPos),
-      codeLines: bodyInfo.codeLines,
-      complexity: bodyInfo.complexity,
-      isExported,
-      isPrivate: false,
-      isMethod: false,
-      isConstructor: false,
-      isTypeGuard: isTypeGuardFunction(fnNode),
-      booleanParamCount: paramSpecs.filter((p) => p.isBoolean).length,
-      positionalParamCount: paramSpecs.filter((p) => !p.isDestructured).length,
-      params: paramSpecs.map((spec, idx) => ({
-        ...spec,
-        memberReads: bodyInfo.paramSummaries[idx]?.memberReads ?? [],
-        isForwarded: bodyInfo.paramSummaries[idx]?.isForwarded ?? false,
-      })),
-      instanceofChecks: bodyInfo.instanceofChecks,
-      capabilitySniffs: bodyInfo.capabilitySniffs,
-      importedUsed: bodyInfo.importedUsed,
-      calledIdentifiers: bodyInfo.calledIdentifiers,
-      instantiations: bodyInfo.instantiations,
-    });
+  function recordFunction(node, name, isExported = false, isMethod = false, isConstructor = false, member = node, comparisonOwner) {
+    if (!node.body) return;
+    executionOwners.set(node, name);
+    const body = analyzeMethodBody(node.body, sourceFile, importByBinding, checker);
+    functions.push({ name, line: getLineNumber(sourceFile, member.getStart(sourceFile)),
+      endLine: getLineNumber(sourceFile, member.end), isExported, isMethod, isConstructor, comparisonOwner,
+      params: extractParamSpecs(node.parameters, sourceFile), ...body });
   }
+  const classContext = { sourceFile, sourceText, checker, projectContext, snapshotSourceFiles: projectContext?.sourceFiles,
+    allComments, importByBinding, classes, executionOwners, recordFunction };
 
-  function analyzeCallCallbacks(callExpr, baseName, isExported) {
-    const callbacks = findInlineCallbackArgs(callExpr);
-    callbacks.forEach((cb, idx) => {
-      const label = callbacks.length === 1 ? baseName : `${baseName}#${idx + 1}`;
-      analyzeTopLevelFunction(cb, label, cb.getStart(sourceFile), cb.getEnd(), isExported);
-    });
-  }
-
-  function analyzeObjectLiteralMethods(objExpr, ownerName, isExported) {
-    for (const prop of objExpr.properties) {
-      if (ts.isMethodDeclaration(prop) && prop.name && prop.body) {
-        const propName = prop.name.getText(sourceFile);
-        analyzeTopLevelFunction(prop, `${ownerName}.${propName}`, prop.getStart(sourceFile), prop.getEnd(), isExported);
-      } else if (ts.isPropertyAssignment(prop) && prop.name) {
-        const propName = prop.name.getText(sourceFile);
-        const val = unwrapTypeExprs(prop.initializer);
-        if (val && (ts.isArrowFunction(val) || ts.isFunctionExpression(val))) {
-          analyzeTopLevelFunction(val, `${ownerName}.${propName}`, prop.getStart(sourceFile), prop.getEnd(), isExported);
+  function recordExpression(node, name, isExported) {
+    const expression = unwrapTypeExprs(node);
+    if (!expression) return;
+    if (ts.isClassExpression(expression)) analyzeClassNode(expression, classContext, name);
+    else if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression)) recordFunction(expression, name, isExported);
+    else if (ts.isObjectLiteralExpression(expression)) {
+      for (const property of expression.properties) {
+        if (ts.isMethodDeclaration(property) && property.body) {
+          recordFunction(property, `${name}.${property.name.getText(sourceFile)}`, isExported);
+        } else if (ts.isPropertyAssignment(property)) {
+          const value = unwrapTypeExprs(property.initializer);
+          if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) {
+            recordFunction(value, `${name}.${property.name.getText(sourceFile)}`, isExported, false, false, property);
+          }
         }
       }
+    } else if (ts.isConditionalExpression(expression)) {
+      recordExpression(expression.whenTrue, name, isExported);
+      recordExpression(expression.whenFalse, name, isExported);
     }
   }
-
-  function analyzeTopLevelExpr(rawExpr, ownerName, startPos, endPos, isExported) {
-    const expr = unwrapTypeExprs(rawExpr);
-    if (!expr) return;
-    if (ts.isClassExpression(expr)) {
-      analyzeClassNode(expr, classCtx, ownerName, isExported);
-      return;
-    }
-    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
-      const fnName = ownerName === '<default>' ? (expr.name?.text ?? '<default>') : ownerName;
-      analyzeTopLevelFunction(expr, fnName, startPos, endPos, isExported);
-      return;
-    }
-    if (ts.isCallExpression(expr)) {
-      analyzeCallCallbacks(expr, ownerName, isExported);
-      return;
-    }
-    if (ts.isConditionalExpression(expr)) {
-      analyzeTopLevelExpr(expr.whenTrue, ownerName, expr.whenTrue.getStart(sourceFile), expr.whenTrue.getEnd(), isExported);
-      analyzeTopLevelExpr(expr.whenFalse, ownerName, expr.whenFalse.getStart(sourceFile), expr.whenFalse.getEnd(), isExported);
-      return;
-    }
-    if (ts.isObjectLiteralExpression(expr)) {
-      analyzeObjectLiteralMethods(expr, ownerName, isExported);
-    }
-  }
-
-  function walkTopLevel(node) {
-    if (ts.isInterfaceDeclaration(node)) {
-      recordInterfaceLike(node.name.text, node.members, node, sourceFile, exportedNames, interfaces);
-      return;
-    }
-    if (ts.isTypeAliasDeclaration(node) && ts.isTypeLiteralNode(node.type)) {
-      recordInterfaceLike(node.name.text, node.type.members, node, sourceFile, exportedNames, interfaces);
-      return;
-    }
-    if (ts.isClassDeclaration(node)) {
-      analyzeClassNode(node, classCtx, '<default>');
-      return;
-    }
-    if (ts.isFunctionDeclaration(node) && node.body) {
-      const fnName = node.name ? node.name.text : '<default>';
-      const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
-      analyzeTopLevelFunction(node, fnName, node.getStart(sourceFile), node.getEnd(), hasExportMod || exportedNames.has(fnName));
-      return;
-    }
-    if (ts.isExportAssignment(node) && node.expression) {
-      analyzeTopLevelExpr(node.expression, '<default>', node.getStart(sourceFile), node.getEnd(), true);
-      return;
-    }
-    if (ts.isVariableStatement(node)) {
-      const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
-      for (const decl of node.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
-        const name = decl.name.text;
-        const isExported = hasExportMod || exportedNames.has(name);
-        analyzeTopLevelExpr(decl.initializer, name, decl.getStart(sourceFile), decl.getEnd(), isExported);
+  for (const node of sourceFile.statements) {
+    if (ts.isInterfaceDeclaration(node) || (ts.isTypeAliasDeclaration(node) && ts.isTypeLiteralNode(node.type))) {
+      recordInterface(node, sourceFile, checker, interfaces);
+    } else if (ts.isClassDeclaration(node)) {
+      analyzeClassNode(node, classContext);
+    } else if (ts.isFunctionDeclaration(node) && node.body) {
+      const name = node.name?.text ?? '<default>';
+      const isExported = Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) || exportedNames.has(name));
+      recordFunction(node, name, isExported);
+    } else if (ts.isVariableStatement(node)) {
+      const hasExport = node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+      for (const declaration of node.declarationList.declarations) {
+        if (ts.isIdentifier(declaration.name) && declaration.initializer) {
+          recordExpression(declaration.initializer, declaration.name.text, Boolean(hasExport || exportedNames.has(declaration.name.text)));
+        }
       }
-      return;
+    } else if (ts.isExportAssignment(node)) {
+      recordExpression(node.expression, '<default>', true);
+    } else if (ts.isExpressionStatement(node)) {
+      const assignment = commonJsExport(unwrapParens(node.expression), checker);
+      if (assignment) recordExpression(assignment.value, assignment.name, true);
     }
-    if (ts.isExpressionStatement(node)) {
-      const expr = unwrapParens(node.expression);
-      if (ts.isCallExpression(expr)) {
-        const callee = expr.expression.getText(sourceFile).slice(0, 40);
-        analyzeCallCallbacks(expr, `${callee}()`, false);
-        return;
-      }
-    }
-    ts.forEachChild(node, walkTopLevel);
   }
-
-  for (const stmt of sourceFile.statements) walkTopLevel(stmt);
-
-  return createFileIR({
-    path: relPath,
-    language,
-    adapter: 'ts-js',
-    totalLines: lines.length,
-    codeLines: countCodeLines(sourceText),
-    isTest: isTestFilePath(relPath),
-    isGenerated: isGeneratedSource(sourceText),
-    isBarrel: detectBarrelFile(sourceFile),
-    isCompositionRoot: isCompositionRootPath(relPath),
-    imports,
-    reExports,
-    classes,
-    interfaces,
-    functions,
-    switches,
-    ambientCouplings,
-    mutableSingletons: detectMutableSingletons(sourceFile),
-    inlineIgnores: parseInlineIgnoresFromComments(allComments),
-  });
+  analyzeNestedFunctions(sourceFile, executionOwners, (node, name, comparisonOwner) =>
+    recordFunction(node, name, false, false, false, node, comparisonOwner));
+  return createFileIR({ path: relPath, language, adapter: 'ts-js', totalLines: sourceText.split(/\r?\n/).length,
+    codeLines: countCodeLines(sourceText), isTest: isTestFilePath(relPath),
+    isGenerated: !asSource && isGeneratedSource(sourceText), parseErrors, imports, classes, interfaces, functions,
+    inlineIgnores: parseInlineIgnoresFromComments(allComments) });
 }
 
 export const tsJsAdapter = Object.freeze({
   id: 'ts-js',
   extensions: TS_JS_EXTENSIONS,
   isFallback: false,
-  async analyze({ files, allRepoFiles, sourceMap }) {
-    const resolverCtx = buildResolverContext(allRepoFiles, sourceMap);
-    const fileIRs = [];
+  async analyze({ files, allRepoFiles, sourceMap, probedPaths, compilerPresets, projectContext = null, config = null, configPath = null }) {
+    const sharedResolver = buildResolverContext(allRepoFiles, sourceMap, probedPaths);
+    const groups = new Map();
     for (const relPath of files) {
-      const sourceText = sourceMap.get(relPath);
-      if (typeof sourceText !== 'string') continue;
-      fileIRs.push(analyzeSingleFile(relPath, sourceText, resolverCtx));
+      if (typeof sourceMap.get(relPath) !== 'string') continue;
+      const selectedConfig = projectContext || config ? configPath : configPath ?? selectSnapshotProjectFile(relPath, sourceMap);
+      if (!groups.has(selectedConfig)) groups.set(selectedConfig, []);
+      groups.get(selectedConfig).push(relPath);
     }
-    return createStructuralIR(fileIRs);
+    const projectDiagnostics = [];
+    const fileIRs = [];
+    for (const [selectedConfig, groupFiles] of groups) {
+      const snapshotProject = projectContext ?? createSnapshotProject({
+        files: groupFiles,
+        resolverContext: sharedResolver,
+        compilerPresets,
+        sources: sourceMap,
+        config,
+        configPath: selectedConfig,
+        partitioned: true,
+      });
+      const resolverCtx = { ...sharedResolver, snapshotProject };
+      projectDiagnostics.push(...(snapshotProject.projectDiagnostics ?? []));
+      for (const relPath of groupFiles) {
+        fileIRs.push(analyzeSingleFile(relPath, sourceMap.get(relPath), resolverCtx, snapshotProject));
+      }
+    }
+    return { ...createStructuralIR(fileIRs), projectDiagnostics };
   },
 });

@@ -1,5 +1,5 @@
 name: 'SOLID Principles Check'
-description: 'Framework-agnostic mechanical SOLID principles PR check with git-snapshot delta scoping, sticky PR summary, SARIF annotations, and optional 2-pass Layer 2 AI review.'
+description: 'Compare TypeScript and JavaScript changes against a Git baseline and produce mechanical findings, a summary and SARIF.'
 author: 'Kevinjohn'
 
 branding:
@@ -19,6 +19,10 @@ inputs:
     description: 'Scan the entire repository instead of diff scope.'
     required: false
     default: 'false'
+  compiler-inputs:
+    description: 'Optional trusted file of commit-specific TypeScript presets for Git comparisons.'
+    required: false
+    default: ''
   config:
     description: 'Optional path to solid.config.json.'
     required: false
@@ -30,35 +34,19 @@ inputs:
   comment:
     description: 'Post or update a single sticky PR comment summarizing findings.'
     required: false
-    default: 'true'
+    default: 'false'
   comment-on-clean:
     description: 'Create a new PR comment even when there are zero findings, signals, or resolved items.'
+    required: false
+    default: 'false'
+  prepare:
+    description: 'Write a local source-bearing preparation bundle for an explicitly authorized handoff.'
     required: false
     default: 'false'
   sarif-file:
     description: 'Path where the SARIF 2.1.0 report will be written.'
     required: false
     default: 'solid-principles-check.sarif'
-  llm-review:
-    description: 'Enable opt-in 2-pass Layer 2 semantic SOLID review (Reviewer -> Fresh Hostile Verifier). Skips at $0 on clean PRs.'
-    required: false
-    default: 'false'
-  llm-provider:
-    description: 'Layer 2 LLM provider: auto | anthropic | openai | gemini | openai-compatible.'
-    required: false
-    default: 'auto'
-  llm-model:
-    description: 'Optional model override for Layer 2 LLM review.'
-    required: false
-    default: ''
-  llm-api-key:
-    description: 'API key for Layer 2 LLM review (passed via environment variable, never CLI args).'
-    required: false
-    default: ''
-  llm-base-url:
-    description: 'Optional base URL for OpenAI-compatible Layer 2 endpoints.'
-    required: false
-    default: ''
   token:
     description: 'GitHub token used for posting the sticky PR comment.'
     required: false
@@ -72,40 +60,50 @@ outputs:
     description: 'Number of active rule-tier mechanical findings.'
     value: ${{ steps.run.outputs.rules }}
   signals:
-    description: 'Number of active advisory design review signals.'
+    description: 'Number of active mechanical advisory design signals.'
     value: ${{ steps.run.outputs.signals }}
   suppressed:
     description: 'Number of findings suppressed by documented departures.'
     value: ${{ steps.run.outputs.suppressed }}
   resolved:
-    description: 'Number of pre-existing SOLID findings eliminated by this PR.'
+    description: 'Number of previously active mechanical findings no longer detected in the comparison.'
     value: ${{ steps.run.outputs.resolved }}
+  analysis-status:
+    description: 'Mechanical analysis status: complete, incomplete, or unsupported.'
+    value: ${{ steps.run.outputs.analysis_status }}
+  exit-code:
+    description: 'Original mechanical exit code: 0, 1, or 2.'
+    value: ${{ steps.run.outputs.exit_code }}
+  mechanical-exit-code:
+    description: 'Original mechanical report exit code when a report is available.'
+    value: ${{ steps.run.outputs.mechanical_exit_code }}
   should-fail:
     description: 'Whether the configured fail-on threshold was exceeded (true/false).'
     value: ${{ steps.run.outputs.should_fail }}
   sarif-file:
     description: 'Path to the generated SARIF report.'
     value: ${{ inputs.sarif-file }}
+  markdown-file:
+    description: 'Path to the Markdown summary report.'
+    value: ${{ steps.run.outputs.markdown_file }}
   json-file:
     description: 'Path to the generated JSON report.'
     value: ${{ steps.run.outputs.json_file }}
-  signals-file:
-    description: 'Path to the generated Layer 2 prepareContext signals.json bundle.'
-    value: ${{ steps.run.outputs.signals_file }}
-  recommended-review-mode:
-    description: 'Recommended Layer 2 semantic review mode: skip-clean | single-pass | sharded-by-subsystem.'
-    value: ${{ steps.run.outputs.recommended_review_mode }}
+  prepare-file:
+    description: 'Path to the local preparation bundle when prepare is true and generation succeeds.'
+    value: ${{ steps.run.outputs.prepare_file }}
+  posting-status:
+    description: 'Comment write outcome, skip reason or posting failure. Independent of mechanical exit.'
+    value: ${{ steps.post.outputs.status || 'disabled' }}
 
 runs:
   using: 'composite'
   steps:
-    - name: Verify Node.js runtime and install dependency
+    - name: Verify Node.js runtime
       shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
       run: |
         if ! command -v node >/dev/null 2>&1; then
-          echo "::error::solid-principles-check requires Node.js >= 20 on PATH. Add actions/setup-node@v4 before this step."
+          echo "::error::solid-principles-check requires Node.js >= 20 on PATH. Add actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 before this step."
           exit 2
         fi
         NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]")
@@ -113,29 +111,30 @@ runs:
           echo "::error::solid-principles-check requires Node.js >= 20 (found $(node -v))."
           exit 2
         fi
-        if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
-          LOCK_DIR="${ACTION_PATH}/.solid-install.lock"
-          OWNED_LOCK=0
-          WAITED=0
-          while true; do
-            if mkdir "$LOCK_DIR" 2>/dev/null; then
-              OWNED_LOCK=1
-              trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
-              break
-            fi
-            if [ -f "${ACTION_PATH}/node_modules/typescript/package.json" ] || [ "$WAITED" -ge 60 ]; then
-              break
-            fi
-            sleep 1
-            WAITED=$((WAITED + 1))
-          done
-          if [ ! -f "${ACTION_PATH}/node_modules/typescript/package.json" ]; then
-            npm --prefix "$ACTION_PATH" ci --omit=dev --ignore-scripts --no-audit --no-fund
-          fi
-          if [ "$OWNED_LOCK" -eq 1 ]; then
-            rmdir "$LOCK_DIR" 2>/dev/null || true
-          fi
-        fi
+
+    - name: Locate the checker manifest
+      id: checker
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        node -e '
+          const path = require("node:path");
+          const file = path.relative(process.env.GITHUB_WORKSPACE, path.join(process.env.ACTION_PATH, "package.json"));
+          require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "manifest=" + file + "\n");
+        '
+
+    - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      with:
+        version: 10.21.0
+        package_json_file: ${{ steps.checker.outputs.manifest }}
+        run_install: false
+
+    - name: Install and verify Action dependency
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: node "${ACTION_PATH}/scripts/install-action-dependencies.mjs"
 
     - name: Run SOLID principles check
       id: run
@@ -145,78 +144,105 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_DIFF: ${{ inputs.diff }}
         INPUT_ALL: ${{ inputs.all }}
+        INPUT_COMPILER_INPUTS: ${{ inputs.compiler-inputs }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_PREPARE: ${{ inputs.prepare }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
-        INPUT_LLM_REVIEW: ${{ inputs.llm-review }}
-        INPUT_LLM_PROVIDER: ${{ inputs.llm-provider }}
-        INPUT_LLM_MODEL: ${{ inputs.llm-model }}
-        SOLID_LLM_API_KEY: ${{ inputs.llm-api-key }}
-        SOLID_LLM_BASE_URL: ${{ inputs.llm-base-url }}
-        SOLID_LLM_ALLOW_MISSING_KEY: ${{ github.event.pull_request.head.repo.fork == true && 'true' || 'false' }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PUSH_BEFORE_SHA: ${{ github.event.before }}
+        PUSH_AFTER_SHA: ${{ github.event.after }}
+        EVENT_NAME: ${{ github.event_name }}
       run: |
         WORK_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/solid-principles-check-XXXXXX")
         JSON_OUT="${WORK_DIR}/report.json"
-        SIGNALS_OUT="${WORK_DIR}/signals.json"
         MD_OUT="${WORK_DIR}/comment.md"
+        PREPARE_OUT="${WORK_DIR}/preparation.json"
 
-        SUBCMD="check"
-        if [ "$INPUT_LLM_REVIEW" = "true" ]; then
-          SUBCMD="review"
-        fi
-
-        ARGS=("$SUBCMD" --target "$INPUT_TARGET" --json-out "$JSON_OUT" --prepare-out "$SIGNALS_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
-
-        if [ "$SUBCMD" = "review" ]; then
-          if [ -n "$INPUT_LLM_PROVIDER" ]; then
-            ARGS+=(--provider "$INPUT_LLM_PROVIDER")
-          fi
-          if [ -n "$INPUT_LLM_MODEL" ]; then
-            ARGS+=(--model "$INPUT_LLM_MODEL")
-          fi
+        ARGS=(check --target "$INPUT_TARGET" --json-out "$JSON_OUT" --markdown-out "$MD_OUT" --sarif-out "$INPUT_SARIF_FILE")
+        if [ "$INPUT_PREPARE" = "true" ]; then
+          ARGS+=(--prepare-out "$PREPARE_OUT")
         fi
 
         if [ -n "$INPUT_FAIL_ON" ]; then
           ARGS+=(--fail-on "$INPUT_FAIL_ON")
         fi
 
-        if [ "$INPUT_ALL" = "true" ]; then
+        if [ "$INPUT_ALL" != "true" ] && [ "$INPUT_ALL" != "false" ]; then
+          echo '::error::all must be either true or false.'
+          EXIT_CODE=2
+          ARGS=()
+        elif [ "$INPUT_PREPARE" != "true" ] && [ "$INPUT_PREPARE" != "false" ]; then
+          echo '::error::prepare must be either true or false.'
+          EXIT_CODE=2
+          ARGS=()
+        elif [ "$INPUT_ALL" = "true" ] && [ -n "$INPUT_DIFF" ]; then
+          echo '::error::Choose either all or a diff range, not both.'
+          EXIT_CODE=2
+          ARGS=()
+        elif [ "$INPUT_ALL" = "true" ]; then
           ARGS+=(--all)
         elif [ -n "$INPUT_DIFF" ]; then
           ARGS+=(--diff "$INPUT_DIFF")
         elif [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
           ARGS+=(--diff "${PR_BASE_SHA}...${PR_HEAD_SHA}")
+        elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+          ARGS+=(--diff "${PUSH_BEFORE_SHA}..${PUSH_AFTER_SHA}")
+        else
+          echo '::error::No comparison range is available. Set diff or all explicitly.'
+          EXIT_CODE=2
+          ARGS=()
         fi
 
-        if [ -n "$INPUT_CONFIG" ]; then
+        if [ ${#ARGS[@]} -gt 0 ] && [ -n "$INPUT_CONFIG" ]; then
           ARGS+=(--config "$INPUT_CONFIG")
         fi
+        if [ ${#ARGS[@]} -gt 0 ] && [ -n "${INPUT_COMPILER_INPUTS:-}" ]; then
+          ARGS+=(--compiler-inputs "$INPUT_COMPILER_INPUTS")
+        fi
 
-        set +e
-        node "${ACTION_PATH}/bin/solid-principles-check.mjs" "${ARGS[@]}"
-        EXIT_CODE=$?
-        set -e
+        if [ ${#ARGS[@]} -gt 0 ]; then
+          set +e
+          node "${ACTION_PATH}/bin/solid-principles-check.mjs" "${ARGS[@]}"
+          EXIT_CODE=$?
+          set -e
+        fi
 
         if [ -f "$JSON_OUT" ]; then
           node -e '
             const fs = require("node:fs");
             const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
             const lines = [
-              `laws=${r.summary.laws}`,
-              `rules=${r.summary.rules}`,
-              `signals=${r.summary.signals}`,
-              `suppressed=${r.summary.suppressed}`,
-              `resolved=${r.summary.resolved ?? 0}`,
-              `should_fail=${r.shouldFail}`,
-              `recommended_review_mode=${r.prepareContext?.recommendedReviewMode ?? "skip-clean"}`,
+              `laws=${r.summary?.laws ?? 0}`,
+              `rules=${r.summary?.rules ?? 0}`,
+              `signals=${r.summary?.signals ?? 0}`,
+              `suppressed=${r.summary?.suppressed ?? 0}`,
+              `resolved=${r.summary?.resolved ?? 0}`,
+              `should_fail=${r.shouldFail ?? false}`,
+              `analysis_status=${r.analysisStatus ?? "unknown"}`,
+              `mechanical_exit_code=${r.exitCode ?? Number(r.shouldFail)}`,
               `json_file=${process.argv[1]}`,
               `markdown_file=${process.argv[2]}`,
-              `signals_file=${process.argv[3]}`
             ];
             fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
-          ' "$JSON_OUT" "$MD_OUT" "$SIGNALS_OUT"
+          ' "$JSON_OUT" "$MD_OUT" || echo '::warning::Could not read the generated JSON report for outputs.'
+        fi
+
+        # Exit 2 can mean a complete bundle describing incomplete analysis, or a failed write.
+        if [ "$INPUT_PREPARE" = "true" ] && [ -f "$PREPARE_OUT" ]; then
+          if node -e '
+            const bytes = require("node:fs").readFileSync(process.argv[1], "utf8");
+            let bundle;
+            try { bundle = JSON.parse(bytes); } catch { process.exit(1); }
+            if (bundle?.reportType !== "preparation" || !bundle.prepareContext ||
+                !bundle.reviewPolicy || bundle.exitCode !== Number(process.argv[2])) process.exit(1);
+          ' "$PREPARE_OUT" "$EXIT_CODE"; then
+            echo "prepare_file=$PREPARE_OUT" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Invalid preparation bundle. No handoff is available."
+            EXIT_CODE=2
+          fi
         fi
 
         if [ -f "$MD_OUT" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -226,12 +252,18 @@ runs:
         echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
 
     - name: Post or update sticky PR comment
-      if: ${{ inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && steps.run.outputs.markdown_file != '' }}
+      id: post
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && steps.run.outputs.markdown_file != '' }}
       shell: bash
+      continue-on-error: true
       env:
         ACTION_PATH: ${{ github.action_path }}
         GITHUB_TOKEN: ${{ inputs.token }}
+        USE_ACTIONS_BOT: ${{ inputs.token == github.token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        TARGET: ${{ inputs.target }}
+        CONFIG: ${{ inputs.config }}
         MARKDOWN_FILE: ${{ steps.run.outputs.markdown_file }}
         JSON_FILE: ${{ steps.run.outputs.json_file }}
         COMMENT_ON_CLEAN: ${{ inputs.comment-on-clean }}

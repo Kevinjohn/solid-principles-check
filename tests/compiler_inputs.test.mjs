@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { checkSolid } from '../src/index.mjs';
+
+const cli = fileURLToPath(new URL('../bin/solid-principles-check.mjs', import.meta.url));
+const packageConfig = 'node_modules/@scope/options/tsconfig.json';
+const packageManifest = 'node_modules/@scope/options/package.json';
+
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+async function writeFiles(dir, files) {
+  for (const [file, contents] of Object.entries(files)) {
+    const target = path.join(dir, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, contents, 'utf8');
+  }
+}
+
+async function repository(extendsPath = '@scope/options/tsconfig.json') {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-compiler-inputs-'));
+  git(dir, ['init', '-b', 'main']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'Test User']);
+  await writeFiles(dir, {
+    'tsconfig.json': JSON.stringify({ extends: extendsPath, include: ['src/**/*.ts'] }),
+    'src/a.ts': "import { Mode } from './b.js'; export const a = Mode.On;\n",
+    'src/b.ts': "import { a } from './a.js'; export const b = a; export const enum Mode { On }\n",
+  });
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-m', 'base']);
+  const base = git(dir, ['rev-parse', 'HEAD']);
+  git(dir, ['checkout', '-b', 'head']);
+  await writeFiles(dir, { 'README.md': 'Preset coverage fixture\n' });
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-m', 'head']);
+  const head = git(dir, ['rev-parse', 'HEAD']);
+  return { dir, base, head };
+}
+
+async function withRepo(run, extendsPath) {
+  const fixture = await repository(extendsPath);
+  try { return await run(fixture); }
+  finally { await fs.rm(fixture.dir, { recursive: true, force: true }); }
+}
+
+function compilerInputs(snapshots) {
+  return { schemaVersion: 1, snapshots };
+}
+
+function cliRun(cwd, command, args) {
+  return spawnSync(process.execPath, [cli, command, ...args], { cwd, encoding: 'utf8' });
+}
+
+test('check and prepare accept an absolute compiler-input file for explicit committed diffs', async () => {
+  await withRepo(async ({ dir, base, head }) => {
+    const preset = '{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler"},"description":"COMPILER_INPUT_PRIVATE_SENTINEL"}';
+    const inputsPath = path.join(dir, 'inputs.json');
+    await fs.writeFile(inputsPath, JSON.stringify(compilerInputs({
+      [base]: { [packageManifest]: '{"name":"@scope/options"}', [packageConfig]: preset },
+      [head]: { [packageManifest]: '{"name":"@scope/options"}', [packageConfig]: preset },
+    })));
+
+    const result = await checkSolid({ repoRoot: dir, diffSpec: `${base}..${head}`, compilerInputsPath: inputsPath });
+    assert.equal(result.analysisStatus, 'complete');
+    assert.equal(result.coverage.head.compilerInputs?.sha256?.length, 64);
+    assert.match(result.coverage.head.compilerInputs.sha256, /^[a-f0-9]{64}$/);
+    const expectedHash = createHash('sha256').update(JSON.stringify([[packageManifest, '{"name":"@scope/options"}'], [packageConfig, preset]])).digest('hex');
+    assert.equal(result.coverage.head.compilerInputs.sha256, expectedHash, 'coverage hash should bind the supplied snapshot entries');
+    assert.equal(JSON.stringify(result).includes('COMPILER_INPUT_PRIVATE_SENTINEL'), false, 'reports must not expose supplied compiler input data');
+
+    for (const command of ['check', 'prepare']) {
+      const run = cliRun(dir, command, ['--diff', `${base}..${head}`, '--compiler-inputs', inputsPath, ...(command === 'check' ? ['--format', 'json'] : [])]);
+      assert.equal(run.status, 0, `${command} should accept --compiler-inputs: ${run.stderr}`);
+      const report = JSON.parse(run.stdout);
+      assert.match(report.coverage.head.compilerInputs.sha256, /^[a-f0-9]{64}$/);
+      assert.equal(run.stdout.includes('COMPILER_INPUT_PRIVATE_SENTINEL'), false);
+    }
+  });
+});
+
+test('missing per-commit preset is incomplete and never borrows checkout package files', async () => {
+  await withRepo(async ({ dir, base, head }) => {
+    // Put the preset only in the checkout. The supplied snapshot intentionally has no head record.
+    await writeFiles(dir, {
+      [packageManifest]: '{"name":"@scope/options"}',
+      [packageConfig]: '{"compilerOptions":{"module":"ESNext"}}',
+    });
+    const inputsPath = path.join(os.tmpdir(), `solid-inputs-${process.pid}.json`);
+    await fs.writeFile(inputsPath, JSON.stringify(compilerInputs({
+      [base]: { [packageManifest]: '{"name":"@scope/options"}', [packageConfig]: '{"compilerOptions":{"module":"ESNext"}}' },
+    })));
+    try {
+      const result = await checkSolid({ repoRoot: dir, diffSpec: `${base}..${head}`, compilerInputsPath: inputsPath });
+      assert.equal(result.analysisStatus, 'incomplete');
+      assert.deepEqual([...new Set(result.coverage.omissions.map((item) => item.side).filter(Boolean))], ['head'], 'only the snapshot without a supplied record should be omitted');
+      for (const command of ['check', 'prepare']) {
+        const run = cliRun(dir, command, ['--diff', `${base}..${head}`, '--compiler-inputs', inputsPath, '--fail-on', 'error']);
+        assert.equal(run.status, 2, `${command} should exit 2 for missing snapshot inputs`);
+      }
+    } finally { await fs.rm(inputsPath, { force: true }); }
+  });
+});
+
+test('snapshot-specific options change the graph delta with identical sources', async () => {
+  await withRepo(async ({ dir, base, head }) => {
+    const config = isolatedModules => JSON.stringify({
+      compilerOptions: { module: 'ESNext', moduleResolution: 'Bundler', isolatedModules },
+    });
+    const manifest = '{"name":"@scope/options"}';
+    const inputsPath = path.join(dir, 'inputs.json');
+    const compare = async (baseConfig, headConfig) => {
+      await fs.writeFile(inputsPath, JSON.stringify(compilerInputs({
+        [base]: { [packageManifest]: manifest, [packageConfig]: baseConfig },
+        [head]: { [packageManifest]: manifest, [packageConfig]: headConfig },
+      })));
+      return checkSolid({ repoRoot: dir, diffSpec: `${base}..${head}`, compilerInputsPath: inputsPath });
+    };
+
+    const equalPresets = await compare(config(false), config(false));
+    assert.equal(equalPresets.analysisStatus, 'complete');
+    assert.equal(equalPresets.findings.some((finding) => finding.ruleId === 'SOLID-D01'), false, 'equal presets should produce no cycle delta');
+
+    const changedPresets = await compare(config(false), config(true));
+    assert.equal(changedPresets.analysisStatus, 'complete');
+    assert.ok(changedPresets.findings.some((finding) => finding.ruleId === 'SOLID-D01'), 'isolatedModules should expose the committed const-enum cycle');
+    assert.ok(changedPresets.changedFiles.includes('README.md'), 'the only committed change should be README.md');
+  });
+});
+
+test('compiler input keys and project contents are restricted to preset package JSON and tsconfig files', async () => {
+  await withRepo(async ({ dir, base, head }) => {
+    const compilerInputsPath = path.join(dir, 'unreadable.json');
+    await fs.writeFile(compilerInputsPath, 'INVALID_INPUT_SENTINEL');
+    const invalid = cliRun(dir, 'check', ['--diff', `${base}..${head}`, '--compiler-inputs', compilerInputsPath]);
+    assert.equal(invalid.status, 2);
+    assert.match(invalid.stderr, /Invalid compiler inputs/);
+    assert.doesNotMatch(invalid.stderr, /INVALID_INPUT_SENTINEL/);
+    await fs.truncate(compilerInputsPath, 16 * 1024 * 1024 + 1);
+    await assert.rejects(() => checkSolid({ repoRoot: dir, diffSpec: `${base}..${head}`, compilerInputsPath }), /16 MiB/);
+    const malformedSnapshots = [
+      { schemaVersion: 1, snapshots: { [head]: null } },
+      { schemaVersion: 1, snapshots: [] },
+    ];
+    for (const data of malformedSnapshots) {
+      const inputsPath = path.join(dir, 'malformed.json');
+      await fs.writeFile(inputsPath, JSON.stringify(data));
+      await assert.rejects(() => checkSolid({ repoRoot: dir, diffSpec: `${base}..${head}`, compilerInputsPath: inputsPath }), /compiler|input|snapshot/i);
+    }
+    const invalidEntries = [
+      { 'tsconfig.json': '{}' },
+      { 'node_modules/@scope/options/index.js': 'module.exports = {}' },
+      { 'node_modules/@scope/options/../../outside.json': '{}' },
+    ];
+    for (const entry of invalidEntries) {
+      const inputsPath = path.join(dir, 'invalid.json');
+      await fs.writeFile(inputsPath, JSON.stringify(compilerInputs({ [head]: entry })));
+      await assert.rejects(() => checkSolid({ repoRoot: dir, diffSpec: `${base}..${head}`, compilerInputsPath: inputsPath }), /compiler|input|path|snapshot|allow/i);
+    }
+  });
+});
+
+test('missing transitive preset config remains incomplete and worktree-only heads are rejected', async () => {
+  await withRepo(async ({ dir, base, head }) => {
+    const inputsPath = path.join(dir, 'inputs.json');
+    await fs.writeFile(inputsPath, JSON.stringify(compilerInputs({
+      [base]: { [packageManifest]: '{"name":"@scope/options"}', [packageConfig]: '{"extends":"./shared/base.json"}' },
+      [head]: { [packageManifest]: '{"name":"@scope/options"}', [packageConfig]: '{"extends":"./shared/base.json"}' },
+    })));
+    const missing = await checkSolid({ repoRoot: dir, diffSpec: `${base}..${head}`, compilerInputsPath: inputsPath });
+    assert.equal(missing.analysisStatus, 'incomplete');
+    assert.deepEqual([...new Set(missing.coverage.omissions.map((item) => item.side).filter(Boolean))].sort(), ['base', 'head'], 'missing transitive configs should be reported for both snapshots');
+
+    await fs.writeFile(path.join(dir, 'src/b.ts'), 'export const uncommitted = true;\n');
+    await assert.rejects(() => checkSolid({ repoRoot: dir, compilerInputsPath: inputsPath }), /diff|commit|worktree|compiler/i);
+
+    const nonGit = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-nongit-inputs-'));
+    try {
+      await writeFiles(nonGit, { 'src/main.ts': 'export const value = 1;\n' });
+      await assert.rejects(() => checkSolid({ repoRoot: nonGit, diffSpec: `${base}..${head}`, compilerInputsPath: inputsPath }), /git|repository|commit|compiler/i);
+    } finally { await fs.rm(nonGit, { recursive: true, force: true }); }
+  });
+});
+
+test('relative extends into supplied node_modules is available only during config parsing', async () => {
+  await withRepo(async ({ dir, base, head }) => {
+    const compilerInputsPath = path.join(dir, 'inputs.json');
+    const files = { [packageConfig]: '{"extends":"./base.json"}', 'node_modules/@scope/options/base.json': '{}' };
+    await fs.writeFile(compilerInputsPath, JSON.stringify(compilerInputs({ [base]: files, [head]: files })));
+    const report = await checkSolid({ repoRoot: dir, diffSpec: `${base}..${head}`, compilerInputsPath });
+    assert.equal(report.analysisStatus, 'complete');
+    assert.deepEqual(report.coverage.head.analyzed, ['src/a.ts', 'src/b.ts']);
+  }, './' + packageConfig);
+});
+
+test('a broken shared preset affects only targets that use its project', async () => {
+  await withRepo(async ({ dir }) => {
+    await writeFiles(dir, {
+      'client/tsconfig.json': '{"extends":"@scope/options/tsconfig.json"}',
+      'client/src/app.ts': 'export const ok = true;',
+      'server/tsconfig.json': '{}',
+      'server/src/app.ts': 'export const ok = true;',
+      'tsconfig.json': '{}',
+    });
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'split projects']);
+    const first = git(dir, ['rev-parse', 'HEAD']);
+    await writeFiles(dir, { 'client/src/app.ts': 'export const ok = false;' });
+    git(dir, ['commit', '-am', 'change client']);
+    const second = git(dir, ['rev-parse', 'HEAD']);
+    const compilerInputsPath = path.join(dir, 'inputs.json');
+    const files = { [packageConfig]: '{"extends":"@scope/missing/config.json"}' };
+    await fs.writeFile(compilerInputsPath, JSON.stringify(compilerInputs({ [first]: files, [second]: files })));
+    const check = name => checkSolid({
+      repoRoot: path.join(dir, name, 'src'), diffSpec: `${first}..${second}`, compilerInputsPath, failOn: 'error',
+    });
+    const client = await check('client');
+    assert.equal(client.exitCode, 2);
+    assert.deepEqual(client.coverage.omissions.filter(x => x.required && x.file === packageConfig &&
+      x.projectConfig === 'client/tsconfig.json' && x.code === 6053).map(x => x.side).sort(), ['base', 'head']);
+    const server = await check('server');
+    assert.equal(server.analysisStatus, 'complete');
+  });
+});

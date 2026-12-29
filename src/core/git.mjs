@@ -36,8 +36,13 @@ export function validateRefName(ref) {
 }
 
 export function getGitRoot(targetDir) {
-  const out = runGit(targetDir, ['rev-parse', '--show-toplevel'], { allowFailure: true });
-  return out ? path.resolve(out.trim()) : null;
+  try {
+    const out = runGit(targetDir, ['rev-parse', '--show-toplevel']);
+    return path.resolve(out.trim());
+  } catch (error) {
+    if (/not a git repository/i.test(error.message)) return null;
+    throw error;
+  }
 }
 
 export function isShallowRepo(gitRoot) {
@@ -47,10 +52,11 @@ export function isShallowRepo(gitRoot) {
 
 export function verifyCommitRef(gitRoot, ref) {
   const safeRef = validateRefName(ref);
-  const resolved = runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${safeRef}^{commit}`], {
-    allowFailure: true,
-  });
-  if (!resolved) {
+  let resolved;
+  try {
+    resolved = runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${safeRef}^{commit}`]);
+  } catch (error) {
+    if (!/(?:Needed a single revision|unknown revision|not a valid object name|ambiguous argument)/i.test(error.message)) throw error;
     if (isShallowRepo(gitRoot)) {
       throw new Error(
         `Git ref "${safeRef}" is not available in this shallow clone. Fetch full history (e.g. actions/checkout with "fetch-depth: 0") and retry.`,
@@ -62,18 +68,22 @@ export function verifyCommitRef(gitRoot, ref) {
 }
 
 export function resolveAutoBaseRef(gitRoot) {
-  const head = verifyCommitRef(gitRoot, 'HEAD');
-  const candidates = ['origin/main', 'origin/master', 'main', 'master', 'HEAD~1'];
+  const upstream = runGit(gitRoot, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], { allowFailure: true });
+  const defaultBranch = runGit(gitRoot, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], { allowFailure: true });
+  const candidates = [upstream?.trim(), defaultBranch?.trim(), 'origin/main', 'origin/master', 'main', 'master'].filter(Boolean);
+  const seen = new Set();
   for (const candidate of candidates) {
-    const resolved = runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`], {
-      allowFailure: true,
-    });
-    if (resolved && resolved.trim() !== head) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    try {
+      runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`]);
       return candidate;
+    } catch (error) {
+      if (!/(?:Needed a single revision|unknown revision|not a valid object name|ambiguous argument)/i.test(error.message)) throw error;
     }
   }
   throw new Error(
-    'Could not auto-detect a base branch (tried origin/main, origin/master, main, master, HEAD~1). Pass --diff <base>..HEAD explicitly.',
+    'Could not auto-detect an upstream or default base branch. Pass --diff <base>..HEAD explicitly.',
   );
 }
 
@@ -92,21 +102,10 @@ export function listGitVisibleFiles(gitRoot, ignorePatterns = [], targetPrefix =
     .sort();
 }
 
-export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPrefix = '') {
-  const safeRef = validateRefName(commitRef);
-  const args = ['ls-tree', '-r', '-z', safeRef];
-  if (targetPrefix) {
-    args.push('--', targetPrefix.replace(/\/$/, ''));
-  }
-  const out = runGit(gitRoot, args, { allowFailure: false });
+export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPrefix = '', treeBlobs = undefined) {
+  const tree = treeBlobs ?? getTreeBlobsAtRef(gitRoot, commitRef, targetPrefix);
   const files = [];
-  for (const record of out.split('\0')) {
-    if (!record) continue;
-    const tabIdx = record.indexOf('\t');
-    if (tabIdx === -1) continue;
-    const mode = record.slice(0, record.indexOf(' '));
-    if (!mode.startsWith('100')) continue;
-    const file = normalizePath(record.slice(tabIdx + 1));
+  for (const file of tree.keys()) {
     if (file && !matchesAnyGlob(file, ignorePatterns)) {
       files.push(file);
     }
@@ -115,62 +114,86 @@ export function listFilesAtRef(gitRoot, commitRef, ignorePatterns = [], targetPr
   return files;
 }
 
-/**
- * Reads many files at a git commit in ONE `git cat-file --batch` invocation,
- * skipping binary files (NUL byte) and blobs exceeding maxFileBytes.
- */
-export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes = DEFAULT_MAX_FILE_BYTES) {
+export function getTreeBlobsAtRef(gitRoot, commitRef, targetPrefix = '') {
+  const safeRef = validateRefName(commitRef);
+  const args = ['ls-tree', '-r', '-l', '-z', safeRef];
+  if (targetPrefix) args.push('--', targetPrefix.replace(/\/$/, ''));
+  const out = runGit(gitRoot, args, { allowFailure: false });
+  const blobs = new Map();
+  for (const record of out.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab < 0) continue;
+    const [mode, type, oid, count] = record.slice(0, tab).split(/\s+/);
+    const file = normalizePath(record.slice(tab + 1));
+    if (type !== 'blob' || !mode.startsWith('100')) continue;
+    const size = Number(count);
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error(`Invalid git ls-tree size for ${file}.`);
+    blobs.set(file, { oid, size });
+  }
+  return blobs;
+}
+
+// Use sizes from the Git tree listing before reading blob contents. The budget
+// counts bytes actually returned by Git, including each header and delimiter.
+export function readFilesAtRefBatch(gitRoot, commitRef, relPaths, maxFileBytes = DEFAULT_MAX_FILE_BYTES, treeBlobs = undefined) {
   const sources = new Map();
   let skippedLarge = 0;
   let skippedBinary = 0;
+  const skippedLargeFiles = [];
+  const skippedBinaryFiles = [];
 
   if (!commitRef || relPaths.length === 0) {
-    return { sources, skippedLarge, skippedBinary };
+    return { sources, skippedLarge, skippedBinary, skippedLargeFiles, skippedBinaryFiles, missingFiles: [...relPaths] };
   }
 
   const safeRef = validateRefName(commitRef);
-  const input = `${relPaths.map((p) => `${safeRef}:${normalizePath(p)}`).join('\n')}\n`;
-  const buf = runGit(gitRoot, ['cat-file', '--batch'], {
-    allowFailure: false,
-    input,
-    encoding: null,
-  });
-
-  let offset = 0;
-  for (let i = 0; i < relPaths.length; i += 1) {
-    if (offset >= buf.length) {
-      throw new Error(`Unexpected end of git cat-file --batch stream at file ${relPaths[i]}.`);
+  const blobs = treeBlobs ?? getTreeBlobsAtRef(gitRoot, safeRef);
+  const missingFiles = [];
+  const batchBytes = 16 * 1024 * 1024;
+  const consume = (eligible) => {
+    if (!eligible.length) return;
+    const raw = runGit(gitRoot, ['cat-file', '--batch'], { input: `${eligible.map(([, oid]) => oid).join('\n')}\n`, encoding: null });
+    let offset = 0;
+    for (const [file, oid, expectedSize] of eligible) {
+      const nl = raw.indexOf(0x0a, offset);
+      if (nl < 0) throw new Error(`Malformed git cat-file --batch header for ${file}.`);
+      const header = raw.subarray(offset, nl).toString('utf8');
+      offset = nl + 1;
+      const [returnedOid, type, sizeText] = header.split(' ');
+      const size = Number(sizeText);
+      if (returnedOid !== oid || type !== 'blob' || size !== expectedSize || raw[offset + size] !== 0x0a) {
+        throw new Error(`Invalid git cat-file object response for ${file}.`);
+      }
+      const content = raw.subarray(offset, offset + size);
+      offset += size + 1;
+      if (content.includes(0)) { skippedBinary += 1; skippedBinaryFiles.push(file); }
+      else sources.set(file, content.toString('utf8'));
     }
-    const nl = buf.indexOf(0x0a, offset);
-    if (nl === -1) {
-      throw new Error(`Malformed git cat-file --batch header for ${relPaths[i]}.`);
-    }
-    const header = buf.subarray(offset, nl).toString('utf8');
-    offset = nl + 1;
-
-    if (header.endsWith(' missing')) {
+  };
+  let batch = [];
+  let bytes = 0;
+  for (const file of relPaths) {
+    const blob = blobs.get(normalizePath(file));
+    if (!blob) {
+      missingFiles.push(file);
       continue;
     }
-
-    const parts = header.split(' ');
-    const size = Number(parts[parts.length - 1]);
-    if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) {
-      throw new Error(`Invalid git cat-file object header "${header}" for ${relPaths[i]}.`);
-    }
-
-    const contentBuf = buf.subarray(offset, offset + size);
-    offset += size + 1;
-
+    const { oid, size } = blob;
     if (size > maxFileBytes) {
-      skippedLarge += 1;
+      skippedLargeFiles.push(file);
+      skippedLarge++;
       continue;
     }
-    if (contentBuf.includes(0)) {
-      skippedBinary += 1;
-      continue;
+    const cost = `${oid} blob ${size}`.length + size + 2;
+    if (batch.length >= 8192 || bytes + cost > batchBytes) {
+      consume(batch);
+      batch = [];
+      bytes = 0;
     }
-    sources.set(relPaths[i], contentBuf.toString('utf8'));
+    batch.push([file, oid, size]);
+    bytes += cost;
   }
+  consume(batch);
 
-  return { sources, skippedLarge, skippedBinary };
+  return { sources, skippedLarge, skippedBinary, skippedLargeFiles, skippedBinaryFiles, missingFiles };
 }

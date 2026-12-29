@@ -1,8 +1,14 @@
 #!/usr/bin/env node
+import { migrationAdvice } from '../src/core/migration.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import {
+import module from 'node:module';
+
+// Reuse compiled checker and compiler modules between CLI runs when supported.
+// Consumer modules are parsed as data and are never loaded by Node.
+module.enableCompileCache?.();
+const {
   checkSolid,
   filterCheckResult,
   formatReport,
@@ -10,15 +16,13 @@ import {
   parsePrincipleFilter,
   parseTierFilter,
   parseTopLimit,
-  reviewSolid,
   RULE_CATALOG,
-} from '../src/index.mjs';
+} = await import('../src/index.mjs');
 
-const HELP_TEXT = `solid-principles-check — Framework-agnostic SOLID principles PR checker
+const HELP_TEXT = `solid-principles-check | TypeScript and JavaScript pull request checks
 
 Usage:
   solid-principles-check check [options]
-  solid-principles-check review [options]
   solid-principles-check prepare [options]
   solid-principles-check explain <RULE-ID>
   solid-principles-check rules
@@ -28,25 +32,21 @@ Options:
   --target <dir>          Repository root or subdirectory to analyze (default: cwd)
   --diff <range>          Git diff range (e.g. origin/main...HEAD, A..B, or "auto")
   --all                   Scan all analyzable files instead of diff scope (cannot combine with --diff)
+  --compiler-inputs <file>  Commit-specific TypeScript presets for a Git comparison
   --config <path>         Path to solid.config.json
   --format <fmt>          Output format: terminal | json | markdown | sarif (default: terminal)
   --out <file>            Write primary report to file instead of stdout
   --sarif-out <file>      Also write SARIF 2.1.0 report to file
   --markdown-out <file>   Also write Markdown PR comment to file
   --json-out <file>       Also write JSON report to file
-  --prepare-out <file>    Also write full prepareContext signal bundle for Layer 2 review
-  --fail-on <mode>        Exit 1 policy: none | error | warning (default: config or none)
+  --prepare-out <file>    Also write the source-bearing bundle for the external skill
+  --context <file>        Request bounded source ranges for prepare from a prior snapshot
+  --fail-on <mode>        Threshold: none | error | warning (default: config or none)
+                          check exits 1 on breach. prepare records the breach but exits
+                          0 on successful preparation. Required gaps exit 2 for both.
   --tier <list>           Filter findings by tier(s): law,rule,signal
   --principle <list>      Filter findings by SOLID principle(s): S,O,L,I,D
   --top <N>               Limit displayed findings to the top N items (never hides CI failures)
-
-Layer 2 review options (for "review" command):
-  --provider <name>       LLM provider: auto | anthropic | openai | gemini | openai-compatible
-  --model <name>          Model override (or set SOLID_LLM_MODEL)
-  --api-key <key>         API key override (prefer ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / SOLID_LLM_API_KEY)
-  --base-url <url>        Custom base URL for OpenAI-compatible endpoints (e.g. Ollama, OpenRouter)
-  --force-llm             Run Layer 2 LLM passes even when Layer 1 recommends skip-clean
-  --allow-missing-key     Skip Layer 2 cleanly if no LLM API key is available (e.g. fork PRs)
 
   -h, --help              Show this help message
 `;
@@ -72,17 +72,6 @@ function formatRulesTable() {
 
 async function handleInit(targetDir, force) {
   const dest = path.resolve(targetDir, 'solid.config.json');
-  if (!force) {
-    try {
-      await fs.access(dest);
-      process.stderr.write(`solid.config.json already exists at ${dest}. Pass --force to overwrite.\n`);
-      process.exitCode = 2;
-      return;
-    } catch {
-      // Does not exist yet; proceed.
-    }
-  }
-
   const starter = {
     ignore: ['dist/**', 'build/**', 'coverage/**', '**/*.generated.*'],
     failOn: 'none',
@@ -90,7 +79,25 @@ async function handleInit(targetDir, force) {
     layers: [],
     departures: [],
   };
-  await fs.writeFile(dest, `${JSON.stringify(starter, null, 2)}\n`, 'utf8');
+  if (force) {
+    await fs.writeFile(dest, `${JSON.stringify(starter, null, 2)}\n`, 'utf8');
+  } else {
+    try {
+      const handle = await fs.open(dest, 'wx');
+      try {
+        await handle.writeFile(`${JSON.stringify(starter, null, 2)}\n`, 'utf8');
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      if (error.code === 'EEXIST') {
+        process.stderr.write(`solid.config.json already exists at ${dest}. Pass --force to overwrite.\n`);
+        process.exitCode = 2;
+        return;
+      }
+      throw error;
+    }
+  }
   process.stdout.write(`Created ${dest}\n`);
 }
 
@@ -102,34 +109,60 @@ function handleExplain(ruleArg) {
   }
   const formatted = formatRuleExplanation(ruleArg);
   if (!formatted) {
-    process.stderr.write(`Unknown rule ID "${ruleArg}". Run "solid-principles-check rules" to list valid IDs.\n`);
+    process.stderr.write(`Unknown rule ID "${ruleArg}". ${migrationAdvice(ruleArg) || 'Run "solid-principles-check rules" to list valid IDs.'}\n`);
     process.exitCode = 2;
     return;
   }
   process.stdout.write(formatted);
 }
 
-async function writeReports(result, rawResult, primaryFormat, values) {
-  const primaryOutput = formatReport(primaryFormat, result);
+async function writeReports(viewResult, machineResult, primaryFormat, values, prepareResult) {
+  const primaryResult = primaryFormat === 'json' || primaryFormat === 'sarif' ? machineResult : viewResult;
+  const primaryOutput = formatReport(primaryFormat, primaryResult, { color: values.out ? false : undefined });
   if (values.out) {
     await writeOutput(values.out, primaryOutput);
   } else {
     process.stdout.write(primaryOutput);
   }
 
-  if (values['sarif-out']) await writeOutput(values['sarif-out'], formatReport('sarif', result));
-  if (values['markdown-out']) await writeOutput(values['markdown-out'], formatReport('markdown', result));
-  if (values['json-out']) await writeOutput(values['json-out'], formatReport('json', result));
-  if (values['prepare-out']) await writeOutput(values['prepare-out'], formatReport('json', rawResult));
+  if (values['sarif-out']) await writeOutput(values['sarif-out'], formatReport('sarif', machineResult));
+  if (values['markdown-out']) await writeOutput(values['markdown-out'], formatReport('markdown', viewResult));
+  if (values['json-out']) await writeOutput(values['json-out'], formatReport('json', machineResult));
+  if (values['prepare-out']) await writeOutput(values['prepare-out'], formatReport('json', prepareResult));
+}
+
+const COMMAND_OPTIONS = {
+  check: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'help']),
+  prepare: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'fail-on', 'out', 'context', 'help']),
+  init: new Set(['target', 'force', 'help']),
+  explain: new Set(['help']),
+  rules: new Set(['help']),
+};
+
+function validateCommandOptions(command, explicitOptions) {
+  if (!Object.hasOwn(COMMAND_OPTIONS, command)) {
+    process.stderr.write(`Unknown command "${command}". Run with --help for usage.\n`);
+    process.exitCode = 2;
+    return false;
+  }
+  const invalid = [...explicitOptions].find(name => !COMMAND_OPTIONS[command].has(name));
+  if (invalid) {
+    process.stderr.write(`Option --${invalid} is not valid for the ${command} command.\n`);
+    process.exitCode = 2;
+    return false;
+  }
+  return true;
 }
 
 function parseCliArgs() {
-  return parseArgs({
+  const parsed = parseArgs({
     allowPositionals: true,
+    tokens: true,
     options: {
       target: { type: 'string', default: process.cwd() },
       diff: { type: 'string' },
       all: { type: 'boolean', default: false },
+      'compiler-inputs': { type: 'string' },
       config: { type: 'string' },
       format: { type: 'string', default: 'terminal' },
       out: { type: 'string' },
@@ -137,20 +170,23 @@ function parseCliArgs() {
       'markdown-out': { type: 'string' },
       'json-out': { type: 'string' },
       'prepare-out': { type: 'string' },
+      context: { type: 'string' },
       'fail-on': { type: 'string' },
       tier: { type: 'string' },
       principle: { type: 'string' },
       top: { type: 'string' },
-      provider: { type: 'string', default: 'auto' },
-      model: { type: 'string' },
-      'api-key': { type: 'string' },
-      'base-url': { type: 'string' },
-      'force-llm': { type: 'boolean', default: false },
-      'allow-missing-key': { type: 'boolean', default: false },
       force: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
+  parsed.explicitOptions = new Set(parsed.tokens.filter(token => token.kind === 'option').map(token => token.name));
+  return parsed;
+}
+
+function withoutSourceBundle({ prepareContext, reviewPolicy, ...report }) {
+  report.reportType = 'mechanical';
+  if (prepareContext) report.recommendedReviewMode = prepareContext.recommendedReviewMode;
+  return report;
 }
 
 async function runAnalysisCommand(command, values) {
@@ -161,42 +197,53 @@ async function runAnalysisCommand(command, values) {
   }
 
   const isPrepare = command === 'prepare';
+  let prepareContextRequest;
+  if (values.context) {
+    if (values.out && path.resolve(values.out) === path.resolve(values.context)) throw new Error('Context request and report paths must differ.');
+    const stat = await fs.stat(values.context);
+    if (!stat.isFile() || stat.size > 16_384) throw new Error('Context request must be a file of at most 16384 bytes.');
+    const contents = await fs.readFile(values.context);
+    if (contents.length > 16_384) throw new Error('Context request exceeds 16384 bytes.');
+    try { prepareContextRequest = JSON.parse(contents.toString('utf8')); }
+    catch { throw new Error('Context request must contain valid JSON.'); }
+  }
   const primaryFormat = isPrepare ? 'json' : values.format;
   const baseOptions = {
     repoRoot: values.target,
     diffSpec: values.diff ?? null,
     scanAll: values.all,
+    compilerInputsPath: values['compiler-inputs'],
     configPath: values.config ?? null,
     failOn: values['fail-on'],
     includePrepareContext: isPrepare || Boolean(values['prepare-out']),
+    prepareContextRequest,
   };
 
-  const tiers = parseTierFilter(values.tier);
-  const principles = parsePrincipleFilter(values.principle);
-  const top = parseTopLimit(values.top);
-
-  const rawResult =
-    command === 'review'
-      ? await reviewSolid({
-          ...baseOptions,
-          provider: values.provider,
-          model: values.model ?? null,
-          apiKey: values['api-key'] ?? null,
-          baseUrl: values['base-url'] ?? null,
-          forceLlm: values['force-llm'],
-          allowMissingKey: values['allow-missing-key'] || process.env.SOLID_LLM_ALLOW_MISSING_KEY === 'true',
-        })
-      : await checkSolid(baseOptions);
-
-  const result = filterCheckResult(rawResult, { tiers, principles, top });
-  await writeReports(result, rawResult, primaryFormat, values);
-  if (!isPrepare && result.shouldFail) {
-    process.exitCode = 1;
+  let tiers;
+  let principles;
+  let top;
+  try {
+    tiers = parseTierFilter(values.tier);
+    principles = parsePrincipleFilter(values.principle);
+    top = parseTopLimit(values.top);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 2;
+    return;
   }
+
+  const paths = ['out', 'json-out', 'sarif-out', 'markdown-out', 'prepare-out']
+    .filter(key => values[key]).map(key => path.resolve(values[key]));
+  if (new Set(paths).size !== paths.length) throw new Error('Use a distinct path for each report.');
+  const raw = await checkSolid(baseOptions);
+  const report = isPrepare ? raw : withoutSourceBundle(raw);
+  const view = filterCheckResult(report, { tiers, principles, top });
+  await writeReports(view, report, primaryFormat, values, raw);
+  process.exitCode = isPrepare && raw.exitCode !== 2 ? 0 : raw.exitCode;
 }
 
 async function main() {
-  const { positionals, values } = parseCliArgs();
+  const { positionals, values, explicitOptions } = parseCliArgs();
   const command = positionals[0] ?? 'check';
   const maxPositionals = command === 'explain' ? 2 : 1;
 
@@ -210,6 +257,10 @@ async function main() {
     process.stdout.write(HELP_TEXT);
     return;
   }
+  if (!validateCommandOptions(command, explicitOptions)) return;
+  for (const [option, value] of Object.entries(values)) {
+    if (typeof value === 'string' && !value.trim()) throw new Error('Empty option --' + option + ' is invalid.');
+  }
   if (command === 'rules') {
     process.stdout.write(formatRulesTable());
     return;
@@ -222,12 +273,6 @@ async function main() {
     await handleInit(values.target, values.force);
     return;
   }
-  if (command !== 'check' && command !== 'prepare' && command !== 'review') {
-    process.stderr.write(`Unknown command "${command}". Run with --help for usage.\n`);
-    process.exitCode = 2;
-    return;
-  }
-
   await runAnalysisCommand(command, values);
 }
 

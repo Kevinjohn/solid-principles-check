@@ -10,13 +10,13 @@ const REPORTERS = Object.freeze({
   sarif: formatSarifReport,
 });
 
-export function formatReport(format, result) {
+export function formatReport(format, result, options = {}) {
   if (typeof format !== 'string' || !Object.hasOwn(REPORTERS, format)) {
     throw new Error(
       `Unsupported report format "${format}". Expected one of: ${Object.keys(REPORTERS).join(', ')}.`,
     );
   }
-  return REPORTERS[format](result);
+  return REPORTERS[format](result, options);
 }
 
 export { formatJsonReport, formatMarkdownReport, formatSarifReport, formatTerminalReport, STICKY_COMMENT_MARKER };

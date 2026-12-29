@@ -1,51 +1,127 @@
-# Architecture Specification: `solid-principles-check`
+# Analysis contract and migration
 
-## 1. Goal
+## Identify the code you are running
 
-Catch real architectural decay in pull requests (tangled responsibilities, broken substitution contracts, wide interfaces, shotgun-surgery switches, and leaky dependencies) without speculative abstraction rules, framework lock-in, or noisy false positives.
+| Revision | Behavior |
+|---|---|
+| [Numbered release v0.5.0](https://github.com/Kevinjohn/solid-principles-check/tree/f113040132dccefc8f62f41101af3d0b40b98831) | Included a generic text-based adapter for languages outside TypeScript and JavaScript. |
+| [Previous main checkpoint](https://github.com/Kevinjohn/solid-principles-check/tree/ab55fb3b0a40b47679ce45bd156249119b26029e) | The generic adapter was already removed. The moving `v0` tag reached this commit while package metadata still read 0.5.0. |
+| This branch | Compares effective findings across snapshots, adds coverage and a versioned preparation bundle, changes exception matching and makes commenting opt-in. The package version is unchanged pending a release decision. |
 
-Teams or solo maintainers can drop it in as a 5-line GitHub Action, CLI command, or portable agent skill and get:
+For a trial, record the exact Git SHA, consumer lockfile and checksum of the installed archive. Pin the Action to the reviewed SHA. A tag, a version printed by the tool or an existing SARIF baseline cannot identify all three revisions.
 
-1. **Deterministic mechanical analysis** scoped strictly to what the PR changed.
-2. **Optional hostile-verified semantic review** via the built-in `review` command or portable agent skill when structural signals point to a design seam needing human or LLM judgment.
-3. **High precision over volume:** never blaming PRs for legacy debt, never demanding speculative interfaces, and supporting modules, functions, structural types, and classes alike.
+## Migrate a workflow
 
-### Non-Goals
+1. Save your existing reports and record the old ref. Start with `fail-on: 'none'` and `comment: 'false'`. Fetch full history. Use `check --all` to inventory debt and `check --diff A...B` to review additions.
+2. Check both `coverage.unsupportedCodeFiles` and `analysisStatus`. Python, Go, Ruby, Rust, Java, Swift, Kotlin, PHP, C# and other languages outside TS/JS have no built-in mechanical adapter. Keep their language-specific checks in place. External review cannot restore that coverage.
+3. Review layer overlaps and paths. Inline `solid-ignore` now covers the next physical line only. Use `solid-ignore-file` only for an intentional file-wide exception. Validate IDs, owner, reason and UTC expiry. A removed or expired exception can make a surviving finding active.
+4. Regenerate prepared bundles from the same commit as the checker. A machine report and a source-bearing preparation bundle have different contracts. Human display filters do not filter machine findings. Fingerprints are structured and include occurrence information. Compare old and new baselines before treating a changed fingerprint as new damage.
+5. Exercise a clean commit, a known violation, a correction and a missing input before adopting an error threshold. To roll back, restore the saved revision and consumer lockfile, retain the reports, then repeat those checks. Restoring an older release can also restore its former language behavior.
 
-- **Not a formatter or style linter:** ESLint, Biome, Ruff, and Prettier already own syntax and formatting.
-- **Not a textbook Java OOP enforcer:** never demand `IFooService` for a single concrete implementation, never force classes where pure functions/modules are cleaner, and never split cohesive code purely over line counts.
-- **Not framework-specific:** zero assumptions about AdonisJS, React, NestJS, Express, monorepo layouts, or package managers.
-- **Not locked to one AI vendor or CI platform:** Layer 1 runs with zero API keys; Layer 2 supports Anthropic, OpenAI, Gemini, OpenAI-compatible endpoints, and a portable `SKILL.md`.
+Workflows migrating from the former built-in review command should use `check` for the mechanical gate. Remove obsolete service settings, secrets, workflow inputs and references to its output fields. Run `prepare` separately only when you intend to share selected source with the [portable skill](../skills/solid-pr-review/SKILL.md). The GitHub Action runs the mechanical check.
 
----
+## Rule and configuration migration
 
-## 2. Architecture Overview
+The mechanical catalog contains five checks. Update existing configuration and source comments before running the new checker. IDs in the table use the `SOLID-` prefix in configuration and source comments.
 
-The codebase separates **how code is parsed** (pluggable language adapters), **what is mechanically measurable vs. semantically judged** (hard laws/rules vs. advisory signals), and **how results are reported** (CLI, GitHub Action, SARIF, Markdown, Agent Skill).
+| Previous IDs | Current disposition | Migration |
+|---|---|---|
+| S04, L01, L02, D01, D02 | Mechanical | Keep applicable settings and exceptions for these IDs. |
+| S01, O01, O02, L03, L04, L05, I01, I02, I03, D03, D05, D06 | Skill review only | Remove mechanical settings and exceptions. Use the portable skill for contextual review. S01 includes functional modules. |
+| S02, S03, S05, S06, O03, I04, I05, D04 | Retired | Remove mechanical settings and exceptions. S06 has no standalone replacement. |
 
-1. **Diff & Delta Scope Engine (`src/core/diff.mjs`):** Parses `git diff` between `base` and `head`, maps changed lines/files and renames, and loads `base` snapshots via batched git object reads so findings only surface when newly introduced or materially worsened.
-2. **Pluggable Language Adapters (`src/adapters/`):**
-   - `ts-js`: First-class TypeScript and JavaScript AST and import-graph analysis across all 25 rules via the official TypeScript Compiler API (zero regex parsers). Resolves `tsconfig.json` `extends` + `paths`, package `#imports`, CJS/ESM, and monorepo workspace packages, and analyzes heritage chains, closures/callbacks, and constructor-field ISP caller-role splits.
-   - `AdapterRegistry` + `StructuralIR` (`src/adapters/registry.mjs`, `src/core/ir.mjs`): Pluggable contract for adding future real-AST language adapters without modifying rules or reporters. Code files in other languages are surfaced in `unsupportedCodeFiles` for Layer 2 diff review (`review` / `prepare` + `SKILL.md`).
-3. **SOLID Rule & Delta Evaluator (`src/rules/` + `src/core/runner.mjs`):** Evaluates all 25 `law`, `rule`, and `signal` checks against `StructuralIR`, filters pre-existing debt, tracks resolved debt, and applies inline `solid-ignore` comments and `solid.config.json` departures.
-4. **Reporters (`src/reporters/`):** Terminal, JSON, sticky PR Markdown comment, and SARIF 2.1.0 for native GitHub PR annotations.
-5. **Layer 2 Semantic Review (`src/review/` + `skills/solid-pr-review/SKILL.md`):** Consumes `signals.json` + diff context (including `unsupportedCodeFiles`), runs a 2-pass Reviewer -> Fresh Hostile Verifier pipeline where all candidates undergo hostile verification (with automatic subsystem sharding on large PRs), enforces inline `solid-ignore` and `solid.config.json` departures, skips clean PRs at $0 without requiring an API key, and skips gracefully on public fork PRs with missing secrets. All LLM findings remain advisory (`signal`) and never gate deterministic CI exit codes.
+Only `thresholds.functionMaxLines` and `thresholds.functionMaxComplexity` remain supported. Remove other threshold keys, including `mixedConcernBuckets` and `externalPackages`. References to old IDs in `rules`, departures or inline ignores are rejected with exit 2. Settings and exceptions do not transfer automatically. Review the remaining exceptions and calibrate the retained checks against your own history.
 
----
+An explicit comparison reads configuration from both commits. If the base contains an incompatible configuration, supply a deliberately compatible `--config <file>` for both sides. Historical source comments with retired or skill-only IDs still require a baseline where those directives have been removed. A configuration override does not rewrite source in either snapshot.
 
-## 3. Rules & Signals Summary
+## Applicability
 
-All 25 rules are documented with before/after examples in [`docs/RULES.md`](RULES.md) (generated from `src/core/explain.mjs`):
+The [rule reference](RULES.md) describes the mechanical catalog. A source extension makes a file eligible for analysis, and each rule needs specific evidence.
 
-- **S (Single Responsibility):** `SOLID-S01..S06`
-- **O (Open/Closed):** `SOLID-O01..O03`
-- **L (Liskov Substitution):** `SOLID-L01..L05`
-- **I (Interface Segregation):** `SOLID-I01..I05`
-- **D (Dependency Inversion):** `SOLID-D01..D06`
+| Check | Evidence |
+|---|---|
+| S04 | A function meets both the code-line and cyclomatic-complexity thresholds. The measurements do not establish an architectural defect. |
+| L01 | An implementation unconditionally refuses a resolved required callable operation or a matching declared getter or setter. A required interface property requires a read, and a writable one also permits checking a refusing setter. The detector recognizes explicit unsupported or unimplemented messages in a terminal throw or an unshadowed Promise.reject call. Unresolved or optional operations do not establish the law. |
+| L02 | Removing a suppression exposes a compiler-confirmed override signature mismatch. The diagnostic must identify the instance declaration or its overload. A same-named static member or another accessor cannot supply the evidence. |
+| D01 | A directed cycle of eager runtime module loads. Type-only imports and deferred loads do not form an eager cycle. |
+| D02 | A resolved import violates a layer boundary explicitly configured by the consumer. Type-only edges are checked through `disallowTypes`. |
 
----
+The supported extensions are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`. Untyped code and unavailable declarations can limit contract evidence. Dynamic module names and runtime registration can hide dependencies. The checker does not infer architectural roles from names, paths or frameworks.
 
-## 4. Adoption Modes
+The portable skill assesses contextual architectural questions for eligible production changes. Preparation includes these changes even when there are no active mechanical findings. Skill judgments remain advisory and do not create or alter mechanical findings, thresholds or coverage. The skill cannot restore missing mechanical evidence.
 
-- **Advisory by default (`--fail-on none`):** Always exits `0`, posting PR summary and SARIF annotations without blocking merges while calibrating.
-- **Opt-in gating:** `--fail-on error` blocks only on deterministic `law` violations; `--fail-on warning` blocks on deterministic `law` + `rule` violations. `signal` items (including all Layer 2 LLM findings) never fail CI.
+The checker builds a TypeScript program from the supplied snapshot, using the nearest conventional project config where available. It follows local extended configuration files. Module resolution uses compiler evidence and local package mappings. A bundler plugin, an external declaration package, an arbitrary runtime loader or a generated project-reference output can behave differently. The checker does not run the consumer build. For package target arrays, an inactive or invalid alternative can lead to the next entry. A selected local target with no matching source leaves required coverage incomplete. Successful compiler path aliases take precedence.
+
+### Recover an incomplete comparison
+
+Start with the side, path, reason and any line number in `coverage.omissions`. Inspect each committed input with `git show <sha>:<path>`. For a working tree comparison, also inspect the files on disk. An incomplete base can prevent a comparison even after a fix on the head.
+
+- For a missing TypeScript preset, inspect the selected `tsconfig.json` and its `extends` chain. For reproducible future checks, keep the matching configuration files in the repository and refer to them with relative paths such as `"extends": "./config/web.json"`. Preserve any paths relative to those files. Check the effective compiler options in the consumer before adopting a copied preset. An unrecorded version range cannot establish what an earlier build used.
+- For `unresolved-local-import`, inspect the actual specifier. Check filename case, alias mappings and the package entry point. A generated entry point absent from the committed tree can leave the result incomplete even if an installed checkout works.
+- If only production code is in scope, choose `--target src` before measuring results. Verify the changed files belong to that scope. A narrower check cannot certify the rest of the repository, and required dependencies can still cross that boundary.
+
+### Supply compiler presets
+
+The checker uses TypeScript 6.0.3. For a comparison of two commits, `check` and `prepare` accept `--compiler-inputs <file>`. The library option is `compilerInputsPath` and the Action input is `compiler-inputs`. Relative file names start at the process working directory. Worktree comparisons and full scans reject this option.
+
+For each selected commit, verify the package version and integrity against that commit's lockfile. Obtain the preset's JSON files, including its package manifest and transitive bases. Preserve their original text and package-relative names. Use the merge base for `A...B`. Do not copy today's installation to both snapshots. The checker trusts these files and cannot verify that an earlier build used them. Keep unpinned reconstructions separate from release evidence.
+
+For example, given two verified directories with `node_modules/@scope/options/package.json` and `node_modules/@scope/options/tsconfig.json`, create the input as follows. Include further files if the preset extends another base.
+
+```sh
+base=$(git merge-base origin/main HEAD)
+head=$(git rev-parse HEAD)
+node --input-type=module - "$base" "$head" /verified/base /verified/head <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs';
+const [base, head, baseDir, headDir] = process.argv.slice(2);
+const files = ['node_modules/@scope/options/package.json', 'node_modules/@scope/options/tsconfig.json'];
+const read = dir => Object.fromEntries(files.map(file => [file, readFileSync(dir + '/' + file, 'utf8')]));
+const snapshots = { [base]: read(baseDir), [head]: read(headDir) };
+writeFileSync('compiler-inputs.json', JSON.stringify({ schemaVersion: 1, snapshots }));
+JS
+pnpm exec solid-principles-check check --diff "$base..$head" --compiler-inputs compiler-inputs.json --format json
+```
+
+The input must be a regular JSON file up to 16 MiB. Keys under `snapshots` are full lowercase commit IDs. File names use forward slashes and start at `node_modules/`. Only `.json` text is accepted. Presets are visible during compiler configuration parsing. They cannot provide application source, change the selected project files or execute a build. A missing required preset on either side keeps the comparison incomplete. Check `coverage.base.compilerInputs` and `coverage.head.compilerInputs` for supplied paths and the SHA-256 digest of `JSON.stringify` on the path-sorted `[path, text]` pairs. These fields describe supplied inputs, including unused files. Diagnostic messages can include rejected option names and values.
+
+### Package boundaries
+
+The resolver uses local workspace exports, package source declarations and supported mappings from generated entries back to checked-in sources. A relative CommonJS directory load may use a declared package entry with a unique TypeScript output mapping or an explicit tshy source mapping. The tool does not evaluate arbitrary build scripts or verify the generated bytes. A relative import of a missing file such as `./index.js` cannot be repaired by a package root export alone.
+
+A relative path with a single `node_modules` segment and a package subpath such as `./node_modules/lib/dist/main.js` is an external dependency. The importer remains in the analysis and `installed-package-import` records the excluded dependency in coverage. This does not verify package installation or runtime loadability. A missing local workspace target or a path that leaves the dependency tree remains subject to local resolution checks.
+
+## Policy and comparison
+
+- The target uses repository-relative paths. Project facts are computed before selecting reported locations. A caller in the target can acquire a problem when a declaration, path alias or dependency outside the target changes. A full scan describes existing evidence. Diffs compare active and excepted occurrences and can report `new`, `worsened`, `reactivated` and `resolved`.
+- For explicit ranges, load automatic config and project files from their selected commits. `--config` selects a single file on disk for both sides. A package `solid.config.json` can supply relative ignore patterns, layers and departures. Nested policies append only explicit ignore patterns. Layer scope roots are relative to the policy directory. Keep `failOn`, `rules` and `thresholds` at the repository root. Ambiguous assignments within the same layer scope are errors.
+- Glob patterns support `*`, `**`, `?` and brace alternatives. Later `!` entries can re-include selected paths. Installed dependencies, build output, several bundles and declarations are excluded by default. Local declaration files may still provide compiler context. Test, generated and minified source are excluded from production checks. Files ending in `.test-d.ts`, `.test-d.mts` or `.test-d.cts` count as tests. TypeScript declaration tests in the top-level `typings/` directory with names ending in `-tests.ts` or `-tests.tsx` count as tests. A production file such as `src/types/blood-tests.ts` remains in scope. Inspect the machine coverage and [defaults](../src/core/config.mjs) to audit a selection.
+- Check `coverage.omissions` for generated headers, minified source and excluded tests. Supported source under `public/` and `assets/` remains eligible unless another selection or exclusion applies. Entry points and wiring files receive the same applicable checks as other production source. There is no `compositionRoots` configuration field.
+- For handwritten source misclassified as generated or minified, put `// solid-analyze-as-source` on its own first line, after any shebang. This also makes that source eligible for preparation when in scope. It cannot include tests, ignored paths, binary content or files over 2 MiB.
+- Anonymous nested callbacks use the containing owner, identifiable callee and argument position for comparisons. The displayed symbol keeps its line number for locating code and matching departures. A second anonymous callback on that line can have a `#2` suffix. Finding IDs for these callbacks change from earlier versions. Recheck stored baselines and symbol-specific departures. Repeated calls in the same position, computed receivers and moves that also edit the body can be ambiguous.
+- D01 compares eager loads under the same selection policy. When a new dependency closes a cycle, an exception on an old import cannot cover that new dependency. A component has one reported location. An uncovered new load or a reactivated edge takes precedence over an exempt addition.
+- A resolution means a previously active mechanical finding disappeared. Review the changed code and coverage before treating that as a design improvement. A deleted finding file or incomplete comparison receives no resolution credit.
+- D01 compares eager, directed module loads. It uses Git renames first. For a deletion and addition that Git does not pair, D01 also recognizes a unique JS, JSX, TS or TSX module at the same extensionless path, including a move between `name.js` and `name/index.js`. Competing files among those four extensions prevent this inference. Other rules still use physical paths. A different helper with a different name can create new cyclic edges even if the old helper was also cyclic. Review the reported route alongside any `replacedWitnesses`.
+- The TypeScript snapshot program emits each file with possible runtime loads in memory, even in a `noEmit` project. This distinguishes erased interface re-exports and inlined const enums from retained imports. The graph describes TypeScript's JavaScript output. Separate bundler transforms and runtime evaluation are outside this check.
+- The base is evaluated under its own policy and, if changed, under the head policy. `policyImpacts` separates pre-existing debt affected by policy from changed code. The comparison uses Git rename evidence. Concurrent renames and edits, ambiguous duplicates and entirely rewritten declarations can break identity matching. A deleted finding file or incomplete comparison receives no resolution credit.
+- Dependency cycles use directed edges. A reported witness is one closed path through the component. Expanding a component can introduce new cyclic edges while the old loop remains. A changed edge can be the anchor of the diff finding even if the full scan selects another edge.
+- Exceptions expire at the UTC instant stated by `expiresAt`. The head evaluation uses the current time. When the base contains expiries, its default evaluation time is the base commit time. Supply `evaluatedAt` and `baseEvaluatedAt` to `checkSolid` to replay a decision.
+
+## Repeated checks
+
+For identical inputs a comparison can reuse the base analysis within the same invocation. The report then contains `analysisReuse: "identical-base-inputs"`. The checker still validates snapshot selection, policy, source contents and coverage. Results are never cached across runs. Where Node supports its module compile cache, the CLI enables it for the checker and TypeScript. Set `NODE_DISABLE_COMPILE_CACHE=1` to disable it. The CLI does not load project source as Node modules.
+
+## Outputs and failure handling
+
+`schemaVersion: "1.0"` identifies the JSON report family. The mechanical CLI report carries `reportType: "mechanical"`. `findings`, `suppressed`, `resolved` and `policyImpacts` are distinct arrays. `coverage` includes omissions by side, stage and reason. On POSIX, literal backslashes in Git filenames are preserved as filename characters. A file over 2 MiB, a required unreadable file, parse failure or missing required local dependency can invalidate analysis. A mixed-language change can be complete for the supported languages while listing unsupported paths. `shouldFail` is the mechanical threshold flag. `exitCode` additionally accounts for missing coverage. Invalid options, configuration and unavailable Git comparisons can stop before a report is available.
+
+`prepare` or `--prepare-out` writes `reportType: "preparation"`, with `prepareContext` and `reviewPolicy`. It includes source. `prepare` exits 0 on successful preparation even when `exitCode` in the bundle is 1. An incomplete required check exits 2. When `check` writes a preparation bundle alongside a mechanical report, its exit follows the mechanical decision. The [skill](../skills/solid-pr-review/SKILL.md) consumes that bundle outside the checker. Zero active mechanical findings do not skip eligible production changes. Review `prepareContext` for supplied source and omissions. The head-only excerpts prioritize reported lines in all modes, then additions and surrounding context. A deletion-only change without affected context returns `skip-no-source` with omitted source paths. A complete change without relevant source or omissions returns `skip-clean`. Neither mode establishes architectural correctness.
+
+The supported package entry is `solid-principles-check`. For example, `await checkSolid({repoRoot, diffSpec: 'main...HEAD', failOn: 'error'})` returns a result without exiting the host process. Pass `includePrepareContext: true` only when the caller can handle source. The CLI excludes that context and policy from ordinary JSON. The `computeCallerRoleClusters` export has been removed. Remove imports of it and use the portable skill for contextual review. The exported adapter and rule helpers are implementation interfaces and can change with the structural data model.
+
+## Evidence and advisory review
+
+The [portable workflow](../skills/solid-pr-review/SKILL.md) reads the [checklist](../skills/solid-pr-review/checklist.json) and a private preparation. Keep the whole skill directory together. The external script accepts the current preparation shape, including `prepareContext.snapshotId` and `reviewPolicy.hasLayerPolicy`. Regenerate older bundles. Supply the trusted checker commit separately. Its digest binding also covers the checklist, complete preparation and optional operator-approved advisory departures. Changed input requires a new run.
+
+Only `prepare` accepts `--context request.json`. Programmatic callers can supply the parsed object as `prepareContextRequest` with `includePrepareContext: true`. The [request format and limits](../skills/solid-pr-review/SKILL.md#3-request-evidence-only-when-needed) apply to the selected snapshot, including the target, inputs, changed lines and policy. The eligible path list is metadata. No extra lines are exported without an explicit request. Supporting excerpts never authorize a finding on unchanged code. Excluded files and omitted ranges remain visible in coverage. Expanded review cannot change the gate.
+
+The reporting script records each check and each group's twelve assessments separately. It validates complete coverage, exact line evidence, scoped exceptions, verifier identity labels and candidate decisions. The generation binds records to supplied data. Trust in reviewer independence and the origin of the installed checker and preparation comes from the operator. A verified advisory finding is a contextual judgment. It supplies no additional enforcement evidence for a mechanical check.

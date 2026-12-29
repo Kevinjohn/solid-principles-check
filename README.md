@@ -1,197 +1,94 @@
 # solid-principles-check
 
-**Check pull requests for SOLID architectural issues without speculative abstraction rules or noisy false positives.**
+Review TypeScript and JavaScript changes for architectural problems such as a new import cycle, an import across a forbidden layer, or a method that refuses a required operation. The checker compares Git snapshots and produces terminal, Markdown, JSON and SARIF reports. The five commands run locally. Only the optional GitHub integration posts results.
 
-Drop it into GitHub Actions in 5 lines. It catches circular dependencies, broken substitution contracts, bloated interfaces, and tangled responsibilities, ignores pre-existing debt, and stays quiet on clean PRs.
+**Start in advisory mode.** This branch changes what can be reported or blocked. Calibrate it against changes your team has already reviewed before making it a required check. A zero exit alone does not establish that the project was fully analyzed.
 
-- **Low noise:** separates structural breaks from advisory design prompts, and skips textbook OOP rules that add pointless indirection.
-- **Scoped to your diff:** compares `base` vs `head` git snapshots, follows renames, and highlights when a PR removes pre-existing debt.
-- **Concrete suggestions:** computes constructor-field ISP caller-role splits for wide interfaces and links each finding to before/after refactor examples.
-- **TypeScript & JavaScript first-class:** full AST and import-graph analysis across all 25 rules via the official TypeScript compiler API (zero regex parsers), with a pluggable `AdapterRegistry` + `StructuralIR` for future real-AST adapters and Layer 2 diff review for other languages.
-- **Works with or without an LLM:** runs deterministically out of the box with no API keys. An optional 2-pass Layer 2 review runs every candidate through a Fresh Hostile Verifier, keeps LLM findings advisory, and skips clean PRs automatically.
+## Try it on a branch
 
----
-
-## Add to Your Repo
-
-### GitHub Action
-
-```yaml
-name: SOLID Check
-on: [pull_request]
-
-permissions:
-  contents: read
-  pull-requests: write
-
-jobs:
-  solid:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # required for base..head diff comparison
-      - uses: Kevinjohn/solid-principles-check@v0
-```
-
-What it does on every PR:
-- **Clean PR:** stays silent and exits `0`.
-- **Findings or resolved debt:** posts (or updates) one sticky PR comment with links to rule docs and writes a SARIF 2.1.0 report for GitHub Code Scanning.
-- **Public fork PRs:** handles read-only tokens cleanly without failing CI on HTTP 403, and skips Layer 2 cleanly when secrets are unavailable.
-- **Optional CI gating:** pass `fail-on: error` (blocks only deterministic hard laws like new import cycles or `NotImplemented` overrides) or `fail-on: warning`.
-
-### CLI
-
-Requires Node.js >= 20. *(On npm < 12, you can omit `--allow-git=all`.)*
+Use Node.js 20 or newer, Git, and pnpm 10.21.0. In a checkout of the reviewed checker commit run the following commands. Use an absolute path for the project you want to inspect. Fetch its base and head commits first.
 
 ```sh
-# Check uncommitted changes
-npx --allow-git=all github:Kevinjohn/solid-principles-check check
-
-# Check your branch against main
-npx --allow-git=all github:Kevinjohn/solid-principles-check check --diff auto
-
-# Scan a whole repo, filtered to the highest-priority findings
-npx --allow-git=all github:Kevinjohn/solid-principles-check check --all --tier law,rule --top 20
-
-# View any rule offline with before/after examples
-npx --allow-git=all github:Kevinjohn/solid-principles-check explain SOLID-D01
+pnpm install --frozen-lockfile
+node bin/solid-principles-check.mjs check --target /path/to/project --diff origin/main...HEAD --fail-on none
+node bin/solid-principles-check.mjs explain SOLID-D02
 ```
 
-Exit codes: `0` pass, `1` `--fail-on` threshold exceeded, `2` CLI, config, or git error.
+For an isolated consumer, pack the same checkout with `pnpm pack --pack-destination /path/to/packages`. In the consumer, install that exact tarball with `pnpm add --save-dev --save-exact /path/to/packages/solid-principles-check-0.5.0.tgz` and commit its pnpm lockfile. Record the full checker commit and tarball digest alongside it. The version in the filename alone cannot identify this branch. Installation may require registry access to resolve TypeScript. With the package installed, try these commands in the consumer.
 
----
+```sh
+pnpm exec solid-principles-check check
+pnpm exec solid-principles-check check --diff origin/main...HEAD --format markdown
+pnpm exec solid-principles-check check --all --tier law --top 10
+pnpm exec solid-principles-check rules
+pnpm exec solid-principles-check explain SOLID-L01
+```
 
-## Severity Tiers
+- A check without a range in a Git repository compares tracked edits and visible untracked files against HEAD. Before the first commit it scans available files. Outside Git, supply `--all` for an explicit full scan.
+- `A...B` compares the merge base to B. `A..B` compares two endpoints. Use `--diff auto` only if the branch’s upstream or detected default branch is the intended baseline. Check the resolved commit in the report.
+- If `extends` uses an external TypeScript preset, use [commit-specific compiler inputs](docs/SPEC.md#supply-compiler-presets) with `check` or `prepare`. Missing required settings leave analysis incomplete.
+- `--target` limits reported locations. A changed configuration, declaration or dependency outside the target can change what happens inside it. A resolved finding points to its original base location.
+- `--tier`, `--principle` and `--top` change the human view. JSON, SARIF and the threshold decision use all active findings.
 
-Checks are split into three tiers based on how reliably static analysis can prove the problem:
+## Configure an import boundary
 
-| Tier | What it catches | Can fail CI? |
-| :--- | :--- | :---: |
-| **Law** | Objective structural breaks (new runtime import cycles, forbidden layer imports, `throw NotImplementedError` overrides, `@ts-expect-error` contract bypasses) | Opt-in (`--fail-on error`) |
-| **Rule** | High-confidence smells (domain `instanceof` ladders, caller `"method" in dep` sniffing, empty no-op interface stubs) | Opt-in (`--fail-on warning`) |
-| **Signal** | Review prompts (disjoint class clusters, 80+ line complex functions, wide interfaces with caller-role splits, mixed DB/HTTP/FS concerns) and all Layer 2 LLM findings | **Never** |
-
-### Ignored by Default
-
-- Single-implementation classes (never asks for 1-to-1 `IFoo` interfaces).
-- Exhaustive `switch` statements over closed unions (`assertNever`).
-- `catch` blocks, `Error` `instanceof` checks, type guards (`x is Foo`), and `Noop*`/`Null*` adapters.
-- Type-only imports (`import type`), which are excluded from runtime cycle checks.
-- Value objects (`Date`, `Map`, `URL`), DTOs, `*Options` bags, barrels, standard runtime env vars (`NODE_ENV`, `NO_COLOR`, `TERM`, `CI`), pure caches, and composition roots.
-
----
-
-## Optional: Layer 2 AI Review
-
-When you want semantic review on top of the static signals, you have two options:
-
-1. **Built-in `review` command / Action input:** runs a 2-pass review (Reviewer -> Fresh Hostile Verifier) using Anthropic, OpenAI, Gemini, or any OpenAI-compatible endpoint (Ollama, OpenRouter, vLLM).
-   - **Every candidate is hostile-verified:** all Pass 1 candidates go through the Fresh Hostile Verifier to drop false positives.
-   - **Advisory only:** LLM findings stay in the `signal` tier and never gate deterministic CI exit codes.
-   - **Respects suppressions:** LLM findings honor inline `solid-ignore` comments and `solid.config.json` departures.
-   - **Zero-cost skips:** clean PRs skip at $0 with no API key required, and public fork PRs with missing secrets skip Layer 2 cleanly without failing CI.
-
-   ```yaml
-   - uses: Kevinjohn/solid-principles-check@v0
-     with:
-       llm-review: 'true'
-       llm-provider: anthropic # or openai, gemini, openai-compatible
-       llm-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-   ```
-
-   Or locally:
-
-   ```sh
-   npx --allow-git=all github:Kevinjohn/solid-principles-check review --diff auto
-   ```
-
-2. **Use your own coding agent (Claude Code, Codex, Cursor, T3 Code, Antigravity):** point it at [`skills/solid-pr-review/SKILL.md`](skills/solid-pr-review/SKILL.md) with the output of `prepare`:
-
-   ```sh
-   npx --allow-git=all github:Kevinjohn/solid-principles-check prepare --diff auto --out /tmp/solid-signals.json
-   ```
-
-See [`docs/CI-LLM-REVIEW.md`](docs/CI-LLM-REVIEW.md) for custom CI workflows.
-
----
-
-## Language Support
-
-| Languages | Depth |
-| :--- | :--- |
-| **TypeScript & JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`) | First-class AST + import-graph analysis across all 25 rules using the official TypeScript compiler API (zero regex parsers). Supports `tsconfig.json` `extends` + `paths`, `#imports`, CJS/ESM, monorepo workspace packages, heritage chains, closures/callbacks, and constructor-field ISP caller-role splits. |
-| **Other languages** | Supported via the pluggable `AdapterRegistry` + `StructuralIR` (for future real-AST adapters) and via Layer 2 diff review (`review` / `prepare` + `SKILL.md` inspect `unsupportedCodeFiles` directly). |
-
----
-
-## Rules & Configuration
-
-<details>
-<summary><strong>All 25 built-in rules & signals</strong> (see <a href="docs/RULES.md">docs/RULES.md</a> for before/after examples)</summary>
-
-| ID | Principle | Tier | What it checks |
-| :--- | :---: | :---: | :--- |
-| [`SOLID-S01`](docs/RULES.md#solid-s01) | S | `signal` | Disjoint method/field clusters inside a class (LCOM4) |
-| [`SOLID-S02`](docs/RULES.md#solid-s02) | S | `signal` | File mixes >= 3 architectural concerns (DB, HTTP, FS, UI, queue...) |
-| [`SOLID-S03`](docs/RULES.md#solid-s03) | S | `signal` | Large file (>= 500 code lines) growing significantly in a PR |
-| [`SOLID-S04`](docs/RULES.md#solid-s04) | S | `signal` | Function is both long (>= 80 code lines) and complex (>= 12) |
-| [`SOLID-S05`](docs/RULES.md#solid-s05) | S | `signal` | Constructor with >= 7 deps or file with >= 15 local imports |
-| [`SOLID-S06`](docs/RULES.md#solid-s06) | S | `signal` | Module exports unrelated clusters of functions |
-| [`SOLID-O01`](docs/RULES.md#solid-o01) | O | `signal` | Growing switch/if-else chains or shotgun-surgery edits across files |
-| [`SOLID-O02`](docs/RULES.md#solid-o02) | O | `rule` | Consumer dispatches on domain `instanceof` or `.constructor.name` |
-| [`SOLID-O03`](docs/RULES.md#solid-o03) | O | `signal` | Domain logic branches on hardcoded vendor names (`pg`, `s3`, `stripe`...) |
-| [`SOLID-L01`](docs/RULES.md#solid-l01) | L | `law` | Override throws `NotImplemented` / `Unsupported` |
-| [`SOLID-L02`](docs/RULES.md#solid-l02) | L | `law` | Override uses `@ts-expect-error`, `@ts-ignore`, or unsafe `any` cast |
-| [`SOLID-L03`](docs/RULES.md#solid-l03) | L | `signal` | Contract override ignores declared parameter(s) |
-| [`SOLID-L04`](docs/RULES.md#solid-l04) | L | `rule` | Caller sniffs `"method" in dep` / `typeof dep.method === "function"` |
-| [`SOLID-L05`](docs/RULES.md#solid-l05) | L | `signal` | Subclass overrides a base method with an empty no-op |
-| [`SOLID-I01`](docs/RULES.md#solid-i01) | I | `rule` | Class implements an interface with empty no-op methods |
-| [`SOLID-I02`](docs/RULES.md#solid-i02) | I | `signal` | Function takes a wide interface (>= 8 members) and uses <= 2 |
-| [`SOLID-I03`](docs/RULES.md#solid-i03) | I | `signal` | Exported interface or abstract class has >= 10 methods (+ caller role splits) |
-| [`SOLID-I04`](docs/RULES.md#solid-i04) | I | `signal` | Behavioral interface marks many methods optional |
-| [`SOLID-I05`](docs/RULES.md#solid-i05) | I | `signal` | Exported function takes >= 2 boolean flags or >= 6 positional args |
-| [`SOLID-D01`](docs/RULES.md#solid-d01) | D | `law` | New runtime circular dependency |
-| [`SOLID-D02`](docs/RULES.md#solid-d02) | D | `law` | Import violates configured layer boundaries in `solid.config.json` |
-| [`SOLID-D03`](docs/RULES.md#solid-d03) | D | `signal` | Business logic directly instantiates volatile I/O clients (`new S3Client()`) |
-| [`SOLID-D04`](docs/RULES.md#solid-d04) | D | `signal` | Heavily-imported stable module newly depends on a volatile leaf |
-| [`SOLID-D05`](docs/RULES.md#solid-d05) | D | `signal` | Business-logic module reads `process.env` or ambient singletons (ignores standard runtime env vars) |
-| [`SOLID-D06`](docs/RULES.md#solid-d06) | D | `signal` | Module mutates top-level variables or `Map`/`Set` collections inside functions |
-
-</details>
-
-No config file is required. Add `solid.config.json` (or run `init`) when you want custom layer boundaries, rule toggles, or documented exceptions:
+Run `pnpm exec solid-principles-check init` at the repository root to create `solid.config.json`. The command refuses to replace an existing file without `--force`. For a domain that cannot import infrastructure, edit the starter file as follows.
 
 ```json
 {
   "failOn": "none",
-  "rules": { "SOLID-S03": "off" },
   "layers": [
     { "name": "domain", "include": ["src/domain/**"], "disallow": ["infra"] },
     { "name": "infra", "include": ["src/infra/**"] }
-  ],
-  "departures": [
-    { "id": "DEP-01", "rule": "SOLID-D03", "path": "src/bootstrap.ts", "reason": "Composition root" }
   ]
 }
 ```
 
-Or suppress a single line inline with a required reason:
+With this policy, adding `import "../infra/db"` to `src/domain/orders.ts` produces a D02 law if it resolves to `src/infra/db.ts` at runtime. Moving an unchanged importer into the domain layer can introduce the same violation. Add `"disallowTypes": ["infra"]` to the domain entry to forbid type-only edges too. Inspect `policyImpacts` to see existing debt exposed by a policy change. A full scan shows the current inventory.
 
-```ts
-// solid-ignore(SOLID-L02): Third-party SDK requires covariant return narrowing here
+Use `"rules": { "SOLID-S04": "off" }` to disable a check. For a narrow exception, place `// solid-ignore(SOLID-D02): migration tracked by the data team` immediately above the reported line. `solid-ignore-file` applies to the whole file. Configured `departures` accept a rule, path glob, reason and optional id, symbol, owner and UTC expiry. An expired or removed exception can reactivate an unchanged finding.
+
+Older configurations may reference retired or skill-only rule IDs and thresholds. Remove those entries before upgrading. The checker rejects them with exit 2. See the [migration table](docs/SPEC.md#rule-and-configuration-migration) for the supported IDs and threshold keys.
+
+## Read the result
+
+| Outcome | `none` | `error` | `warning` |
+|---|---:|---:|---:|
+| Complete, no active law or rule | 0 | 0 | 0 |
+| Law | 0 | 1 | 1 |
+| Only unsupported code in scope | 0 | 2 | 2 |
+| Incomplete required analysis or invalid request | 2 | 2 | 2 |
+
+A **law** needs mechanical evidence such as a directed eager-load cycle or a configured layer violation. The S04 **signal** is a question for the reviewer and never sets the threshold. Incomplete analysis takes precedence over a threshold breach. Review `analysisStatus`, `coverage`, `shouldFail` and `exitCode` together.
+
+The [five mechanical checks](docs/RULES.md) use the TypeScript compiler and structural evidence. The supported extensions are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`. Contract and diagnostic checks need evidence that untyped JavaScript often lacks. Other languages appear in coverage and receive no mechanical verdict. See the [applicability and migration notes](docs/SPEC.md) for limitations.
+
+## Integrate with GitHub
+
+Use the [pinned workflow template](docs/ACTION.md). Supply the full reviewed checker SHA and fetch full history. Begin with `fail-on: 'none'` and `comment: 'false'`. Decide who may read retained reports. Enable comment permissions and SARIF upload separately if required.
+
+## Use the portable review skill
+
+Run `prepare` with the same scope as your check. Successful preparation exits 0 even if the bundle records a threshold breach with `exitCode: 1`. Incomplete required analysis exits 2. To enforce a threshold and capture both reports from one comparison, use `check --prepare-out`.
+
+```sh
+reports=$(mktemp -d)
+pnpm exec solid-principles-check check --diff origin/main...HEAD --fail-on error \
+  --format json --out "$reports/check.json" --prepare-out "$reports/change.json"
 ```
 
----
+Keep `change.json` private. It contains source and policy. The [Action](docs/ACTION.md#private-preparation) can produce the same bundle with `prepare: 'true'`. The checker never starts a reviewer or transmits that bundle.
 
-## Testing & Self-Check
+Use the [review workflow](skills/solid-pr-review/SKILL.md) with the full trusted checker SHA and matching installed skill directory. The [checklist](skills/solid-pr-review/checklist.json) covers the five mechanical checks and twelve advisory assessments. The [rubrics](skills/solid-pr-review/rubrics.md) define when each assessment applies. The [cookbook](skills/solid-pr-review/cookbook.md) gives examples, counterexamples and ways to verify a correction.
 
-False positives found on real repositories are added to the negative regression suite in `tests/`.
+1. Initialize a private review with the skill's `scripts/report.mjs init`. A reviewer accounts for all twelve assessments in every group, including changes with zero mechanical findings.
+2. If a caller or contract is missing, the operator can approve a bounded [context request](skills/solid-pr-review/SKILL.md#3-request-evidence-only-when-needed) and prepare a fresh bundle.
+3. Run `queue` to validate coverage and exact citations. An independent verifier challenges each candidate. Run `build` for the Markdown report, machine-readable findings and questions.
 
-This repository runs `solid-principles-check` on itself in CI on every commit, enforcing 5 isolated layers (`core`, `adapters`, `rules`, `reporters`, `review`) with **0 laws, 0 rules, and 0 signals** across all 25 rules, with a single runtime dependency (`typescript`).
+The review is advisory. For example, two overlapping requests might read each other's shared total after an await. A reviewer can demonstrate that error even if none of the five checks fires. Keeping the total local can clear the concern. Neither verdict changes `check.json` or the Action exit.
 
-Architecture notes and adapter guide: [`docs/SPEC.md`](docs/SPEC.md).
+## Development
 
-## License
+Run `pnpm test`, `pnpm run check:self` and `pnpm run docs:rules`. Check the generated diff before committing. The example tests exercise mechanical findings and controls. Some corrections deliberately change behavior, such as fixing an incompatible return type. The portable skill uses separate review guidance for architectural judgments. The self-check covers this repository’s selected source under [its own policy](solid.config.json). It does not measure accuracy in a consumer codebase.
 
-MIT
+[MIT license](LICENSE)

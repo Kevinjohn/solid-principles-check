@@ -1,160 +1,32 @@
 /**
  * Canonical Structural IR and unified Finding schema shared by all language adapters,
- * mechanical rules, reporters, and the Layer 2 agent review skill.
+ * mechanical rules, reporters, and the portable agent review skill.
  */
 
 export const RULE_CATALOG = Object.freeze({
-  'SOLID-S01': {
-    id: 'SOLID-S01',
-    principle: 'S',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Disjoint Cohesion Clusters',
-    shortDescription: 'Class or module has disjoint method/state clusters that may indicate multiple responsibilities.',
-  },
-  'SOLID-S02': {
-    id: 'SOLID-S02',
-    principle: 'S',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Mixed Architectural Concerns',
-    shortDescription: 'File imports across multiple distinct architectural concern buckets (e.g. DB, HTTP, FS, UI).',
-  },
-  'SOLID-S03': {
-    id: 'SOLID-S03',
-    principle: 'S',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Seam-Size Growth Prompt',
-    shortDescription: 'Touched file crossed the seam-size prompt threshold with substantial PR growth.',
-  },
   'SOLID-S04': {
     id: 'SOLID-S04',
     principle: 'S',
     tier: 'signal',
     severity: 'note',
     title: 'Oversized Complex Function or Method',
-    shortDescription: 'Function or method exceeds both code-line and cyclomatic complexity thresholds, suggesting tangled responsibilities.',
-  },
-  'SOLID-S05': {
-    id: 'SOLID-S05',
-    principle: 'S',
-    tier: 'signal',
-    severity: 'note',
-    title: 'High Dependency Fan-Out / God Orchestrator',
-    shortDescription: 'Class constructor injects too many collaborators or non-composition module imports too many local modules.',
-  },
-  'SOLID-S06': {
-    id: 'SOLID-S06',
-    principle: 'S',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Disjoint Functional Module Cohesion',
-    shortDescription: 'Module exports multiple disjoint groups of functions with non-overlapping dependencies or call graphs.',
-  },
-  'SOLID-O01': {
-    id: 'SOLID-O01',
-    principle: 'O',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Shotgun-Surgery / Growing Branch Dispatch',
-    shortDescription: 'PR adds branches across multiple related switch/if-else chains or grows a non-exhaustive chain beyond the branch threshold.',
-  },
-  'SOLID-O02': {
-    id: 'SOLID-O02',
-    principle: 'O',
-    tier: 'rule',
-    severity: 'warning',
-    title: 'Polymorphic Type-Tag Dispatch in Consumer',
-    shortDescription: 'Consumer branches on instanceof across multiple concrete subtypes or constructor.name instead of polymorphic behavior.',
-  },
-  'SOLID-O03': {
-    id: 'SOLID-O03',
-    principle: 'O',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Hardcoded Concrete Provider / Driver Branching',
-    shortDescription: 'Business logic branches directly on hardcoded infrastructure/provider names (e.g. sqlite/pg/s3/stripe) instead of using an abstraction.',
+    shortDescription: 'Reports a function or method meeting both configured code-line and cyclomatic-complexity thresholds.',
   },
   'SOLID-L01': {
     id: 'SOLID-L01',
     principle: 'L',
     tier: 'law',
     severity: 'error',
-    title: 'Refused Bequest / Throwing Override',
-    shortDescription: 'Subclass or implementation throws NotImplemented/Unsupported for an inherited contract method.',
+    title: 'Unconditional Refusal of a Required Operation',
+    shortDescription: 'Reports an unconditional refusal of a required operation on a resolved contract.',
   },
   'SOLID-L02': {
     id: 'SOLID-L02',
     principle: 'L',
     tier: 'law',
     severity: 'error',
-    title: 'Contract Bypass Cast on Override',
-    shortDescription: 'Overriding or implementing method uses @ts-expect-error, @ts-ignore, or unsafe any casts to bypass contract compatibility.',
-  },
-  'SOLID-L03': {
-    id: 'SOLID-L03',
-    principle: 'L',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Ignored Parameter on Override',
-    shortDescription: 'Overriding or implementing contract method ignores declared parameter(s).',
-  },
-  'SOLID-L04': {
-    id: 'SOLID-L04',
-    principle: 'L',
-    tier: 'rule',
-    severity: 'warning',
-    title: 'Caller-Side Capability Sniffing on Contract',
-    shortDescription: 'Caller checks `"member" in dep` or `typeof dep.member === "function"` on a typed contract to work around inconsistent subtypes.',
-  },
-  'SOLID-L05': {
-    id: 'SOLID-L05',
-    principle: 'L',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Silent No-Op Subclass Override',
-    shortDescription: 'Concrete subclass overrides a base class method with an empty no-op body, weakening inherited behavior.',
-  },
-  'SOLID-I01': {
-    id: 'SOLID-I01',
-    principle: 'I',
-    tier: 'rule',
-    severity: 'warning',
-    title: 'No-Op Interface Implementation',
-    shortDescription: 'Class implements an interface with empty no-op contract method bodies, suggesting an over-wide contract.',
-  },
-  'SOLID-I02': {
-    id: 'SOLID-I02',
-    principle: 'I',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Fat Parameter / Context Coupling',
-    shortDescription: 'Function or constructor depends on a wide behavioral object/interface while reading very few members.',
-  },
-  'SOLID-I03': {
-    id: 'SOLID-I03',
-    principle: 'I',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Bloated Interface Growth',
-    shortDescription: 'Exported behavioral interface or abstract class exceeds the method-count threshold.',
-  },
-  'SOLID-I04': {
-    id: 'SOLID-I04',
-    principle: 'I',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Optional-Method Behavioral Interface',
-    shortDescription: 'Behavioral interface marks many methods optional, signaling unsegregated opt-in capabilities.',
-  },
-  'SOLID-I05': {
-    id: 'SOLID-I05',
-    principle: 'I',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Boolean Flag / Wide Positional Parameter List',
-    shortDescription: 'Public function accepts multiple boolean control flags or excessive positional parameters instead of focused operations.',
+    title: 'Suppressed Override Signature Mismatch',
+    shortDescription: 'Reports an override signature mismatch confirmed by the TypeScript compiler when a suppression is removed.',
   },
   'SOLID-D01': {
     id: 'SOLID-D01',
@@ -162,7 +34,7 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'law',
     severity: 'error',
     title: 'Circular Dependency',
-    shortDescription: 'PR introduces a new runtime dependency edge that participates in a circular dependency cycle.',
+    shortDescription: 'Reports a cycle in eager runtime module dependencies.',
   },
   'SOLID-D02': {
     id: 'SOLID-D02',
@@ -170,41 +42,11 @@ export const RULE_CATALOG = Object.freeze({
     tier: 'law',
     severity: 'error',
     title: 'Configured Layer Boundary Violation',
-    shortDescription: 'Module imports from a layer disallowed by solid.config.json.',
-  },
-  'SOLID-D03': {
-    id: 'SOLID-D03',
-    principle: 'D',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Concrete Volatility Instantiation',
-    shortDescription: 'Business-logic unit directly instantiates a volatile I/O or external client instead of injecting it.',
-  },
-  'SOLID-D04': {
-    id: 'SOLID-D04',
-    principle: 'D',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Stable-Dependencies Drift',
-    shortDescription: 'High-fan-in stable module newly depends on an unstable leaf module.',
-  },
-  'SOLID-D05': {
-    id: 'SOLID-D05',
-    principle: 'D',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Direct Ambient / Infrastructure Coupling in Domain Logic',
-    shortDescription: 'Domain or service module directly reads process.env or calls concrete I/O/framework singletons instead of injecting abstractions.',
-  },
-  'SOLID-D06': {
-    id: 'SOLID-D06',
-    principle: 'D',
-    tier: 'signal',
-    severity: 'note',
-    title: 'Hidden Module-Level Mutable Singleton State',
-    shortDescription: 'Module mutates top-level singleton state inside exported functions, creating implicit global coupling.',
+    shortDescription: 'Reports an import that violates a layer boundary explicitly configured by the consumer.',
   },
 });
+
+for (const rule of Object.values(RULE_CATALOG)) Object.freeze(rule);
 
 export function createFileIR(partial) {
   return {
@@ -215,16 +57,12 @@ export function createFileIR(partial) {
     codeLines: partial.codeLines ?? 0,
     isTest: Boolean(partial.isTest),
     isGenerated: Boolean(partial.isGenerated),
-    isBarrel: Boolean(partial.isBarrel),
-    isCompositionRoot: Boolean(partial.isCompositionRoot),
+    isMinified: Boolean(partial.isMinified),
+    parseErrors: partial.parseErrors ?? [],
     imports: partial.imports ?? [],
-    reExports: partial.reExports ?? [],
     classes: partial.classes ?? [],
     interfaces: partial.interfaces ?? [],
     functions: partial.functions ?? [],
-    switches: partial.switches ?? [],
-    ambientCouplings: partial.ambientCouplings ?? [],
-    mutableSingletons: partial.mutableSingletons ?? [],
     inlineIgnores: partial.inlineIgnores ?? [],
   };
 }
@@ -241,7 +79,7 @@ export function createStructuralIR(files = []) {
 }
 
 export function computeFingerprint({ ruleId, file, symbol, detailKey }) {
-  return [ruleId, file, symbol ?? '', detailKey ?? ''].join('::');
+  return JSON.stringify([ruleId, file, symbol ?? null, detailKey ?? null]);
 }
 
 export function createFinding({
@@ -270,6 +108,7 @@ export function createFinding({
   const fingerprint = computeFingerprint({ ruleId, file, symbol, detailKey });
   return {
     id: fingerprint,
+    detailKey,
     ruleId: meta.id,
     principle: meta.principle,
     tier,
@@ -292,24 +131,15 @@ export function createFinding({
 }
 
 export function isTestFilePath(relPath) {
-  return /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures|spec)(?:\/|$)|(?:\.|_)(?:test|spec)\.[^.]+$|(?:^|\/)test_[^/]+\.py$|(?:^|\/)(?:.*Tests?)\.(?:swift|java|kt|cs)$/i.test(
+  if (/\.test-d\.[cm]?ts$/i.test(relPath)) return true;
+  if (/^typings\/[^/]+-tests\.tsx?$/i.test(relPath)) return true;
+  return /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures|spec)(?:\/|$)|(?:\.|_)(?:test|spec)\.[^.]+$/i.test(
     relPath,
   );
 }
 
 /**
- * Root-level entrypoints, CLI commands, automation scripts, E2E harnesses, and store/runtime builders
- * are treated as composition roots — nested feature barrels like src/services/billing/index.ts are NOT exempt.
- */
-export function isCompositionRootPath(relPath) {
-  return /^(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring|configure)\.[^.]+$|^(?:(?:apps|packages)\/[^/]+\/|server\/)(?:src\/)?(?:main|server|app|index|bootstrap|container|cli|start|entry|compose|wiring|configure)\.[^.]+$|(?:^|\/)(?:bin|scripts|commands|e2e|tooling|docs)\/|(?:^|\/)(?:bootstrap|container|composition-root|runtime_builder)\.[^.]+$|(?:^|\/)services\/main\.[^.]+$/i.test(
-    relPath,
-  );
-}
-
-/**
- * Detects compiled/minified bundles (e.g. Vite/Webpack/esbuild chunks) by line length distribution
- * so vendored or checked-in minified assets never produce noisy findings.
+ * Estimate whether a source is minified from its line length distribution.
  */
 export function isMinifiedSource(sourceText) {
   if (!sourceText || sourceText.length < 1500) return false;

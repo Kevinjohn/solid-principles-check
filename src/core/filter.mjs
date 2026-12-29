@@ -66,16 +66,10 @@ function summarize(findings, suppressedCount, resolvedCount) {
   };
 }
 
-function computeFail(findings, failOn) {
-  if (failOn === 'error') return findings.some((f) => f.tier === 'law');
-  if (failOn === 'warning') return findings.some((f) => f.tier === 'law' || f.tier === 'rule');
-  return false;
-}
-
 /**
  * Applies optional --tier, --principle, and --top filters to a CheckResult.
- * Failure status (shouldFail) is evaluated on matching findings BEFORE --top display truncation
- * so --top never accidentally masks a CI-failing law.
+ * Filters are presentation-only. The mechanical gate remains the decision made
+ * from the complete effective finding set.
  */
 export function filterCheckResult(result, { tiers = null, principles = null, top = null } = {}) {
   if (!tiers && !principles && top === null) return result;
@@ -90,12 +84,15 @@ export function filterCheckResult(result, { tiers = null, principles = null, top
   });
 
   const shown = top !== null ? matching.slice(0, top) : matching;
-  const summary = summarize(matching, result.summary.suppressed, result.summary.resolved ?? 0);
+  const visible = new Set(shown);
+  const blocking = f => result.failOn !== 'none' &&
+    (f.tier === 'law' || (result.failOn === 'warning' && f.tier === 'rule'));
+  const matchingSummary = summarize(matching, result.summary.suppressed, result.summary.resolved ?? 0);
 
   return {
     ...result,
-    shouldFail: computeFail(matching, result.failOn),
-    summary,
+    shouldFail: result.shouldFail,
+    summary: result.summary,
     findings: shown,
     filters: {
       tiers,
@@ -104,6 +101,8 @@ export function filterCheckResult(result, { tiers = null, principles = null, top
       totalMatching: matching.length,
       shownCount: shown.length,
       unfilteredTotal: result.findings.length,
+      matchingSummary,
+      hiddenBlockers: result.findings.filter(f => blocking(f) && !visible.has(f)).length,
     },
   };
 }

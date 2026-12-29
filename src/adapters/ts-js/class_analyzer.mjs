@@ -1,343 +1,83 @@
 import ts from 'typescript';
-import { VOLATILE_CONCERN_BUCKETS } from '../../core/taxonomy.mjs';
 import {
-  countCodeLines,
-  getLineNumber,
-  hasContractBypass,
-  isEmptyNoopBody,
-  isMemberPrivate,
-  isMemberProtected,
-  isThrowingNotImplemented,
-  isTypeGuardFunction,
-  unwrapTypeName,
+  getLineNumber, isMemberPrivate, isThrowingNotImplemented,
 } from './ast_utils.mjs';
-import { analyzeMethodBody, extractParamSpecs } from './body_analyzer.mjs';
+import { analyzeMethodBody } from './body_analyzer.mjs';
+import { extractContractEvidence } from './contract_evidence.mjs';
 
-const PARAM_PROP_MODIFIERS = new Set([
-  ts.SyntaxKind.PrivateKeyword,
-  ts.SyntaxKind.ProtectedKeyword,
-  ts.SyntaxKind.PublicKeyword,
-  ts.SyntaxKind.ReadonlyKeyword,
+const PARAM_PROPERTY_MODIFIERS = new Set([
+  ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
+  ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.ReadonlyKeyword,
 ]);
 
-function mergeFieldMemberReads(targetMap, readsObj) {
-  for (const [field, members] of Object.entries(readsObj ?? {})) {
-    if (!targetMap.has(field)) targetMap.set(field, new Set());
-    const set = targetMap.get(field);
-    for (const m of members) set.add(m);
-  }
-}
-
-function recordConstructorFieldAssignments(bodyNode, paramSpecs, fieldTypes, sourceFile) {
-  const paramTypeByName = new Map(paramSpecs.filter((p) => p.typeName).map((p) => [p.name, p.typeName]));
-  if (paramTypeByName.size === 0 || !bodyNode) return;
-  function visit(node) {
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isPropertyAccessExpression(node.left) &&
-      node.left.expression.kind === ts.SyntaxKind.ThisKeyword &&
-      ts.isIdentifier(node.right)
-    ) {
-      const assignedType = paramTypeByName.get(node.right.text);
-      if (assignedType) {
-        const fieldName = node.left.name.getText(sourceFile);
-        if (!fieldTypes.has(fieldName)) fieldTypes.set(fieldName, assignedType);
-      }
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(bodyNode);
-}
-
-function extractHeritage(classNode, sourceFile) {
+export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
+  const { sourceFile, checker, importByBinding, classes, executionOwners, recordFunction } = ctx;
+  const name = node.name?.text ?? fallbackName;
   let extendsName = null;
   const implementsNames = [];
-
-  for (const clause of classNode.heritageClauses ?? []) {
-    if (clause.token === ts.SyntaxKind.ExtendsKeyword && clause.types[0]) {
-      extendsName = clause.types[0].expression.getText(sourceFile);
-    } else if (clause.token === ts.SyntaxKind.ImplementsKeyword) {
-      for (const typeNode of clause.types) {
-        implementsNames.push(typeNode.expression.getText(sourceFile));
-      }
+  for (const clause of node.heritageClauses ?? []) {
+    if (clause.token === ts.SyntaxKind.ExtendsKeyword) extendsName = clause.types[0]?.expression.getText(sourceFile) ?? null;
+    if (clause.token === ts.SyntaxKind.ImplementsKeyword) {
+      implementsNames.push(...clause.types.map((type) => type.expression.getText(sourceFile)));
     }
   }
-
-  return { extendsName, implementsNames };
-}
-
-function buildFunctionEntry({
-  name,
-  member,
-  bodyInfo,
-  paramSpecs,
-  isPrivate,
-  isProtected,
-  classIsExported,
-  isConstructor,
-  isTypeGuard,
-  sourceFile,
-}) {
-  return {
-    name,
-    line: getLineNumber(sourceFile, member.getStart(sourceFile)),
-    endLine: getLineNumber(sourceFile, member.getEnd()),
-    codeLines: bodyInfo.codeLines,
-    complexity: bodyInfo.complexity,
-    isExported: classIsExported && !isPrivate && !isProtected && !isConstructor,
-    isPrivate,
-    isMethod: true,
-    isConstructor,
-    isTypeGuard,
-    booleanParamCount: paramSpecs.filter((p) => p.isBoolean).length,
-    positionalParamCount: paramSpecs.filter((p) => !p.isDestructured).length,
-    params: paramSpecs.map((spec, idx) => ({
-      ...spec,
-      memberReads: bodyInfo.paramSummaries[idx]?.memberReads ?? [],
-      isForwarded: bodyInfo.paramSummaries[idx]?.isForwarded ?? false,
-    })),
-    instanceofChecks: bodyInfo.instanceofChecks,
-    capabilitySniffs: bodyInfo.capabilitySniffs,
-    importedUsed: bodyInfo.importedUsed,
-    calledIdentifiers: bodyInfo.calledIdentifiers,
-    instantiations: [],
+  const fields = [];
+  const methods = [];
+  const instantiations = [];
+  const addInstances = (body, inMethod) => {
+    const info = analyzeMethodBody(body, sourceFile, importByBinding, checker);
+    instantiations.push(...info.instantiations.map((site) => ({ ...site, inMethod })));
   };
-}
-
-function recordClassMethod({ member, name, bodyNode, parameters, fnNodeForGuard, isAbstractMethod, state, ctx }) {
-  const { sourceFile, sourceText, allComments, importedBindingSet, importByBinding, functions, switches, ambientCouplings } = ctx;
-  const { className, classIsExported, methods, classInstantiations, classImportsUsed } = state;
-
-  const isStatic = Boolean(member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword));
-  const isPrivate = isMemberPrivate(member, sourceFile);
-  const isProtected = isMemberProtected(member);
-  const hasOverrideKeyword = Boolean(member.modifiers?.some((m) => m.kind === ts.SyntaxKind.OverrideKeyword));
-  const paramSpecs = extractParamSpecs(parameters, sourceFile);
-  const bodyInfo = analyzeMethodBody(bodyNode, sourceFile, paramSpecs, importedBindingSet, importByBinding);
-
-  for (const impId of bodyInfo.importedUsed) classImportsUsed.add(impId);
-  for (const inst of bodyInfo.instantiations) classInstantiations.push({ ...inst, inMethod: name });
-  for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: `${className}.${name}` });
-  for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.${name}` });
-  mergeFieldMemberReads(state.fieldMemberReads, bodyInfo.thisFieldMemberReads);
-
-  methods.push({
-    name,
-    line: getLineNumber(sourceFile, member.getStart(sourceFile)),
-    endLine: getLineNumber(sourceFile, member.getEnd()),
-    codeLines: bodyInfo.codeLines,
-    complexity: bodyInfo.complexity,
-    isStatic,
-    isPrivate,
-    isAbstract: isAbstractMethod,
-    hasOverrideKeyword,
-    paramCount: paramSpecs.length,
-    unusedParams: bodyInfo.unusedParams,
-    thisFields: bodyInfo.thisFields,
-    thisMethodCalls: bodyInfo.thisMethodCalls,
-    importedUsed: bodyInfo.importedUsed,
-    throwsNotImplemented: isThrowingNotImplemented(bodyNode),
-    isEmptyNoop: !isAbstractMethod && isEmptyNoopBody(bodyNode),
-    contractBypass: hasContractBypass(member, bodyNode, sourceFile, sourceText, allComments),
-  });
-
-  functions.push(
-    buildFunctionEntry({
-      name: `${className}.${name}`,
-      member,
-      bodyInfo,
-      paramSpecs,
-      isPrivate,
-      isProtected,
-      classIsExported,
-      isConstructor: false,
-      isTypeGuard: isTypeGuardFunction(fnNodeForGuard),
-      sourceFile,
-    }),
-  );
-}
-
-function analyzeConstructorMember(member, state, ctx) {
-  if (!member.body) return;
-  const { sourceFile, importedBindingSet, importByBinding, functions, switches, ambientCouplings } = ctx;
-  const { className, classIsExported, fields, classInstantiations, classImportsUsed } = state;
-
-  state.constructorParamCount = member.parameters.length;
-  for (const param of member.parameters) {
-    if (ts.isIdentifier(param.name) && param.modifiers?.some((m) => PARAM_PROP_MODIFIERS.has(m.kind))) {
-      fields.push(param.name.text);
-      const tName = unwrapTypeName(param.type, sourceFile);
-      if (tName) state.fieldTypes.set(param.name.text, tName);
-    }
-  }
-
-  const paramSpecs = extractParamSpecs(member.parameters, sourceFile);
-  recordConstructorFieldAssignments(member.body, paramSpecs, state.fieldTypes, sourceFile);
-  const bodyInfo = analyzeMethodBody(member.body, sourceFile, paramSpecs, importedBindingSet, importByBinding);
-  mergeFieldMemberReads(state.fieldMemberReads, bodyInfo.thisFieldMemberReads);
-  for (const impId of bodyInfo.importedUsed) classImportsUsed.add(impId);
-  for (const inst of bodyInfo.instantiations) classInstantiations.push({ ...inst, inMethod: 'constructor' });
-  for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: `${className}.constructor` });
-  for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.constructor` });
-
-  functions.push(
-    buildFunctionEntry({
-      name: `${className}.constructor`,
-      member,
-      bodyInfo,
-      paramSpecs,
-      isPrivate: false,
-      isProtected: false,
-      classIsExported,
-      isConstructor: true,
-      isTypeGuard: false,
-      sourceFile,
-    }),
-  );
-}
-
-function analyzePropertyMember(member, state, ctx) {
-  const { sourceFile, importedBindingSet, importByBinding, ambientCouplings } = ctx;
-  const { className, fields, classInstantiations, classImportsUsed } = state;
-  const fieldName = member.name.getText(sourceFile);
-
-  if (member.initializer && (ts.isArrowFunction(member.initializer) || ts.isFunctionExpression(member.initializer))) {
-    recordClassMethod({
-      member,
-      name: fieldName,
-      bodyNode: member.initializer.body,
-      parameters: member.initializer.parameters,
-      fnNodeForGuard: member.initializer,
-      isAbstractMethod: false,
-      state,
-      ctx,
-    });
-    return;
-  }
-
-  fields.push(fieldName);
-  const declaredType = unwrapTypeName(member.type, sourceFile);
-  if (declaredType) state.fieldTypes.set(fieldName, declaredType);
-  if (!member.initializer) return;
-
-  const initInfo = analyzeMethodBody(member.initializer, sourceFile, [], importedBindingSet, importByBinding);
-  for (const impId of initInfo.importedUsed) classImportsUsed.add(impId);
-  for (const inst of initInfo.instantiations) classInstantiations.push({ ...inst, inMethod: `field:${fieldName}` });
-  for (const amb of initInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.${fieldName}` });
-}
-
-function analyzeStaticBlockMember(member, state, ctx) {
-  if (!member.body) return;
-  const { sourceFile, importedBindingSet, importByBinding, switches, ambientCouplings } = ctx;
-  const { className, classInstantiations, classImportsUsed } = state;
-
-  const bodyInfo = analyzeMethodBody(member.body, sourceFile, [], importedBindingSet, importByBinding);
-  for (const impId of bodyInfo.importedUsed) classImportsUsed.add(impId);
-  for (const inst of bodyInfo.instantiations) classInstantiations.push({ ...inst, inMethod: 'static' });
-  for (const sw of bodyInfo.switches) switches.push({ ...sw, inFunction: `${className}.static` });
-  for (const amb of bodyInfo.ambientCouplings) ambientCouplings.push({ ...amb, owner: `${className}.static` });
-}
-
-function buildTypedFieldUsages(fieldTypes, fieldMemberReads) {
-  const usages = [];
-  for (const [field, typeName] of fieldTypes.entries()) {
-    const reads = fieldMemberReads.get(field);
-    if (reads && reads.size > 0) {
-      usages.push({ field, typeName, memberReads: [...reads] });
-    }
-  }
-  return usages;
-}
-
-function recordAbstractClassInterface({ node, className, extendsName, implementsNames, classIsExported, state, ctx }) {
-  const { sourceFile, interfaces } = ctx;
-  const contractMethods = [...new Set(state.methods.filter((m) => !m.isPrivate && !m.isStatic).map((m) => m.name))];
-  const contractProps = state.fields.filter((f) => !f.startsWith('#'));
-  interfaces.push({
-    name: className,
-    line: getLineNumber(sourceFile, node.getStart(sourceFile)),
-    endLine: getLineNumber(sourceFile, node.getEnd()),
-    exported: classIsExported,
-    extendsNames: [...(extendsName ? [extendsName] : []), ...implementsNames],
-    methods: contractMethods,
-    optionalMethods: [],
-    properties: contractProps,
-    memberCount: contractMethods.length + contractProps.length,
-    isDataOnly: contractMethods.length === 0,
-    isOptionsLike: false,
-  });
-}
-
-export function analyzeClassNode(node, ctx, fallbackName = '<default>', explicitExported = false) {
-  const { sourceFile, sourceText, importByBinding, classes, exportedNames } = ctx;
-  const className = node.name ? node.name.text : fallbackName;
-  const isAbstract = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword));
-  const hasExportMod = Boolean(node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
-  const classIsExported = explicitExported || hasExportMod || Boolean(exportedNames?.has(className));
-  const { extendsName, implementsNames } = extractHeritage(node, sourceFile);
-
-  const state = {
-    className,
-    classIsExported,
-    fields: [],
-    fieldTypes: new Map(),
-    fieldMemberReads: new Map(),
-    methods: [],
-    classInstantiations: [],
-    classImportsUsed: new Set(),
-    constructorParamCount: 0,
-  };
-
   for (const member of node.members) {
-    if (ts.isPropertyDeclaration(member) && member.name) {
-      analyzePropertyMember(member, state, ctx);
-    } else if (ts.isConstructorDeclaration(member)) {
-      analyzeConstructorMember(member, state, ctx);
-    } else if (ts.isClassStaticBlockDeclaration(member)) {
-      analyzeStaticBlockMember(member, state, ctx);
-    } else if (
-      (ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) &&
-      member.name
-    ) {
-      const isAbstractMethod = Boolean(member.modifiers?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword));
-      if (!member.body && !isAbstractMethod) continue;
-      recordClassMethod({
-        member,
-        name: member.name.getText(sourceFile),
-        bodyNode: member.body,
-        parameters: member.parameters,
-        fnNodeForGuard: member,
-        isAbstractMethod,
-        state,
-        ctx,
-      });
+    if (ts.isConstructorDeclaration(member)) {
+      for (const parameter of member.parameters) {
+        if (ts.isIdentifier(parameter.name) && parameter.modifiers?.some((modifier) => PARAM_PROPERTY_MODIFIERS.has(modifier.kind))) {
+          fields.push(parameter.name.text);
+        }
+      }
+      if (member.body) {
+        executionOwners.set(member, `${name}.constructor`);
+        recordFunction(member, `${name}.constructor`, false, true, true);
+      }
+      continue;
     }
+    if (ts.isClassStaticBlockDeclaration(member)) {
+      addInstances(member.body, 'static');
+      continue;
+    }
+    if (!member.name) continue;
+    const memberName = member.name.getText(sourceFile);
+    if (ts.isPropertyDeclaration(member)) {
+      const initializer = member.initializer;
+      if (!initializer || !(ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) {
+        fields.push(memberName);
+        if (initializer) addInstances(initializer, `field:${memberName}`);
+        continue;
+      }
+      executionOwners.set(initializer, `${name}.${memberName}`);
+      recordFunction(initializer, `${name}.${memberName}`, false, true, false, member);
+      methods.push({ name: memberName, start: member.getStart(sourceFile), line: getLineNumber(sourceFile, member.getStart(sourceFile)),
+        endLine: getLineNumber(sourceFile, member.end), isStatic: Boolean(member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)),
+        isPrivate: isMemberPrivate(member, sourceFile), isAbstract: false,
+        throwsNotImplemented: isThrowingNotImplemented(initializer.body, checker) });
+      continue;
+    }
+    if (!(ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member))) continue;
+    const isAbstract = Boolean(member.modifiers?.some(m => m.kind === ts.SyntaxKind.AbstractKeyword));
+    if (!member.body && !isAbstract) continue;
+    if (member.body) {
+      executionOwners.set(member, `${name}.${memberName}`);
+      recordFunction(member, `${name}.${memberName}`, false, true);
+    }
+    methods.push({
+      name: memberName, start: member.getStart(sourceFile), line: getLineNumber(sourceFile, member.getStart(sourceFile)), endLine: getLineNumber(sourceFile, member.end),
+      isStatic: Boolean(member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)),
+      isPrivate: isMemberPrivate(member, sourceFile), isAbstract,
+      accessor: ts.isGetAccessorDeclaration(member) ? 'get' : ts.isSetAccessorDeclaration(member) ? 'set' : null,
+      throwsNotImplemented: isThrowingNotImplemented(member.body, checker),
+    });
   }
-
-  const usesVolatileImport = [...state.classImportsUsed].some((binding) => {
-    const imp = importByBinding.get(binding);
-    return Boolean(imp && !imp.isTypeOnly && imp.concernBucket && VOLATILE_CONCERN_BUCKETS.has(imp.concernBucket));
-  });
-
-  const classCodeLines = countCodeLines(sourceText.slice(node.getStart(sourceFile), node.getEnd()));
-  classes.push({
-    name: className,
-    line: getLineNumber(sourceFile, node.getStart(sourceFile)),
-    endLine: getLineNumber(sourceFile, node.getEnd()),
-    codeLines: classCodeLines,
-    constructorParamCount: state.constructorParamCount,
-    isAbstract,
-    extendsName,
-    implementsNames,
-    usesVolatileImport,
-    fields: [...new Set(state.fields)],
-    typedFieldUsages: buildTypedFieldUsages(state.fieldTypes, state.fieldMemberReads),
-    methods: state.methods,
-    instantiations: state.classInstantiations,
-  });
-
-  if (isAbstract) {
-    recordAbstractClassInterface({ node, className, extendsName, implementsNames, classIsExported, state, ctx });
-  }
+  classes.push({ name, line: getLineNumber(sourceFile, node.getStart(sourceFile)), endLine: getLineNumber(sourceFile, node.end),
+    extendsName, implementsNames, fields: [...new Set(fields)], methods, instantiations,
+    contractEvidence: extractContractEvidence(node, ctx) });
 }

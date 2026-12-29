@@ -3,3 +3,5 @@ node_modules/
 *.sarif
 coverage/
 .DS_Store
+.solid-install.ready
+.solid-install.lock/

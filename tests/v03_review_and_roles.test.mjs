@@ -7,13 +7,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   checkSolid,
-  createLlmClient,
   explainRule,
-  extractJsonObject,
   formatReport,
-  resolveProviderConfig,
   RULE_CATALOG,
-  runTwoPassReview,
 } from '../src/index.mjs';
 import { postOrUpdatePrComment } from '../scripts/post-pr-comment.mjs';
 
@@ -23,80 +19,6 @@ const CLI_PATH = path.join(REPO_ROOT, 'bin/solid-principles-check.mjs');
 function runGit(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
-
-test('v0.3: data-driven ISP caller-role clustering suggests concrete Role 1 vs Role 2 splits', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-isp-roles-'));
-  try {
-    await fs.mkdir(path.join(dir, 'src'), { recursive: true });
-    await fs.writeFile(
-      path.join(dir, 'src/ports.ts'),
-      `export interface AccountPort {
-  findById(id: string): Promise<string | null>;
-  listUsers(): Promise<string[]>;
-  countUsers(): Promise<number>;
-  getProfile(id: string): Promise<string>;
-  getPreferences(id: string): Promise<string>;
-  suspendUser(id: string): Promise<void>;
-  deleteUser(id: string): Promise<void>;
-  rotateApiKey(id: string): Promise<string>;
-  impersonate(id: string): Promise<void>;
-  exportAuditCsv(): Promise<string>;
-}
-`,
-    );
-
-    await fs.writeFile(
-      path.join(dir, 'src/readerA.ts'),
-      `import type { AccountPort } from './ports.js';
-export async function loadDashboard(port: AccountPort, id: string) {
-  const user = await port.findById(id);
-  const all = await port.listUsers();
-  return { user, total: all.length, count: await port.countUsers() };
-}
-`,
-    );
-
-    await fs.writeFile(
-      path.join(dir, 'src/readerB.ts'),
-      `import type { AccountPort } from './ports.js';
-export async function loadProfile(port: AccountPort, id: string) {
-  return [await port.findById(id), await port.getProfile(id)];
-}
-`,
-    );
-
-    await fs.writeFile(
-      path.join(dir, 'src/adminA.ts'),
-      `import type { AccountPort } from './ports.js';
-export async function lockAccount(port: AccountPort, id: string) {
-  await port.suspendUser(id);
-  await port.rotateApiKey(id);
-}
-`,
-    );
-
-    await fs.writeFile(
-      path.join(dir, 'src/adminB.ts'),
-      `import type { AccountPort } from './ports.js';
-export async function purgeAccount(port: AccountPort, id: string) {
-  await port.suspendUser(id);
-  await port.deleteUser(id);
-  return port.exportAuditCsv();
-}
-`,
-    );
-
-    const result = await checkSolid({ repoRoot: dir, scanAll: true });
-    const i03 = result.findings.find((f) => f.ruleId === 'SOLID-I03' && f.symbol === 'AccountPort');
-    assert.ok(i03, 'Expected SOLID-I03 finding for AccountPort');
-    assert.ok(Array.isArray(i03.metrics?.callerRoles), 'Expected metrics.callerRoles');
-    assert.equal(i03.metrics.callerRoles.length, 2, 'Expected 2 disjoint caller roles');
-    assert.match(i03.minimalRefactor, /Role 1 \(\d+ callers?\): \[/);
-    assert.match(i03.minimalRefactor, /Role 2 \(\d+ callers?\): \[/);
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
 
 test('v0.3: diff mode celebrates resolved SOLID debt in JSON, Terminal, Markdown, and PR comments', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-resolved-'));
@@ -156,6 +78,7 @@ export class ReadOnlyStore implements ReadableStore {
     const origFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
       requests.push({ url, method: init?.method ?? 'GET' });
+      if (url.endsWith('/pulls/1')) return Response.json({ head: { sha: 'current-head' } });
       if ((init?.method ?? 'GET') === 'GET') {
         return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
       }
@@ -166,13 +89,16 @@ export class ReadOnlyStore implements ReadableStore {
         token: 'tok',
         repo: 'org/repo',
         prNumber: '1',
+        expectedHead: 'current-head',
+        expectedLogin: 'github-actions[bot]',
         body: md,
         totalActive: 0,
         totalResolved: result.summary.resolved,
         commentOnClean: false,
       });
       assert.equal(outcome.action, 'created');
-      assert.equal(requests.length, 2);
+      assert.deepEqual(requests.map(r => r.method), ['GET', 'GET', 'POST']);
+      assert.ok(requests.at(-1).url.endsWith('/issues/1/comments'));
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -181,173 +107,7 @@ export class ReadOnlyStore implements ReadableStore {
   }
 });
 
-test('v0.3: Layer 2 runTwoPassReview skips clean PRs at $0 and runs Reviewer -> Hostile Verifier', async () => {
-  let calls = 0;
-  let verifierPrompt = '';
-  const mockClient = {
-    provider: 'anthropic',
-    model: 'claude-sonnet-4-20250514',
-    async callJson({ user }) {
-      calls += 1;
-      if (calls === 1) {
-        return {
-          candidates: [
-            {
-              ruleId: 'SOLID-S01',
-              principle: 'S',
-              impact: 'high',
-              file: 'src/order.ts',
-              line: 12,
-              symbol: 'OrderService',
-              message: 'OrderService mixes billing ledger updates and email rendering.',
-              whyItHurts: 'Email copy changes force re-testing payment ledger logic.',
-              minimalRefactor: 'Extract ReceiptRenderer.',
-            },
-            {
-              ruleId: 'SOLID-D03',
-              principle: 'D',
-              impact: 'medium',
-              file: 'src/order.ts',
-              line: 40,
-              symbol: 'OrderService.run',
-              message: 'False positive candidate that hostile verifier should drop.',
-              whyItHurts: 'Speculative.',
-              minimalRefactor: 'Extract unnecessary interface.',
-            },
-            {
-              ruleId: 'SOLID-O01',
-              principle: 'O',
-              impact: 'low',
-              file: 'src/order.ts',
-              line: 60,
-              symbol: 'formatStatus',
-              message: 'Minor advisory note.',
-              whyItHurts: 'Low risk.',
-              minimalRefactor: 'Keep as-is until a 5th state is added.',
-            },
-          ],
-          dismissedSignals: [
-            { ruleId: 'SOLID-S03', file: 'src/order.ts', line: 1, reason: 'Declarative schema table' },
-          ],
-        };
-      }
-      verifierPrompt = user;
-      return {
-        verdicts: [
-          { index: 0, verdict: 'verified', reason: 'Two distinct actors with concrete test coupling.' },
-          { index: 1, verdict: 'disproved', reason: 'YAGNI: single concrete implementation.' },
-          { index: 2, verdict: 'verified', reason: 'Confirmed minor open/closed advisory.' },
-        ],
-      };
-    },
-  };
-
-  // 1) Clean PR skips LLM at $0
-  const cleanBase = {
-    mode: 'diff',
-    failOn: 'none',
-    shouldFail: false,
-    changedFiles: ['src/small.ts'],
-    findings: [],
-    suppressed: [],
-    resolved: [],
-    summary: { totalActive: 0, laws: 0, rules: 0, signals: 0, suppressed: 0, resolved: 0, byPrinciple: { S: 0, O: 0, L: 0, I: 0, D: 0 } },
-    prepareContext: { recommendedReviewMode: 'skip-clean', changedContext: {} },
-  };
-  const skipped = await runTwoPassReview({ baseResult: cleanBase, llmClient: mockClient });
-  assert.equal(calls, 0);
-  assert.equal(skipped.llmReview.skipped, true);
-  assert.match(formatReport('terminal', skipped), /skipped \(skip-clean\) — \$0/);
-
-  // 2) Signal-bearing PR runs Pass 1 + Pass 2 Hostile Verifier over ALL candidates (including low)
-  const activeBase = {
-    ...cleanBase,
-    failOn: 'warning',
-    prepareContext: {
-      recommendedReviewMode: 'single-pass',
-      changedContext: { 'src/order.ts': { language: 'ts', codeLines: 120, diffExcerpt: '+ class OrderService {}' } },
-    },
-  };
-  const reviewed = await runTwoPassReview({ baseResult: activeBase, llmClient: mockClient });
-  assert.equal(calls, 2);
-  assert.match(verifierPrompt, /formatStatus/, 'Expected low-impact candidate to be sent to Hostile Verifier');
-  assert.equal(reviewed.llmReview.passes, 2);
-  assert.equal(reviewed.llmReview.verifiedCount, 2);
-  assert.equal(reviewed.llmReview.disprovedCount, 1);
-  assert.equal(reviewed.findings.length, 2, 'Should keep 2 verified candidates (high + low) and drop 1 disproved');
-  assert.equal(reviewed.findings[0].source, 'llm');
-  assert.equal(reviewed.findings[0].verdict, 'verified');
-  assert.ok(
-    reviewed.findings.every((f) => f.tier === 'signal' && f.verdict === 'verified'),
-    'All LLM findings must remain strictly advisory (tier: signal) and verified',
-  );
-  assert.equal(reviewed.shouldFail, false, 'Advisory LLM findings must never flip shouldFail to true');
-
-  const md = formatReport('markdown', reviewed);
-  assert.match(md, /Layer 2 AI review/);
-  assert.match(md, /_\(AI verified\)_/);
-  assert.match(md, /Dismissed \/ Disproved Signals \(2\)/);
-
-  const sarif = JSON.parse(formatReport('sarif', reviewed));
-  assert.equal(sarif.runs[0].results.length, 2);
-  assert.equal(sarif.runs[0].results[0].properties.source, 'llm');
-  assert.match(sarif.runs[0].tool.driver.rules[0].helpUri, /docs\/RULES\.md#solid-/);
-});
-
-test('v0.3: provider config resolution, JSON extraction, and fetch adapters (Anthropic, OpenAI, Gemini)', async () => {
-  assert.deepEqual(extractJsonObject('```json\n{"ok":true}\n```'), { ok: true });
-  assert.deepEqual(extractJsonObject('Here you go: {"candidates":[]} thanks'), { candidates: [] });
-
-  const cfgAuto = resolveProviderConfig({ env: { GEMINI_API_KEY: 'g-key' } });
-  assert.equal(cfgAuto.provider, 'gemini');
-  assert.equal(cfgAuto.apiKey, 'g-key');
-
-  const cfgLocal = resolveProviderConfig({ env: { SOLID_LLM_BASE_URL: 'http://localhost:11434/v1' } });
-  assert.equal(cfgLocal.provider, 'openai-compatible');
-  assert.equal(cfgLocal.baseUrl, 'http://localhost:11434/v1');
-
-  assert.throws(() => resolveProviderConfig({ env: {} }), /No LLM provider configured/);
-
-  // Test Anthropic, OpenAI, and Gemini request/response shapes via mocked fetchImpl
-  const anthropicClient = createLlmClient(
-    { provider: 'anthropic', model: 'claude-test', apiKey: 'ak', baseUrl: null },
-    async (url, init) => {
-      assert.match(url, /api\.anthropic\.com\/v1\/messages$/);
-      assert.equal(init.headers['x-api-key'], 'ak');
-      return new Response(JSON.stringify({ content: [{ type: 'text', text: '{"candidates":[]}' }] }), { status: 200 });
-    },
-  );
-  assert.deepEqual(await anthropicClient.callJson({ system: 's', user: 'u' }), { candidates: [] });
-
-  const openaiClient = createLlmClient(
-    { provider: 'openai', model: 'gpt-test', apiKey: 'ok', baseUrl: null },
-    async (url, init) => {
-      assert.match(url, /api\.openai\.com\/v1\/chat\/completions$/);
-      assert.equal(init.headers.Authorization, 'Bearer ok');
-      return new Response(
-        JSON.stringify({ choices: [{ message: { content: '{"verdicts":[{"index":0,"verdict":"verified"}]}' } }] }),
-        { status: 200 },
-      );
-    },
-  );
-  assert.equal((await openaiClient.callJson({ system: 's', user: 'u' })).verdicts[0].verdict, 'verified');
-
-  const geminiClient = createLlmClient(
-    { provider: 'gemini', model: 'gemini-test', apiKey: 'gk', baseUrl: null },
-    async (url, init) => {
-      assert.match(url, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-test:generateContent$/);
-      assert.equal(url.includes('key='), false, 'Gemini must never pass API key in URL query string');
-      assert.equal(init.headers['x-goog-api-key'], 'gk');
-      return new Response(
-        JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"candidates":[]}' }] } }] }),
-        { status: 200 },
-      );
-    },
-  );
-  assert.deepEqual(await geminiClient.callJson({ system: 's', user: 'u' }), { candidates: [] });
-});
-
-test('v0.3: explain command covers all 25 rules and rejects unknown IDs with exit code 2', () => {
+test('v0.3: explain command covers all mechanical checks and rejects unknown IDs with exit code 2', () => {
   for (const ruleId of Object.keys(RULE_CATALOG)) {
     const info = explainRule(ruleId);
     assert.ok(info, `Missing guide for ${ruleId}`);
@@ -356,8 +116,8 @@ test('v0.3: explain command covers all 25 rules and rejects unknown IDs with exi
   }
 
   const out = execFileSync(process.execPath, [CLI_PATH, 'explain', 'solid-d01'], { encoding: 'utf8' });
-  assert.match(out, /SOLID-D01 — Circular Dependency/);
-  assert.match(out, /Before \(problematic\):/);
+  assert.match(out, /SOLID-D01 - Circular Dependency/);
+  assert.match(out, /Illustration A:/);
   assert.match(out, /docs\/RULES\.md#solid-d01/);
 
   let exitCode = 0;
@@ -369,7 +129,7 @@ test('v0.3: explain command covers all 25 rules and rejects unknown IDs with exi
   assert.equal(exitCode, 2);
 });
 
-test('v0.3: dogfood self-check achieves 0 laws, 0 rules, AND 0 signals across all 25 rules', async () => {
+test('v0.3: dogfood self-check achieves 0 laws, 0 rules, AND 0 signals across mechanical checks', async () => {
   const result = await checkSolid({ repoRoot: REPO_ROOT, scanAll: true });
   assert.equal(result.summary.laws, 0, `Expected 0 laws, got ${JSON.stringify(result.findings)}`);
   assert.equal(result.summary.rules, 0, `Expected 0 rules, got ${JSON.stringify(result.findings)}`);

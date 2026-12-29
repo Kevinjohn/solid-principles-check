@@ -1,8 +1,3 @@
-/**
- * Composition root for solid-principles-check.
- * Wires default adapters, rules, reporters, and the Layer 2 review engine into the pure core runner.
- */
-
 import { AdapterRegistry } from './adapters/registry.mjs';
 import { tsJsAdapter } from './adapters/ts-js/index.mjs';
 import { DEFAULT_CONFIG, loadConfig, mergeConfig } from './core/config.mjs';
@@ -11,10 +6,7 @@ import { filterCheckResult, parsePrincipleFilter, parseTierFilter, parseTopLimit
 import { RULE_CATALOG } from './core/ir.mjs';
 import { runSolidCheck } from './core/runner.mjs';
 import { formatReport, STICKY_COMMENT_MARKER } from './reporters/index.mjs';
-import { buildSkippedLlmResult, loadDefaultRubrics, runTwoPassReview } from './review/engine.mjs';
-import { createLlmClient, extractJsonObject, resolveProviderConfig } from './review/providers.mjs';
 import { DEFAULT_RULES } from './rules/index.mjs';
-import { computeCallerRoleClusters } from './rules/isp.mjs';
 
 export function createDefaultRegistry() {
   return new AdapterRegistry().register(tsJsAdapter);
@@ -27,84 +19,35 @@ export async function checkSolid(options = {}) {
     repoRoot: options.repoRoot ?? process.cwd(),
     diffSpec: options.diffSpec ?? null,
     scanAll: Boolean(options.scanAll),
+    compilerInputsPath: options.compilerInputsPath,
     configPath: options.configPath ?? null,
     failOnOverride: options.failOn,
     includePrepareContext: Boolean(options.includePrepareContext),
+    prepareContextRequest: options.prepareContextRequest,
+    evaluatedAt: options.evaluatedAt,
+    baseEvaluatedAt: options.baseEvaluatedAt,
     registry,
     rules,
-  });
-}
-
-export async function reviewSolid(options = {}) {
-  const baseResult = await checkSolid({
-    ...options,
-    includePrepareContext: true,
-  });
-
-  const forceLlm = Boolean(options.forceLlm);
-  const mode = baseResult.prepareContext?.recommendedReviewMode ?? 'single-pass';
-  if (!forceLlm && mode === 'skip-clean') {
-    return buildSkippedLlmResult(baseResult, {
-      provider: options.llmClient?.provider ?? options.provider ?? 'auto',
-      model: options.llmClient?.model ?? options.model ?? null,
-      reason: 'skip-clean',
-    });
-  }
-
-  let llmClient = options.llmClient ?? null;
-  if (!llmClient) {
-    try {
-      const providerConfig = resolveProviderConfig({
-        provider: options.provider ?? 'auto',
-        model: options.model ?? null,
-        apiKey: options.apiKey ?? null,
-        baseUrl: options.baseUrl ?? null,
-      });
-      llmClient = createLlmClient(providerConfig, options.fetchImpl);
-    } catch (error) {
-      if (options.allowMissingKey && /No LLM provider configured|Missing API key/i.test(error.message)) {
-        return buildSkippedLlmResult(baseResult, {
-          provider: options.provider ?? 'auto',
-          model: options.model ?? null,
-          reason: 'missing-api-key',
-        });
-      }
-      throw error;
-    }
-  }
-
-  const rubricsText = options.rubricsText ?? (await loadDefaultRubrics());
-  return runTwoPassReview({
-    baseResult,
-    llmClient,
-    rubricsText,
-    force: forceLlm,
+    reuseIdenticalSnapshots: options.registry === undefined && options.rules === undefined,
   });
 }
 
 export {
   AdapterRegistry,
-  buildSkippedLlmResult,
-  computeCallerRoleClusters,
-  createLlmClient,
   DEFAULT_CONFIG,
   DEFAULT_RULES,
   explainRule,
-  extractJsonObject,
   filterCheckResult,
   formatReport,
   formatRuleExplanation,
   loadConfig,
-  loadDefaultRubrics,
   mergeConfig,
   parsePrincipleFilter,
   parseTierFilter,
   parseTopLimit,
   renderRulesMarkdown,
-  resolveProviderConfig,
   RULE_CATALOG,
   ruleDocUrl,
-  runTwoPassReview,
   STICKY_COMMENT_MARKER,
   tsJsAdapter,
 };

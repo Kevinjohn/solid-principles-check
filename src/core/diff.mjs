@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import {
   getGitRoot,
+  getTreeBlobsAtRef,
   isShallowRepo,
   listFilesAtRef,
   listGitVisibleFiles,
@@ -44,16 +46,19 @@ export async function listRepoFiles(rootDir, ignorePatterns = [], targetPrefix =
 
 async function filterExistingFiles(rootDir, relPaths) {
   const existing = [];
-  await Promise.all(
-    relPaths.map(async (relPath) => {
+  let cursor = 0;
+  async function worker() {
+    while (cursor < relPaths.length) {
+      const relPath = relPaths[cursor++];
       try {
         const st = await fs.lstat(path.join(rootDir, relPath));
         if (st.isFile()) existing.push(relPath);
-      } catch {
-        // Deleted in working tree while still in index.
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw new Error(`Failed to inspect worktree file ${relPath}: ${error.message}`);
       }
-    }),
-  );
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(32, relPaths.length) }, worker));
   existing.sort();
   return existing;
 }
@@ -63,6 +68,7 @@ export function parseNameStatusZ(raw) {
   const changedFiles = [];
   const deletedFiles = [];
   const renameMap = new Map();
+  const changes = [];
 
   let i = 0;
   while (i < tokens.length) {
@@ -81,6 +87,7 @@ export function parseNameStatusZ(raw) {
         if (status.startsWith('R') && oldPath) {
           renameMap.set(newPath, oldPath);
         }
+        changes.push({ status, oldPath, newPath, diffPath: newPath });
       }
       continue;
     }
@@ -91,12 +98,14 @@ export function parseNameStatusZ(raw) {
 
     if (status === 'D') {
       deletedFiles.push(filePath);
+      changes.push({ status, oldPath: filePath, newPath: null, diffPath: filePath });
     } else {
       changedFiles.push(filePath);
+      changes.push({ status, oldPath: null, newPath: filePath, diffPath: filePath });
     }
   }
 
-  return { changedFiles, deletedFiles, renameMap };
+  return { changedFiles, deletedFiles, renameMap, changes };
 }
 
 export function parseUnifiedZeroDiff(diffText) {
@@ -150,10 +159,12 @@ function parseDiffSpec(diffSpec, gitRoot) {
     return { baseRef: base, headRef: 'HEAD', threeDot: true };
   }
   if (diffSpec.includes('...')) {
+    if ((diffSpec.match(/\.\.\./g) ?? []).length !== 1) throw new Error(`Invalid diff range "${diffSpec}". Expected one base...head range.`);
     const [base, head] = diffSpec.split('...');
     return { baseRef: validateRefName(base), headRef: validateRefName(head || 'HEAD'), threeDot: true };
   }
   if (diffSpec.includes('..')) {
+    if ((diffSpec.match(/\.\./g) ?? []).length !== 1) throw new Error(`Invalid diff range "${diffSpec}". Expected one base..head range.`);
     const [base, head] = diffSpec.split('..');
     return { baseRef: validateRefName(base), headRef: validateRefName(head || 'HEAD'), threeDot: false };
   }
@@ -175,24 +186,74 @@ function filterRenameMap(rawRenames, allFileSet) {
   return renameMap;
 }
 
-function collectDiffMetadata(gitRoot, diffArgs, targetPrefix) {
+function readDiffHunks(gitRoot, diffArgs, changedPaths) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', [
+      '-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ...diffArgs,
+      ...(changedPaths.pathspecArgs ?? []),
+    ], { cwd: gitRoot, stdio: ['ignore', 'pipe', 'pipe'] });
+    const changedLinesByFile = new Map();
+    let pathIndex = -1;
+    let currentFile = null;
+    let previousHeader = null;
+    let carry = '';
+    let stderr = '';
+    const maxHeaderBytes = 8192;
+    const consumeLine = (line) => {
+      if (line.startsWith('diff --git ')) {
+        // A typechange is one name-status entry but Git emits separate
+        // deletion and creation patches with the same header.
+        if (changedPaths.changes[pathIndex]?.status === 'T' && line === previousHeader) return;
+        pathIndex += 1;
+        previousHeader = line;
+        currentFile = changedPaths.changes[pathIndex]?.diffPath ?? null;
+        if (currentFile && !changedLinesByFile.has(currentFile)) changedLinesByFile.set(currentFile, []);
+        return;
+      }
+      if (!currentFile || !line.startsWith('@@ ')) return;
+      const match = /\+(\d+)(?:,(\d+))?/.exec(line);
+      if (!match) return;
+      const start = Number(match[1]);
+      const count = match[2] === undefined ? 1 : Number(match[2]);
+      if (count > 0) changedLinesByFile.get(currentFile).push({ start, end: start + count - 1 });
+    };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      carry += chunk;
+      let end = carry.indexOf('\n');
+      while (end !== -1) {
+        consumeLine(carry.slice(0, end).replace(/\r$/, ''));
+        carry = carry.slice(end + 1);
+        end = carry.indexOf('\n');
+      }
+      if (carry.length > maxHeaderBytes) carry = carry.slice(0, maxHeaderBytes);
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 65536) stderr += chunk.toString('utf8').slice(0, 65536 - stderr.length);
+    });
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (carry) consumeLine(carry.replace(/\r$/, ''));
+      if (code !== 0) {
+        reject(new Error(`git diff failed${signal ? ` (${signal})` : ''}: ${stderr.trim() || `exit ${code}`}`));
+      } else {
+        resolve(changedLinesByFile);
+      }
+    });
+  });
+}
+
+async function collectDiffMetadata(gitRoot, diffArgs, targetPrefix) {
   const pathspecArgs = targetPrefix ? ['--', targetPrefix.slice(0, -1)] : [];
   const nameStatusRaw = runGit(gitRoot, ['diff', '--name-status', '-M', '-z', ...diffArgs, ...pathspecArgs], {
     allowFailure: false,
   });
-  const patchRaw = runGit(
-    gitRoot,
-    ['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '-M', ...diffArgs, ...pathspecArgs],
-    { allowFailure: false },
-  );
-  return {
-    ...parseNameStatusZ(nameStatusRaw),
-    changedLinesByFile: parseUnifiedZeroDiff(patchRaw),
-    pathspecArgs,
-  };
+  const parsed = parseNameStatusZ(nameStatusRaw);
+  const changedLinesByFile = await readDiffHunks(gitRoot, diffArgs, { ...parsed, pathspecArgs });
+  return { ...parsed, changedLinesByFile, pathspecArgs };
 }
 
-function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatterns }) {
+async function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatterns }) {
   const parsed = parseDiffSpec(diffSpec, gitRoot);
   const rawBaseCommit = verifyCommitRef(gitRoot, parsed.baseRef);
   const headCommit = verifyCommitRef(gitRoot, parsed.headRef);
@@ -210,8 +271,9 @@ function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatte
   }
 
   const diffArgs = [baseCommit, headCommit];
-  const meta = collectDiffMetadata(gitRoot, diffArgs, targetPrefix);
-  const allFiles = listFilesAtRef(gitRoot, headCommit, ignorePatterns, targetPrefix);
+  const meta = await collectDiffMetadata(gitRoot, diffArgs, targetPrefix);
+  const headTree = getTreeBlobsAtRef(gitRoot, headCommit, targetPrefix);
+  const allFiles = listFilesAtRef(gitRoot, headCommit, ignorePatterns, targetPrefix, headTree);
   const allFileSet = new Set(allFiles);
 
   const changedFiles = [...new Set(meta.changedFiles)]
@@ -226,10 +288,13 @@ function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatte
     gitRoot,
     rootForFiles: gitRoot,
     targetPrefix,
+    requestedBaseRef: diffSpec === 'auto' ? 'auto' : parsed.baseRef,
+    comparison: parsed.threeDot ? 'merge-base' : 'direct',
     baseRef: parsed.baseRef,
     headRef: parsed.headRef,
     baseCommit,
     headCommit,
+    headTree,
     gitDiffArgs: diffArgs,
     allFiles,
     changedFiles,
@@ -241,7 +306,13 @@ function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignorePatte
 }
 
 async function resolveWorktreeDiffScope({ gitRoot, targetPrefix, ignorePatterns }) {
-  const headCommitCheck = runGit(gitRoot, ['rev-parse', '--verify', 'HEAD'], { allowFailure: true });
+  let headCommitCheck;
+  try {
+    headCommitCheck = runGit(gitRoot, ['rev-parse', '--verify', '--end-of-options', 'HEAD']);
+  } catch (error) {
+    if (!/Needed a single revision/i.test(error.message)) throw error;
+    headCommitCheck = null;
+  }
   const allFiles = await filterExistingFiles(gitRoot, listGitVisibleFiles(gitRoot, ignorePatterns, targetPrefix));
   const allFileSet = new Set(allFiles);
 
@@ -250,7 +321,7 @@ async function resolveWorktreeDiffScope({ gitRoot, targetPrefix, ignorePatterns 
   }
 
   const baseCommit = headCommitCheck.trim();
-  const meta = collectDiffMetadata(gitRoot, [baseCommit], targetPrefix);
+  const meta = await collectDiffMetadata(gitRoot, [baseCommit], targetPrefix);
 
   const untrackedRaw = runGit(gitRoot, ['ls-files', '--others', '--exclude-standard', '-z', ...meta.pathspecArgs], {
     allowFailure: false,
@@ -310,26 +381,16 @@ function buildFullScanScope({ gitRoot, rootForFiles, targetPrefix, allFiles }) {
   };
 }
 
-export function getDiffExcerpt(scope, relPath, maxLines = 120) {
-  if (scope.mode !== 'diff' || !scope.gitDiffArgs || !scope.gitRoot) return null;
-  const out = runGit(
-    scope.gitRoot,
-    ['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--unified=3', ...scope.gitDiffArgs, '--', relPath],
-    { allowFailure: true },
-  );
-  if (!out) return null;
-  const lines = out.split(/\r?\n/);
-  if (lines.length <= maxLines) return out;
-  return `${lines.slice(0, maxLines).join('\n')}\n... [truncated ${lines.length - maxLines} lines]`;
-}
-
-export async function resolveScope({ repoRoot, diffSpec = null, scanAll = false, ignorePatterns = [] }) {
+export async function resolveScope({ repoRoot, diffSpec = null, scanAll = false, ignorePatterns = [], knownGitRoot }) {
   const resolvedTarget = await fs.realpath(path.resolve(repoRoot));
-  const rawGitRoot = getGitRoot(resolvedTarget);
+  const rawGitRoot = knownGitRoot === undefined ? getGitRoot(resolvedTarget) : knownGitRoot;
   const gitRoot = rawGitRoot ? await fs.realpath(rawGitRoot) : null;
 
   if (diffSpec && !gitRoot) {
     throw new Error(`--diff "${diffSpec}" requires a Git repository, but "${resolvedTarget}" is not inside a Git work tree.`);
+  }
+  if (!gitRoot && !scanAll) {
+    throw new Error(`"${resolvedTarget}" is not inside a Git repository. Pass --all to explicitly scan this directory.`);
   }
 
   const rawTargetRel = gitRoot ? normalizePath(path.relative(gitRoot, resolvedTarget)) : '';

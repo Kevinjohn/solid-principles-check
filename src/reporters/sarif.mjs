@@ -1,13 +1,14 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { ruleDocUrl } from '../core/explain.mjs';
 import { RULE_CATALOG } from '../core/ir.mjs';
 
 const PKG_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-    return typeof pkg.version === 'string' ? pkg.version : '0.1.0';
+    return typeof pkg.version === 'string' ? pkg.version : 'unknown';
   } catch {
-    return '0.1.0';
+    return 'unknown';
   }
 })();
 
@@ -18,14 +19,14 @@ function mapSarifLevel(tier) {
 }
 
 export function encodeArtifactUri(relPath) {
-  return String(relPath)
-    .replaceAll('\\', '/')
+  return (path.sep === '\\' ? String(relPath).replaceAll('\\', '/') : String(relPath))
     .split('/')
     .map((segment) => encodeURIComponent(segment))
     .join('/');
 }
 
-export function formatSarifReport(result, toolVersion = PKG_VERSION) {
+export function formatSarifReport(result, options = {}) {
+  const toolVersion = typeof options === 'string' ? options : PKG_VERSION;
   const rules = Object.values(RULE_CATALOG).map((meta) => ({
     id: meta.id,
     name: meta.title.replace(/[^A-Za-z0-9]/g, ''),
@@ -41,10 +42,6 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
   }));
 
   const results = result.findings.map((finding) => {
-    const rawLine = Number(finding.line);
-    const startLine = Number.isFinite(rawLine) ? Math.max(1, Math.trunc(rawLine)) : 1;
-    const rawEnd = Number(finding.endLine);
-    const endLine = Number.isFinite(rawEnd) ? Math.max(startLine, Math.trunc(rawEnd)) : startLine;
     const textParts = [finding.message];
     if (finding.minimalRefactor) {
       textParts.push(`Suggestion: ${finding.minimalRefactor}`);
@@ -56,7 +53,7 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
       partialFingerprints: {
         'solidPrinciplesCheck/v1': finding.id,
       },
-      locations: [
+      locations: typeof finding.file === 'string' && finding.file.length > 0 && Number.isInteger(finding.line) && finding.line > 0 ? [
         {
           physicalLocation: {
             artifactLocation: {
@@ -64,17 +61,15 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
               uriBaseId: '%SRCROOT%',
             },
             region: {
-              startLine,
-              endLine,
+              startLine: finding.line,
+              ...(Number.isInteger(finding.endLine) && finding.endLine >= finding.line ? { endLine: finding.endLine } : {}),
             },
           },
         },
-      ],
+      ] : [],
       properties: {
         principle: finding.principle,
         tier: finding.tier,
-        source: finding.source ?? 'mechanical',
-        verdict: finding.verdict ?? 'mechanical',
         delta: finding.delta,
         symbol: finding.symbol,
       },
@@ -100,6 +95,14 @@ export function formatSarifReport(result, toolVersion = PKG_VERSION) {
           },
         },
         results,
+        properties: {
+          analysisStatus: result.analysisStatus ?? 'unknown',
+          exitCode: result.exitCode ?? null,
+          shouldFail: result.shouldFail ?? null,
+          coverage: result.coverage ?? null,
+          comparison: result.diff ?? null,
+          policyImpacts: result.policyImpacts ?? [],
+        },
       },
     ],
   };

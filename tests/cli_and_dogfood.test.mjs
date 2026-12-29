@@ -9,14 +9,10 @@ const CLI_BIN = path.join(REPO_ROOT, 'bin/solid-principles-check.mjs');
 
 test('CLI rules command prints built-in SOLID rule catalog', () => {
   const out = execFileSync(process.execPath, [CLI_BIN, 'rules'], { encoding: 'utf8' });
-  assert.ok(out.includes('SOLID-S01'));
-  assert.ok(out.includes('SOLID-O02'));
-  assert.ok(out.includes('SOLID-L01'));
-  assert.ok(out.includes('SOLID-I01'));
-  assert.ok(out.includes('SOLID-D02'));
+  assert.deepEqual(out.match(/SOLID-[SOLDI]\d{2}/g), ['SOLID-S04', 'SOLID-L01', 'SOLID-L02', 'SOLID-D01', 'SOLID-D02']);
 });
 
-test('Dogfood: solid-principles-check passes its own check with zero laws or rules', () => {
+test('Dogfood: solid-principles-check passes its own check with zero active findings or departures', () => {
   const out = execFileSync(
     process.execPath,
     [CLI_BIN, 'check', '--target', REPO_ROOT, '--all', '--format', 'json', '--fail-on', 'warning'],
@@ -25,5 +21,7 @@ test('Dogfood: solid-principles-check passes its own check with zero laws or rul
   const report = JSON.parse(out);
   assert.equal(report.summary.laws, 0, `Unexpected law findings on self: ${JSON.stringify(report.findings)}`);
   assert.equal(report.summary.rules, 0, `Unexpected rule findings on self: ${JSON.stringify(report.findings)}`);
+  assert.equal(report.summary.signals, 0);
+  assert.equal(report.summary.suppressed, 0);
   assert.equal(report.shouldFail, false);
 });

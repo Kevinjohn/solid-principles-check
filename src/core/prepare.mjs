@@ -1,9 +1,11 @@
-import { getDiffExcerpt } from './diff.mjs';
+import { isTestFilePath } from './ir.mjs';
+import { buildReviewExpansion } from './context_expansion.mjs';
 
 const NON_CODE_FILE_RE =
   /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|ini|cfg|env|patch|diff|map|log|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv|lock|snap)$|(?:^|\/)(?:\.env(?:\.[^/]+)?|\.gitignore|\.prettierignore|\.eslintignore|\.gitleaksignore|\.gitattributes|\.npmrc|\.nvmrc|LICENSE|Makefile|Dockerfile)$/i;
+const SOURCE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 
-function partitionUnsupportedFiles(unsupportedChangedFiles) {
+export function partitionUnsupportedFiles(unsupportedChangedFiles = []) {
   const nonCodeChangedFiles = [];
   const unsupportedCodeFiles = [];
   for (const relPath of unsupportedChangedFiles) {
@@ -16,95 +18,230 @@ function partitionUnsupportedFiles(unsupportedChangedFiles) {
   return { nonCodeChangedFiles, unsupportedCodeFiles };
 }
 
-function buildFileContextEntry(relPath, fileIR, scope) {
-  const seenImports = new Set();
-  const uniqueImports = [];
-  for (const imp of fileIR?.imports ?? []) {
-    const key = `${imp.specifier}::${imp.isTypeOnly ? 'type' : 'val'}`;
-    if (seenImports.has(key)) continue;
-    seenImports.add(key);
-    uniqueImports.push({
-      specifier: imp.specifier,
-      resolvedPath: imp.resolvedPath,
-      isTypeOnly: imp.isTypeOnly,
-      concernBucket: imp.concernBucket,
-    });
+const MAX_STRUCTURAL_ITEMS = 60;
+const MAX_MEMBER_ITEMS = 32;
+
+function buildFileContextEntry(relPath, fileIR, scope, excerpt) {
+  const structuralOmissions = {};
+  const visible = new Set(excerpt.sourceLines.map(({ line }) => line));
+  const visibleText = excerpt.sourceLines.map(({ text }) => text).join('\n');
+  const identifier = value => typeof value === 'string' &&
+    (['<default>', '<module>'].includes(value) ||
+      (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(value) && value.split('.').every(part => visibleText.includes(part)))) ? value : null;
+  const bounded = (items, limit, key, project) => {
+    const values = Array.isArray(items) ? items : [];
+    if (values.length > limit) structuralOmissions[key] = (structuralOmissions[key] ?? 0) + values.length - limit;
+    return values.slice(0, limit).map(project);
+  };
+  const selected = (items, predicate, key) => {
+    const values = Array.isArray(items) ? items : [];
+    const kept = values.filter(predicate);
+    if (kept.length < values.length) structuralOmissions[key] = (structuralOmissions[key] ?? 0) + values.length - kept.length;
+    return kept;
+  };
+  const names = (items, key) => bounded(selected(items, value => identifier(value) && visibleText.includes(value), key),
+    MAX_MEMBER_ITEMS, key, value => value);
+  const imports = bounded(selected(fileIR.imports, imp => visible.has(imp.line) &&
+    typeof imp.specifier === 'string' && imp.specifier.length <= 512 && visibleText.includes(imp.specifier), 'imports'),
+  MAX_STRUCTURAL_ITEMS, 'imports', imp => ({
+    specifier: imp.specifier,
+    line: imp.line,
+    resolvedPath: imp.resolvedPath?.startsWith(scope.targetPrefix) ? imp.resolvedPath : null,
+    outsideTarget: Boolean(imp.resolvedPath && !imp.resolvedPath.startsWith(scope.targetPrefix)),
+    isTypeOnly: imp.isTypeOnly,
+    isExternal: imp.isExternal,
+    externalPackage: imp.externalPackage,
+    hasRuntimeUse: imp.hasRuntimeUse,
+  }));
+  const constructions = [];
+  const constructionKeys = new Set();
+  const addConstruction = (owner, instance) => {
+    if (!visible.has(instance.line)) {
+      structuralOmissions.constructions = (structuralOmissions.constructions ?? 0) + 1;
+      return;
+    }
+    const key = `${instance.line}:${instance.targetName}`;
+    if (constructionKeys.has(key)) return;
+    constructionKeys.add(key);
+    constructions.push({ owner: identifier(owner), line: instance.line, targetName: identifier(instance.targetName) });
+  };
+  for (const fn of fileIR.functions ?? []) {
+    for (const instance of fn.instantiations ?? []) addConstruction(fn.name, instance);
   }
+  for (const cls of fileIR.classes ?? []) {
+    for (const instance of cls.instantiations ?? []) addConstruction(`${cls.name}.${instance.inMethod}`, instance);
+  }
+  const classes = bounded(selected(fileIR.classes, c => visible.has(c.line), 'classes'), MAX_STRUCTURAL_ITEMS, 'classes', c => ({
+    name: identifier(c.name), line: c.line, endLine: c.endLine, extendsName: identifier(c.extendsName),
+    implementsNames: names(c.implementsNames, 'classImplements'),
+    fields: names(c.fields, 'classFields'),
+    methods: bounded(selected(c.methods, m => visible.has(m.line), 'classMethods'), MAX_MEMBER_ITEMS, 'classMethods',
+      m => ({ name: identifier(m.name), line: m.line, endLine: m.endLine })),
+    contracts: bounded(c.contractEvidence?.targets, MAX_MEMBER_ITEMS, 'classContracts', target => ({
+      name: identifier(target.name), resolved: target.resolved,
+      file: target.file?.startsWith(scope.targetPrefix) ? target.file : null, line: target.line ?? null,
+      members: bounded(selected(target.members, member => member.file === relPath && visible.has(member.line), 'contractMembers'),
+      MAX_MEMBER_ITEMS, 'contractMembers', member => ({
+        name: identifier(member.name), optional: member.optional, callable: member.callable,
+        file: member.file?.startsWith(scope.targetPrefix) ? member.file : null, line: member.line ?? null,
+      })),
+    })),
+  }));
+  const interfaces = bounded(selected(fileIR.interfaces, i => visible.has(i.line), 'interfaces'), MAX_STRUCTURAL_ITEMS, 'interfaces', i => ({
+    name: identifier(i.name), line: i.line, endLine: i.endLine,
+    extendsNames: names(i.extendsNames, 'interfaceExtends'),
+    methods: names(i.methods, 'interfaceMethods'), properties: names(i.properties, 'interfaceProperties'),
+  }));
+  const functions = bounded(selected(fileIR.functions, fn => visible.has(fn.line), 'functions'), MAX_STRUCTURAL_ITEMS, 'functions', fn => ({
+    name: identifier(fn.name), line: fn.line, endLine: fn.endLine, isExported: fn.isExported,
+    isMethod: fn.isMethod, isConstructor: fn.isConstructor,
+    params: bounded(fn.params, MAX_MEMBER_ITEMS, 'functionParams', p => ({ name: identifier(p.name), typeName: identifier(p.typeName) })),
+    importedUsed: names(fn.importedUsed, 'functionImports'),
+  }));
 
   return {
     language: fileIR?.language ?? 'unsupported',
     adapter: fileIR?.adapter ?? 'none',
     renamedFrom: scope.renameMap.get(relPath) ?? null,
     codeLines: fileIR?.codeLines ?? 0,
-    classes: (fileIR?.classes ?? []).map((c) => ({
-      name: c.name,
-      line: c.line,
-      extendsName: c.extendsName,
-      implementsNames: c.implementsNames,
-      methodCount: c.methods.length,
-      fieldCount: c.fields.length,
-    })),
-    interfaces: (fileIR?.interfaces ?? []).map((i) => ({
-      name: i.name,
-      line: i.line,
-      methodCount: i.methods.length,
-      propertyCount: i.properties.length,
-    })),
-    functions: (fileIR?.functions ?? [])
-      .filter((fn) => !fn.name.includes('.'))
-      .map((fn) => ({ name: fn.name, line: fn.line })),
-    imports: uniqueImports,
-    diffExcerpt: getDiffExcerpt(scope, relPath),
+    classes, interfaces, functions,
+    imports,
+    constructions: bounded(constructions, MAX_STRUCTURAL_ITEMS, 'constructions', value => value),
+    structuralOmissions,
+    ...excerpt,
   };
 }
 
-function groupSubsystems(files) {
-  const subsystems = {};
+// The diff is head-only. Context lines retain their coordinates and only actual
+// added lines receive a plus sign. No command reads a different checkout.
+function excerptFor(text, sourceKind, hunks, findings, fileIR) {
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  const wanted = new Set();
+  const include = (start, end) => {
+    for (let n = Math.max(1, start); n <= Math.min(lines.length, end); n++) wanted.add(n);
+  };
+  const isChanged = line => sourceKind === 'changed' && hunks.some(({ start, end }) => line >= start && line <= end);
+  // Reserve finding anchors before spending the excerpt budget in any mode.
+  for (const item of findings) include(item.line, item.line);
+  if (sourceKind === 'snapshot' || (sourceKind === 'changed' && !hunks.length)) {
+    include(1, lines.length);
+  } else {
+    if (sourceKind === 'changed') for (const { start, end } of hunks) include(start, end);
+    const overlaps = item => {
+      const end = item.endLine ?? item.line;
+      return (sourceKind === 'changed' && hunks.some(range => range.start <= end && range.end >= item.line)) ||
+        findings.some(finding => finding.line >= item.line && finding.line <= end);
+    };
+    const functions = (fileIR.functions ?? []).filter(overlaps);
+    for (const item of [...(fileIR.classes ?? []), ...(fileIR.interfaces ?? []), ...functions].filter(overlaps)) {
+      include(item.line, item.line);
+    }
+    const bindings = new Set(functions.flatMap(fn => fn.importedUsed ?? []));
+    for (const imp of fileIR.imports ?? []) {
+      if ((imp.bindings ?? []).some(binding => bindings.has(binding))) include(imp.line, imp.line);
+    }
+    for (const { start, end } of hunks) include(start - 3, end + 3);
+    for (const item of findings) include(item.line - 3, item.line + 3);
+  }
+
+  let available = 3500;
+  const sourceLines = [];
+  for (const line of wanted) {
+    const value = lines[line - 1];
+    if (sourceLines.length >= 120) break;
+    if (value.length + 2 > available) continue;
+    available -= value.length + 2;
+    sourceLines.push({line, text: value});
+  }
+  sourceLines.sort((a,b) => a.line - b.line);
+  const excerpt = [];
+  let previous = -1;
+  for (const {line, text} of sourceLines) {
+    if (previous !== line - 1) excerpt.push('@@ +' + line + ' @@');
+    excerpt.push((isChanged(line) ? '+' : ' ') + text);
+    previous = line;
+  }
+  const supplied = new Set(sourceLines.map(entry => entry.line));
+  const omittedRanges = [];
+  for (const line of [...wanted].filter(n => !supplied.has(n)).sort((a,b) => a - b)) {
+    const previousRange = omittedRanges.at(-1);
+    if (previousRange?.end === line - 1) previousRange.end = line;
+    else omittedRanges.push({ start: line, end: line });
+  }
+  return {
+    sourceKind, side: 'head', sourceLines, omittedRanges: omittedRanges.slice(0, 120), diffExcerpt: excerpt.join('\n'),
+    omittedRangeCount: Math.max(0, omittedRanges.length - 120),
+    changeRanges: sourceKind === 'changed' ? hunks.slice(0, MAX_STRUCTURAL_ITEMS).map(({ start, end }) => ({ start, end })) : [],
+    omittedChangeRanges: sourceKind === 'changed' ? Math.max(0, hunks.length - MAX_STRUCTURAL_ITEMS) : 0,
+    omittedLines: wanted.size - sourceLines.length,
+  };
+}
+
+export function groupSubsystems(files) {
+  const subsystems = Object.create(null);
   for (const relPath of files) {
     const parts = relPath.split('/');
-    const bucket = parts.length >= 3 ? `${parts[0]}/${parts[1]}` : parts[0] || 'root';
-    if (!subsystems[bucket]) subsystems[bucket] = [];
-    subsystems[bucket].push(relPath);
+    const bucket = parts.length >= 3 ? parts.slice(0, 2).join('/') : parts.length === 2 ? parts[0] : '.';
+    (subsystems[bucket] ??= []).push(relPath);
   }
   return subsystems;
 }
 
-export function buildPrepareContext({ scope, headIR, unsupportedChangedFiles, summary }) {
+export function buildPrepareContext({ scope, headIR, headSources, unsupportedChangedFiles, findings = [], analysisStatus,
+  policy, compilerInputs, contextRequest }) {
   const { nonCodeChangedFiles, unsupportedCodeFiles } = partitionUnsupportedFiles(unsupportedChangedFiles);
-  const nonCodeSet = new Set(nonCodeChangedFiles);
-
-  const changedContext = {};
-  for (const relPath of scope.changedFiles) {
-    if (nonCodeSet.has(relPath)) continue;
-    changedContext[relPath] = buildFileContextEntry(relPath, headIR.byPath.get(relPath), scope);
+  const changed = new Set(scope.mode === 'all' ? scope.allFiles : scope.changedFiles);
+  const byFile = new Map();
+  for (const item of findings) {
+    if (!item.file.startsWith(scope.targetPrefix)) continue;
+    if (!byFile.has(item.file)) byFile.set(item.file, []);
+    byFile.get(item.file).push(item);
   }
-
-  const changedProductionCodeFiles = scope.changedFiles.filter((relPath) => {
-    if (nonCodeSet.has(relPath)) return false;
-    const ir = headIR.byPath.get(relPath);
-    return ir ? !ir.isTest && !ir.isGenerated : true;
-  });
-
-  const hasFindingsOrSignals = summary.signals > 0 || summary.laws > 0 || summary.rules > 0;
-  const prodCodeCount = changedProductionCodeFiles.length;
-
-  let recommendedReviewMode = 'single-pass';
-  if (!hasFindingsOrSignals && prodCodeCount <= 5 && unsupportedCodeFiles.length === 0) {
-    recommendedReviewMode = 'skip-clean';
-  } else if (prodCodeCount > 15) {
-    recommendedReviewMode = 'sharded-by-subsystem';
+  const changedContext = Object.create(null);
+  const omittedFiles = findings.filter(item => !item.file.startsWith(scope.targetPrefix))
+    .map(item => ({file: item.file, reason: 'outside-target'}));
+  for (const file of scope.deletedFiles) {
+    if (file.startsWith(scope.targetPrefix) && SOURCE_FILE_RE.test(file) && !isTestFilePath(file)) {
+      omittedFiles.push({ file, reason: 'deleted-source-unavailable' });
+    }
   }
-
+  const production = [];
+  for (const file of new Set([...byFile.keys(), ...changed])) {
+    if (!file.startsWith(scope.targetPrefix)) continue;
+    const ir = headIR.byPath.get(file);
+    if (!ir || ir.isTest || ir.isGenerated || !headSources.has(file)) {
+      if (byFile.has(file) || (changed.has(file) && !ir && SOURCE_FILE_RE.test(file) && !isTestFilePath(file))) {
+        omittedFiles.push({file, reason: 'source-unavailable'});
+      }
+      continue;
+    }
+    if (changed.has(file)) production.push(file);
+    const hunks = scope.changedLinesByFile.get(file) ?? [];
+    const sourceKind = !changed.has(file) ? 'affected' : scope.mode === 'all' ? 'snapshot' : 'changed';
+    const excerpt = excerptFor(headSources.get(file), sourceKind, hunks, byFile.get(file) ?? [], ir);
+    if (!excerpt.sourceLines.length) {
+      omittedFiles.push({file, reason: excerpt.omittedLines ? 'line-budget' : 'empty-source'});
+      continue;
+    }
+    changedContext[file] = buildFileContextEntry(file, ir, scope, excerpt);
+  }
+  const contextPaths = Object.keys(changedContext);
+  const recommendedReviewMode = analysisStatus === 'incomplete' ? 'skip-incomplete'
+    : analysisStatus === 'unsupported' ? 'skip-unsupported'
+    : !contextPaths.length && omittedFiles.length ? 'skip-no-source'
+    : !production.length && !byFile.size ? 'skip-clean'
+    : contextPaths.length > 15 ? 'sharded-by-subsystem' : 'single-pass';
   return {
+    schemaVersion: '1.0',
+    ...buildReviewExpansion({ scope, headIR, headSources, production, policy, compilerInputs,
+      request: contextRequest, analysisStatus }),
     recommendedReviewMode,
-    changedProductionCodeCount: prodCodeCount,
-    unsupportedCodeFiles,
-    nonCodeChangedFiles,
+    changedProductionCodeCount: production.length,
+    unsupportedCodeFiles, nonCodeChangedFiles, omittedFiles,
     deletedFiles: scope.deletedFiles,
     renamedFiles: Object.fromEntries(scope.renameMap.entries()),
-    ...(recommendedReviewMode === 'sharded-by-subsystem'
-      ? { subsystems: groupSubsystems(changedProductionCodeFiles) }
-      : {}),
+    ...(contextPaths.length > 15 ? {subsystems: groupSubsystems(contextPaths)} : {}),
     changedContext,
   };
 }

@@ -1,7 +1,7 @@
 {
   "name": "solid-principles-check",
   "version": "0.5.0",
-  "description": "SOLID principles PR checker for TypeScript & JavaScript combining deterministic AST/graph analysis, SARIF/PR reporting, and optional hostile-verified Layer 2 AI review.",
+  "description": "Deterministic SOLID checks for TypeScript and JavaScript with Git comparisons, SARIF reports and a portable pull request review skill.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -20,7 +20,7 @@
     "scripts/",
     "skills/",
     "src/",
-    "package-lock.json",
+    "pnpm-lock.yaml",
     "LICENSE",
     "README.md"
   ],
@@ -49,6 +49,7 @@
     "url": "https://github.com/Kevinjohn/solid-principles-check/issues"
   },
   "dependencies": {
-    "typescript": "^5.8.3"
-  }
+    "typescript": "6.0.3"
+  },
+  "packageManager": "pnpm@10.21.0"
 }
