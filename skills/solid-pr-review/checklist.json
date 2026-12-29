@@ -1,0 +1,155 @@
+[
+  {
+    "id": "SOLID-S04",
+    "kind": "mechanical",
+    "title": "Oversized complex function or method",
+    "criterion": "Both configured code-line and cyclomatic-complexity thresholds are met.",
+    "appliesWhen": "A supported function or method has measurable source.",
+    "evidence": "Report measured lines, complexity and thresholds.",
+    "exclusions": "The signal alone does not establish a design defect."
+  },
+  {
+    "id": "SOLID-L01",
+    "kind": "mechanical",
+    "title": "Unconditional refusal of a required operation",
+    "criterion": "An implementation unconditionally refuses a resolved required contract operation.",
+    "appliesWhen": "The contract and implementation resolve and the operation is required.",
+    "evidence": "Identify the contract, implementation and unconditional refusal.",
+    "exclusions": "Optional or unresolved operations do not establish this finding."
+  },
+  {
+    "id": "SOLID-L02",
+    "kind": "mechanical",
+    "title": "Suppressed override signature mismatch",
+    "criterion": "Removing a suppression exposes a compiler-confirmed override signature mismatch.",
+    "appliesWhen": "A supported suppression applies to an override and compiler evidence confirms the mismatch.",
+    "evidence": "Identify the override, suppression and compiler diagnostic.",
+    "exclusions": "A suppression alone is insufficient."
+  },
+  {
+    "id": "SOLID-D01",
+    "kind": "mechanical",
+    "title": "Circular runtime dependency",
+    "criterion": "Resolved eager runtime dependencies form a directed cycle.",
+    "appliesWhen": "Runtime module edges can be resolved.",
+    "evidence": "Report the cycle and its import edges.",
+    "exclusions": "Type-only and deferred dependencies do not establish an eager cycle."
+  },
+  {
+    "id": "SOLID-D02",
+    "kind": "mechanical",
+    "title": "Configured layer boundary violation",
+    "criterion": "A resolved dependency crosses a boundary disallowed by consumer policy.",
+    "appliesWhen": "The consumer explicitly configures a layer boundary.",
+    "evidence": "Cite the import and matching configured restriction.",
+    "exclusions": "Do not infer layers. Type-only edges depend on the configured policy."
+  },
+  {
+    "id": "SOLID-S01",
+    "kind": "assessment",
+    "title": "Multiple responsibilities and disjoint cohesion",
+    "criterion": "Independent behavior in a class or functional module changes for different reasons.",
+    "appliesWhen": "Changed operations and their dependencies or callers are supplied.",
+    "evidence": "Identify separate change reasons and the coupling that spreads edits or obstructs focused tests.",
+    "exclusions": "Length, syntax variety and filenames alone do not establish harm."
+  },
+  {
+    "id": "SOLID-O01",
+    "kind": "assessment",
+    "title": "Shotgun surgery and extension pressure",
+    "criterion": "A demonstrated extension requires coordinated changes across separate consumers.",
+    "appliesWhen": "Supplied change or caller evidence shows repeated variation.",
+    "evidence": "Identify the variation, repeated decisions and actual coordinated edits.",
+    "exclusions": "A hypothetical future variant is insufficient."
+  },
+  {
+    "id": "SOLID-O02",
+    "kind": "assessment",
+    "title": "Polymorphic type-tag dispatch",
+    "criterion": "Consumers select behavior by concrete type or tag despite a shared behavioral contract.",
+    "appliesWhen": "The contract and relevant dispatch callers are supplied.",
+    "evidence": "Trace independent variations and the consequence of editing consumers.",
+    "exclusions": "An exhaustive finite-data switch or a localized type check can be appropriate."
+  },
+  {
+    "id": "SOLID-L03",
+    "kind": "assessment",
+    "title": "Ignored contract parameters",
+    "criterion": "An implementation ignores a meaningful contract input and can return a result outside the promised scope.",
+    "appliesWhen": "A shared contract and implementation are visible.",
+    "evidence": "Cite the contract, ignored input and affected caller path.",
+    "exclusions": "Optional inputs and intentional forwarding can be valid."
+  },
+  {
+    "id": "SOLID-L04",
+    "kind": "assessment",
+    "title": "Caller-side capability sniffing",
+    "criterion": "Callers inspect implementation capabilities to avoid violating a shared contract.",
+    "appliesWhen": "A caller and the promised operation are visible.",
+    "evidence": "Trace the special case and the contract guarantee it undermines.",
+    "exclusions": "Capability negotiation explicitly allowed by the contract may be appropriate."
+  },
+  {
+    "id": "SOLID-L05",
+    "kind": "assessment",
+    "title": "Silent no-op subclass overrides",
+    "criterion": "An override returns successfully without performing required behavior.",
+    "appliesWhen": "The base contract and override behavior are supplied.",
+    "evidence": "Identify the missing effect and caller-visible consequence.",
+    "exclusions": "Optional hooks and valid no-ops do not establish harm."
+  },
+  {
+    "id": "SOLID-I01",
+    "kind": "assessment",
+    "title": "Forced no-op interface implementations",
+    "criterion": "An implementation supplies meaningless operations solely to satisfy a required interface.",
+    "appliesWhen": "The interface, implementation and relevant use are visible.",
+    "evidence": "Identify the unsupported role and how the contract burdens callers or implementers.",
+    "exclusions": "A no-op permitted by the contract can be valid."
+  },
+  {
+    "id": "SOLID-I02",
+    "kind": "assessment",
+    "title": "Excessive parameter or context coupling",
+    "criterion": "A narrow operation requires callers to construct unrelated capabilities.",
+    "appliesWhen": "The parameter contract and actual reads or forwarding are supplied.",
+    "evidence": "Identify unused capabilities and the burden on real callers.",
+    "exclusions": "Whole-value use, fixed boundary signatures and forwarding can be appropriate."
+  },
+  {
+    "id": "SOLID-I03",
+    "kind": "assessment",
+    "title": "Client role divergence",
+    "criterion": "Distinct clients depend on unrelated subsets of a shared behavioral interface.",
+    "appliesWhen": "Multiple client roles and their actual operations are supplied.",
+    "evidence": "Trace the client subsets and a demonstrated coupling consequence.",
+    "exclusions": "Optional capabilities alone do not establish role divergence."
+  },
+  {
+    "id": "SOLID-D03",
+    "kind": "assessment",
+    "title": "Concrete dependency instantiation",
+    "criterion": "Policy directly constructs a detail whose effects or lifecycle constrain testing or change.",
+    "appliesWhen": "Construction, effects and callers are supplied.",
+    "evidence": "Trace the dependency and show the concrete constraint on policy.",
+    "exclusions": "An external import or pure value alone proves no volatility. Wiring may construct details."
+  },
+  {
+    "id": "SOLID-D05",
+    "kind": "assessment",
+    "title": "Hidden ambient infrastructure dependencies",
+    "criterion": "Policy silently relies on ambient infrastructure that callers cannot control through the contract.",
+    "appliesWhen": "Resolved bindings and relevant control flow are supplied.",
+    "evidence": "Trace the ambient read or effect and its impact on testing or behavior.",
+    "exclusions": "Local values, shadowed bindings and explicit configuration can be appropriate."
+  },
+  {
+    "id": "SOLID-D06",
+    "kind": "assessment",
+    "title": "Shared mutable state and lifecycle coupling",
+    "criterion": "Shared state allows callers to interfere or imposes implicit lifecycle ordering.",
+    "appliesWhen": "Reads, writes and state lifetime are supplied.",
+    "evidence": "Trace interfering operations, ordering, invalidation and consequences.",
+    "exclusions": "Local memoization and synchronization preserving an invariant can be appropriate."
+  }
+]

@@ -1,4 +1,5 @@
 import { isTestFilePath } from './ir.mjs';
+import { buildReviewExpansion } from './context_expansion.mjs';
 
 const NON_CODE_FILE_RE =
   /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|ini|cfg|env|patch|diff|map|log|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv|lock|snap)$|(?:^|\/)(?:\.env(?:\.[^/]+)?|\.gitignore|\.prettierignore|\.eslintignore|\.gitleaksignore|\.gitattributes|\.npmrc|\.nvmrc|LICENSE|Makefile|Dockerfile)$/i;
@@ -187,7 +188,8 @@ export function groupSubsystems(files) {
   return subsystems;
 }
 
-export function buildPrepareContext({ scope, headIR, headSources, unsupportedChangedFiles, findings = [], analysisStatus }) {
+export function buildPrepareContext({ scope, headIR, headSources, unsupportedChangedFiles, findings = [], analysisStatus,
+  policy, compilerInputs, contextRequest }) {
   const { nonCodeChangedFiles, unsupportedCodeFiles } = partitionUnsupportedFiles(unsupportedChangedFiles);
   const changed = new Set(scope.mode === 'all' ? scope.allFiles : scope.changedFiles);
   const byFile = new Map();
@@ -232,12 +234,14 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
     : contextPaths.length > 15 ? 'sharded-by-subsystem' : 'single-pass';
   return {
     schemaVersion: '1.0',
+    ...buildReviewExpansion({ scope, headIR, headSources, production, policy, compilerInputs,
+      request: contextRequest, analysisStatus }),
     recommendedReviewMode,
     changedProductionCodeCount: production.length,
     unsupportedCodeFiles, nonCodeChangedFiles, omittedFiles,
     deletedFiles: scope.deletedFiles,
     renamedFiles: Object.fromEntries(scope.renameMap.entries()),
-    ...(recommendedReviewMode === 'sharded-by-subsystem' ? {subsystems: groupSubsystems(contextPaths)} : {}),
+    ...(contextPaths.length > 15 ? {subsystems: groupSubsystems(contextPaths)} : {}),
     changedContext,
   };
 }

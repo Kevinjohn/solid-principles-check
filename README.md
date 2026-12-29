@@ -77,9 +77,15 @@ pnpm exec solid-principles-check check --diff origin/main...HEAD --fail-on error
   --format json --out "$reports/check.json" --prepare-out "$reports/change.json"
 ```
 
-`check.json` contains the mechanical decision. `change.json` also contains selected source lines and policy. Keep it out of ordinary CI artifacts. Give an authorized external agent the bundle, the checker commit SHA, the [skill](skills/solid-pr-review/SKILL.md) and its [rubrics](skills/solid-pr-review/rubrics.md) from that same revision. The skill accounts for omissions and returns a separate advisory review. The checker never starts an agent or transmits that bundle. In the [Action](docs/ACTION.md#private-preparation), `prepare: 'true'` makes the same bundle available to a trusted step in that job.
+Keep `change.json` private. It contains source and policy. The [Action](docs/ACTION.md#private-preparation) can produce the same bundle with `prepare: 'true'`. The checker never starts a reviewer or transmits that bundle.
 
-Preparation includes eligible production changes for skill review even when the mechanical report has no active findings. Review the supplied source and omissions before drawing conclusions. Architectural judgments remain advisory and do not change the mechanical decision.
+Use the [review workflow](skills/solid-pr-review/SKILL.md) with the full trusted checker SHA and matching installed skill directory. The [checklist](skills/solid-pr-review/checklist.json) covers the five mechanical checks and twelve advisory assessments. The [rubrics](skills/solid-pr-review/rubrics.md) define when each assessment applies. The [cookbook](skills/solid-pr-review/cookbook.md) gives examples, counterexamples and ways to verify a correction.
+
+1. Initialize a private review with the skill's `scripts/report.mjs init`. A reviewer accounts for all twelve assessments in every group, including changes with zero mechanical findings.
+2. If a caller or contract is missing, the operator can approve a bounded [context request](skills/solid-pr-review/SKILL.md#3-request-evidence-only-when-needed) and prepare a fresh bundle.
+3. Run `queue` to validate coverage and exact citations. An independent verifier challenges each candidate. Run `build` for the Markdown report, machine-readable findings and questions.
+
+The review is advisory. For example, two overlapping requests might read each other's shared total after an await. A reviewer can demonstrate that error even if none of the five checks fires. Keeping the total local can clear the concern. Neither verdict changes `check.json` or the Action exit.
 
 ## Development
 

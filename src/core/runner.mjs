@@ -113,6 +113,7 @@ function summarize(findings, suppressed, resolved) {
 function departurePolicy(head, disabledRuleIds, inTarget) {
   return {
     schemaVersion: '1.0',
+    hasLayerPolicy: head.config.layers.some(layer => layer.disallow?.length || layer.disallowTypes?.length),
     disabledRuleIds,
     departures: head.config.departures,
     inlineIgnores: Object.fromEntries(head.ir.files.filter(file => inTarget(file.path) && file.inlineIgnores.length)
@@ -172,7 +173,7 @@ function coverageStatus({ head, base, scope, registry, rules }) {
 
 export async function runSolidCheck({
   repoRoot, diffSpec = null, scanAll = false, configPath = null, compilerInputsPath, failOnOverride,
-  includePrepareContext = false, registry, rules, evaluatedAt, baseEvaluatedAt,
+  includePrepareContext = false, prepareContextRequest, registry, rules, evaluatedAt, baseEvaluatedAt,
   prepareContextBuilder = buildPrepareContext, reuseIdenticalSnapshots = false,
 }) {
   const started = performance.now();
@@ -255,6 +256,7 @@ export async function runSolidCheck({
     result.prepareContext = await prepareContextBuilder({
       scope: { ...scope, allFiles: scope.allFiles.filter(inTarget), changedFiles, deletedFiles, renameMap }, headIR: head.ir, headSources: head.sources,
       unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings, analysisStatus,
+      policy: { config: head.config, expired: head.expired }, compilerInputs: head.compilerInputs, contextRequest: prepareContextRequest,
     });
   }
   result.durationMs = Math.round(performance.now() - started);

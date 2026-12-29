@@ -27,7 +27,7 @@ jobs:
           run_install: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
-      - run: pnpm run docs:rules && git diff --exit-code -- docs/RULES.md
+      - run: pnpm run docs:rules && git diff --exit-code -- docs/RULES.md skills/solid-pr-review/rubrics.md
       - name: Exercise the packed CLI and public API in an isolated consumer
         run: |
           project=$(mktemp -d "$RUNNER_TEMP/solid-installed-XXXXXX")
@@ -189,7 +189,7 @@ jobs:
           comment: 'false'
           fail-on: none
           prepare: 'true'
-      - name: Verify the private handoff even without mechanical findings
+      - name: Verify the private review workflow even without mechanical findings
         env:
           PREPARE_FILE: ${{ steps.advisory.outputs.prepare-file }}
           JSON_FILE: ${{ steps.advisory.outputs.json-file }}
@@ -209,3 +209,25 @@ jobs:
             assert.equal(files.length, 1);
             assert.deepEqual(files[0].sourceLines, [{ line: 1, text: "export const value = 42;" }]);
           '
+          run_dir="$RUNNER_TEMP/solid-review"
+          script=checker/skills/solid-pr-review/scripts/report.mjs
+          node "$script" init "$PREPARE_FILE" "$GITHUB_SHA" "$run_dir"
+          node --input-type=module - "$run_dir/review.json" <<'JS'
+          import fs from "node:fs";
+          import assert from "node:assert/strict";
+          const file = process.argv[2];
+          const review = JSON.parse(fs.readFileSync(file, "utf8"));
+          assert.equal(review.groups.length, 1);
+          const [group] = review.groups;
+          group.reviewer = "constant-fixture";
+          assert.equal(group.items.length, 12);
+          for (const item of group.items) {
+            item.status = "n/a";
+            item.reason = "Only a single exported literal constant is present.";
+          }
+          fs.writeFileSync(file, JSON.stringify(review));
+          JS
+          node "$script" queue "$PREPARE_FILE" "$GITHUB_SHA" "$run_dir"
+          node "$script" build "$PREPARE_FILE" "$GITHUB_SHA" "$run_dir"
+          test -s "$run_dir/result/report.md"
+          node -e 'const r = require(process.argv[1]); require("node:assert/strict").deepEqual([r.summary.assessments, r.findings.length, r.mechanical.exitCode], [12, 0, 0])' "$run_dir/result/findings.json"

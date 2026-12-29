@@ -1,80 +1,104 @@
-# Pragmatic SOLID Review Rubrics
+<!-- Generated from checklist.json via `pnpm run docs:rules`. Do not edit by hand. -->
+# SOLID review rubrics
 
-Use these advisory rubrics on supplied changed production code and its cited context. Rule labels identify review topics. They do not create mechanical findings or change enforcement. Establish a concrete consequence and check the smallest useful correction. Names, paths, vendor identity and framework conventions do not establish intent.
+Use these advisory rubrics on supplied changed production code and its cited context. The mechanical checks remain independent. Establish a concrete consequence and check the smallest useful correction. Names, paths and vendor identity do not establish intent.
 
-## S: Single Responsibility
+## Single Responsibility
 
 ### S01: Multiple responsibilities and disjoint cohesion
 
-- Look for independent behavior in a class or functional module that changes for different reasons. Trace the state, dependencies and callers of each cluster.
-- Flag when a change couples unrelated work, spreads edits across independent concerns, or prevents focused testing. Cite the operations and the coupling.
-- Reject a split based only on length, different syntax, or a filename. Cohesive parsers and state machines may have many branches.
+- **Criterion**. Independent behavior in a class or functional module changes for different reasons.
+- **Applies when**. Changed operations and their dependencies or callers are supplied.
+- **Evidence**. Identify separate change reasons and the coupling that spreads edits or obstructs focused tests.
+- **Limits**. Length, syntax variety and filenames alone do not establish harm.
 
-## O: Open/Closed
+## Open/Closed
 
-### O01: Shotgun surgery
+### O01: Shotgun surgery and extension pressure
 
-- Look for the same extension requiring coordinated edits across separate consumers. Identify the variation and the repeated decisions in the supplied code.
-- Flag when evidence shows recurring independent extension pressure and a shared extension point would reduce the edits. A hypothetical future variant is insufficient.
+- **Criterion**. A demonstrated extension requires coordinated changes across separate consumers.
+- **Applies when**. Supplied change or caller evidence shows repeated variation.
+- **Evidence**. Identify the variation, repeated decisions and actual coordinated edits.
+- **Limits**. A hypothetical future variant is insufficient.
 
-### O02: Polymorphic type tags
+### O02: Polymorphic type-tag dispatch
 
-- Look for consumers selecting behavior by concrete type or tag when implementations already share a behavioral contract.
-- Distinguish protocol dispatch from classification of finite data. Check callers, exhaustiveness and independent variation. A localized exhaustive switch or an `instanceof` check alone does not establish harm.
+- **Criterion**. Consumers select behavior by concrete type or tag despite a shared behavioral contract.
+- **Applies when**. The contract and relevant dispatch callers are supplied.
+- **Evidence**. Trace independent variations and the consequence of editing consumers.
+- **Limits**. An exhaustive finite-data switch or a localized type check can be appropriate.
 
-## L: Liskov Substitution
+## Liskov Substitution
 
 ### L03: Ignored contract parameters
 
-- Compare the shared contract and implementation. Flag when a meaningful input is ignored and a caller can receive a result outside the promised scope.
-- Check whether the argument is optional or intentionally forwarded. Cite the contract and the affected path.
+- **Criterion**. An implementation ignores a meaningful contract input and can return a result outside the promised scope.
+- **Applies when**. A shared contract and implementation are visible.
+- **Evidence**. Cite the contract, ignored input and affected caller path.
+- **Limits**. Optional inputs and intentional forwarding can be valid.
 
-### L04: Caller capability sniffing
+### L04: Caller-side capability sniffing
 
-- Look for callers that inspect an implementation's capabilities to decide whether a promised operation works.
-- Flag when callers must special-case implementations to avoid violating a shared contract. Capability negotiation explicitly allowed by the contract may be appropriate.
+- **Criterion**. Callers inspect implementation capabilities to avoid violating a shared contract.
+- **Applies when**. A caller and the promised operation are visible.
+- **Evidence**. Trace the special case and the contract guarantee it undermines.
+- **Limits**. Capability negotiation explicitly allowed by the contract may be appropriate.
 
-### L05: Silent no-op overrides
+### L05: Silent no-op subclass overrides
 
-- Compare the required behavior with an override that returns successfully without performing it.
-- Flag a caller-visible broken guarantee. Exclude intentional extension hooks, optional operations and test doubles when their contract permits the behavior.
+- **Criterion**. An override returns successfully without performing required behavior.
+- **Applies when**. The base contract and override behavior are supplied.
+- **Evidence**. Identify the missing effect and caller-visible consequence.
+- **Limits**. Optional hooks and valid no-ops do not establish harm.
 
-## I: Interface Segregation
+## Interface Segregation
 
-### I01: Forced no-op implementation
+### I01: Forced no-op interface implementations
 
-- Look for implementations providing empty operations solely to satisfy a required interface.
-- Flag when callers can invoke unsupported behavior or implementers must maintain meaningless methods. Check whether a no-op is a valid implementation of the contract.
+- **Criterion**. An implementation supplies meaningless operations solely to satisfy a required interface.
+- **Applies when**. The interface, implementation and relevant use are visible.
+- **Evidence**. Identify the unsupported role and how the contract burdens callers or implementers.
+- **Limits**. A no-op permitted by the contract can be valid.
 
 ### I02: Excessive parameter or context coupling
 
-- Trace the fields a function actually reads or forwards. Flag when callers must construct unrelated capabilities to use narrow behavior and a smaller contract would remove that burden.
-- A data value consumed as a whole, a fixed boundary signature, or a parameter forwarded to a collaborator may be appropriate.
+- **Criterion**. A narrow operation requires callers to construct unrelated capabilities.
+- **Applies when**. The parameter contract and actual reads or forwarding are supplied.
+- **Evidence**. Identify unused capabilities and the burden on real callers.
+- **Limits**. Whole-value use, fixed boundary signatures and forwarding can be appropriate.
 
 ### I03: Client role divergence
 
-- Compare actual clients of a behavioral interface. Flag when distinct client groups depend on unrelated subsets and changes to one role force changes on the others.
-- Optional capabilities alone do not prove role divergence. Check whether splitting would reduce real coupling.
+- **Criterion**. Distinct clients depend on unrelated subsets of a shared behavioral interface.
+- **Applies when**. Multiple client roles and their actual operations are supplied.
+- **Evidence**. Trace the client subsets and a demonstrated coupling consequence.
+- **Limits**. Optional capabilities alone do not establish role divergence.
 
-## D: Dependency Inversion
+## Dependency Inversion
 
 ### D03: Concrete dependency instantiation
 
-- Trace construction, effects and callers. Flag when policy directly constructs a detail whose lifecycle, operation or change makes policy hard to test or evolve.
-- An external import alone does not establish volatility. Pure values and construction at a demonstrated wiring boundary may be appropriate.
+- **Criterion**. Policy directly constructs a detail whose effects or lifecycle constrain testing or change.
+- **Applies when**. Construction, effects and callers are supplied.
+- **Evidence**. Trace the dependency and show the concrete constraint on policy.
+- **Limits**. An external import or pure value alone proves no volatility. Wiring may construct details.
 
 ### D05: Hidden ambient infrastructure dependencies
 
-- Trace access to process configuration, network or other ambient infrastructure. Flag when policy silently depends on external state and callers cannot control or test it through the contract.
-- Check bindings, control flow, declared configuration and effects. A local value or shadowed binding does not establish ambient access.
+- **Criterion**. Policy silently relies on ambient infrastructure that callers cannot control through the contract.
+- **Applies when**. Resolved bindings and relevant control flow are supplied.
+- **Evidence**. Trace the ambient read or effect and its impact on testing or behavior.
+- **Limits**. Local values, shadowed bindings and explicit configuration can be appropriate.
 
 ### D06: Shared mutable state and lifecycle coupling
 
-- Trace writes, reads, lifetime and the operations sharing the state. Flag when unrelated callers or concurrent operations can interfere, or when lifecycle ordering becomes an implicit requirement.
-- Distinguish synchronization that preserves an invariant from local memoization. Check scope, invalidation, failure and ordering before recommending isolation.
+- **Criterion**. Shared state allows callers to interfere or imposes implicit lifecycle ordering.
+- **Applies when**. Reads, writes and state lifetime are supplied.
+- **Evidence**. Trace interfering operations, ordering, invalidation and consequences.
+- **Limits**. Local memoization and synchronization preserving an invariant can be appropriate.
 
 ## Cross-cutting checks
 
-- **Performance**. Identify repeated work, allocation, I/O, contention or latency and its frequency. Do not infer a performance defect from abstraction shape.
+- **Performance**. Identify repeated work, allocation, I/O, contention or latency and its frequency. Do not infer a defect from abstraction shape.
 - **Compatibility**. Check visible inputs, outputs, errors, timing, ordering and public contracts. State the affected consumers or supported behavior.
-- **Scope and proof**. Cite only supplied lines. If needed caller or contract evidence is missing, mark the candidate pending. Recommend the smallest change that addresses demonstrated harm.
+- **Scope and proof**. Cite only supplied lines. If needed caller or contract evidence is missing, mark the candidate pending.

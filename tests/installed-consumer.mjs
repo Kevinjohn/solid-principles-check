@@ -50,7 +50,8 @@ const sourceManifest = JSON.parse(readFileSync(new URL('../package.json', import
 assert.equal('pnpm@' + pnpmVersion, sourceManifest.packageManager);
 assert.equal(manifest.version, sourceManifest.version);
 assert.ok(installedPackageRoot.startsWith(realpathSync(projectRoot) + path.sep));
-for (const file of ['action.yml', 'pnpm-lock.yaml', 'docs/RULES.md', 'skills/solid-pr-review/SKILL.md', 'skills/solid-pr-review/rubrics.md']) {
+for (const file of ['action.yml', 'pnpm-lock.yaml', 'docs/RULES.md', 'skills/solid-pr-review/SKILL.md', 'skills/solid-pr-review/rubrics.md',
+  'skills/solid-pr-review/cookbook.md', 'skills/solid-pr-review/checklist.json']) {
   await fs.access(path.join(installedPackageRoot, file));
 }
 const exported = await import(packageEntry);
@@ -181,6 +182,63 @@ try {
     assert.equal(ordinaryBundle.prepareContext.changedProductionCodeCount, 1);
     assert.equal(ordinaryBundle.prepareContext.recommendedReviewMode, 'single-pass');
     assert.ok(ordinaryBundle.prepareContext.changedContext['src/domain/ordinary.ts'].sourceLines.length > 0);
+
+    await put('src/domain/total.ts', [
+      'let total = 0;',
+      'export async function collect(n: number, wait: Promise<void>) {',
+      '  total = n;',
+      '  await wait;',
+      '  return total;',
+      '}',
+    ].join('\n'));
+    const riskCommit = commit('change concurrent collection');
+    const risk = cli('prepare', '--diff', ordinaryCommit + '..' + riskCommit);
+    assert.equal(risk.status, 0);
+    const preparation = reportFrom(risk);
+    assert.deepEqual(preparation.findings, []);
+    const work = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-installed-report-'));
+    try {
+      const script = path.join(installedPackageRoot, 'skills/solid-pr-review/scripts/report.mjs');
+      const bundle = path.join(work, 'change.json');
+      const folder = path.join(work, 'run');
+      const step = command => run(process.execPath, [script, command, bundle, 'a'.repeat(40), folder], { cwd: work, env: fixtureEnv });
+      const json = name => JSON.parse(readFileSync(path.join(folder, name), 'utf8'));
+      await fs.writeFile(bundle, risk.stdout);
+      step('init');
+      const review = json('review.json');
+      const [group] = review.groups;
+      group.reviewer = 'concurrency-reviewer';
+      for (const item of group.items) {
+        item.status = 'n/a';
+        item.reason = 'Single function with no variation, dependency construction or client contract.';
+      }
+      const file = 'src/domain/total.ts';
+      Object.assign(group.items.find(item => item.id === 'SOLID-D06'), {
+        status: 'fail', reason: 'Shared value survives a yield.',
+        candidates: [{
+          citations: preparation.prepareContext.changedContext[file].sourceLines.slice(0, 5).map(row => ({ file, ...row })),
+          harm: 'Overlapping calls can return another caller’s total.',
+          correction: 'Keep the argument local across the wait.',
+        }],
+      });
+      await fs.writeFile(path.join(folder, 'review.json'), JSON.stringify(review));
+      step('queue');
+      const verification = json('verify.json');
+      Object.assign(verification.decisions[0], {
+        verifier: 'concurrency-verifier', verdict: 'verified',
+        note: 'A writes 1 then suspends. B writes 2 before A resumes and reads 2.',
+      });
+      await fs.writeFile(path.join(folder, 'verify.json'), JSON.stringify(verification));
+      step('build');
+      const output = json('result/findings.json');
+      assert.deepEqual(output.findings.map(item => item.ruleId), ['SOLID-D06']);
+      assert.equal(output.mechanical.checks.length, 5);
+      assert.equal(output.mechanical.exitCode, 0);
+      assert.equal(output.summary.assessments, 12);
+      assert.match(readFileSync(path.join(folder, 'result/report.md'), 'utf8'), /SOLID-D06/);
+    } finally {
+      await fs.rm(work, { recursive: true, force: true });
+    }
 
     await put('src/broken.ts', 'export function broken( {');
     commit('add malformed TypeScript');

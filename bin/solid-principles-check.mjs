@@ -40,6 +40,7 @@ Options:
   --markdown-out <file>   Also write Markdown PR comment to file
   --json-out <file>       Also write JSON report to file
   --prepare-out <file>    Also write the source-bearing bundle for the external skill
+  --context <file>        Request bounded source ranges for prepare from a prior snapshot
   --fail-on <mode>        Threshold: none | error | warning (default: config or none)
                           check exits 1 on breach. prepare records the breach but exits
                           0 on successful preparation. Required gaps exit 2 for both.
@@ -132,7 +133,7 @@ async function writeReports(viewResult, machineResult, primaryFormat, values, pr
 
 const COMMAND_OPTIONS = {
   check: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'help']),
-  prepare: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'fail-on', 'out', 'help']),
+  prepare: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'fail-on', 'out', 'context', 'help']),
   init: new Set(['target', 'force', 'help']),
   explain: new Set(['help']),
   rules: new Set(['help']),
@@ -169,6 +170,7 @@ function parseCliArgs() {
       'markdown-out': { type: 'string' },
       'json-out': { type: 'string' },
       'prepare-out': { type: 'string' },
+      context: { type: 'string' },
       'fail-on': { type: 'string' },
       tier: { type: 'string' },
       principle: { type: 'string' },
@@ -195,6 +197,16 @@ async function runAnalysisCommand(command, values) {
   }
 
   const isPrepare = command === 'prepare';
+  let prepareContextRequest;
+  if (values.context) {
+    if (values.out && path.resolve(values.out) === path.resolve(values.context)) throw new Error('Context request and report paths must differ.');
+    const stat = await fs.stat(values.context);
+    if (!stat.isFile() || stat.size > 16_384) throw new Error('Context request must be a file of at most 16384 bytes.');
+    const contents = await fs.readFile(values.context);
+    if (contents.length > 16_384) throw new Error('Context request exceeds 16384 bytes.');
+    try { prepareContextRequest = JSON.parse(contents.toString('utf8')); }
+    catch { throw new Error('Context request must contain valid JSON.'); }
+  }
   const primaryFormat = isPrepare ? 'json' : values.format;
   const baseOptions = {
     repoRoot: values.target,
@@ -204,6 +216,7 @@ async function runAnalysisCommand(command, values) {
     configPath: values.config ?? null,
     failOn: values['fail-on'],
     includePrepareContext: isPrepare || Boolean(values['prepare-out']),
+    prepareContextRequest,
   };
 
   let tiers;

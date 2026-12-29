@@ -5,7 +5,48 @@ import { fileURLToPath } from 'node:url';
 import { renderRulesMarkdown } from '../src/core/explain.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT_PATH = path.join(REPO_ROOT, 'docs/RULES.md');
+const SKILL_DIR = path.join(REPO_ROOT, 'skills/solid-pr-review');
 
-await fs.writeFile(OUT_PATH, renderRulesMarkdown(), 'utf8');
-process.stdout.write(`Generated ${OUT_PATH}\n`);
+export function renderRubrics(checklist) {
+  const lines = [
+    '<!-- Generated from checklist.json via `pnpm run docs:rules`. Do not edit by hand. -->',
+    '# SOLID review rubrics',
+    '',
+    'Use these advisory rubrics on supplied changed production code and its cited context. The mechanical checks remain independent. Establish a concrete consequence and check the smallest useful correction. Names, paths and vendor identity do not establish intent.',
+  ];
+  for (const [prefix, title] of [
+    ['S', 'Single Responsibility'],
+    ['O', 'Open/Closed'],
+    ['L', 'Liskov Substitution'],
+    ['I', 'Interface Segregation'],
+    ['D', 'Dependency Inversion'],
+  ]) {
+    const entries = checklist.filter(entry => entry.kind === 'assessment' && entry.id.startsWith('SOLID-' + prefix));
+    if (!entries.length) continue;
+    lines.push('', `## ${title}`);
+    for (const entry of entries) {
+      lines.push('', `### ${entry.id.slice(6)}: ${entry.title}`, '',
+        `- **Criterion**. ${entry.criterion}`,
+        `- **Applies when**. ${entry.appliesWhen}`,
+        `- **Evidence**. ${entry.evidence}`,
+        `- **Limits**. ${entry.exclusions}`);
+    }
+  }
+  lines.push('', '## Cross-cutting checks', '',
+    '- **Performance**. Identify repeated work, allocation, I/O, contention or latency and its frequency. Do not infer a defect from abstraction shape.',
+    '- **Compatibility**. Check visible inputs, outputs, errors, timing, ordering and public contracts. State the affected consumers or supported behavior.',
+    '- **Scope and proof**. Cite only supplied lines. If needed caller or contract evidence is missing, mark the candidate pending.');
+  return lines.join('\n') + '\n';
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const checklist = JSON.parse(await fs.readFile(path.join(SKILL_DIR, 'checklist.json'), 'utf8'));
+  const outputs = [
+    [path.join(REPO_ROOT, 'docs/RULES.md'), renderRulesMarkdown()],
+    [path.join(SKILL_DIR, 'rubrics.md'), renderRubrics(checklist)],
+  ];
+  for (const [output, content] of outputs) {
+    await fs.writeFile(output, content, 'utf8');
+    process.stdout.write(`Generated ${output}\n`);
+  }
+}

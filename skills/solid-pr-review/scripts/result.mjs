@@ -1,0 +1,100 @@
+import { mechanical } from './scope.mjs';
+
+function observations(bundle) {
+  const { findings, suppressed, resolved, disabledRuleIds, reviewPolicy, analysisStatus,
+    shouldFail, exitCode, summary, policyImpacts, failOn, expiredDepartures } = bundle;
+  const checks = mechanical.map(id => {
+    const count = list => list.filter(entry => entry.ruleId === id).length;
+    const active = count(findings);
+    const departures = count(suppressed);
+    const status = disabledRuleIds.includes(id) ? 'disabled'
+      : active ? 'reported' : departures ? 'departure'
+      : id === 'SOLID-D02' && !reviewPolicy.hasLayerPolicy ? 'n/a'
+      : analysisStatus === 'complete' ? 'no reported delta or finding' : analysisStatus;
+    return { id, status, active, departures, resolved: count(resolved) };
+  });
+  return { checks, analysisStatus, shouldFail, exitCode, failOn, summary, findings, suppressed, resolved,
+    policyImpacts, expiredDepartures, reviewPolicy };
+}
+
+function limits({ bundle, context }) {
+  const omissions = [...bundle.coverage.omissions, ...context.omittedFiles];
+  for (const file of bundle.coverage.unsupportedCodeFiles) omissions.push({ file, reason: 'unsupported language' });
+  for (const [file, entry] of Object.entries(context.changedContext)) {
+    const { omittedLines, omittedRanges, omittedRangeCount, omittedChangeRanges, structuralOmissions } = entry;
+    if (omittedLines || omittedChangeRanges || Object.keys(structuralOmissions).length) {
+      omissions.push({ file, reason: 'bounded excerpt', omittedLines, omittedRanges,
+        omittedRangeCount, omittedChangeRanges, structuralOmissions });
+    }
+  }
+  if (context.omittedContextFiles) omissions.push({ reason: 'additional paths omitted', count: context.omittedContextFiles });
+  return omissions;
+}
+
+export function assemble(scope, review, reviewHash, decisions) {
+  const { bundle, context, checkerCommit, generation, departures } = scope;
+  const questions = review.groups.flatMap(group => group.items.filter(item => item.status === 'unclear')
+    .map(({ id, question, reason }) => ({ group: group.name, id, question, reason })));
+  const count = value => decisions.filter(item => item.verdict === value).length;
+  const summary = { verified: count('verified'), disproved: count('disproved'), pending: count('pending'),
+    unclear: questions.length, groups: review.groups.length, assessments: review.groups.reduce((n, group) => n + group.items.length, 0) };
+  const omissions = limits(scope);
+  const mode = context.recommendedReviewMode;
+  const status = mode.startsWith('skip-') ? mode : omissions.length || summary.pending || summary.unclear
+    ? 'reviewed with limits' : 'reviewed supplied excerpts';
+  return {
+    schemaVersion: '1.0', reportType: 'external-review', checkerCommit, generation, reviewHash,
+    mode, status, summary, diff: bundle.diff, snapshotId: context.snapshotId, targetPrefix: bundle.targetPrefix,
+    mechanical: observations(bundle), coverage: bundle.coverage, omissions, departures, groups: review.groups,
+    supportingRanges: Object.fromEntries(Object.entries(context.additionalContext ?? {}).map(([file, value]) => [file, value.ranges])),
+    findings: decisions.filter(item => item.verdict !== 'disproved'),
+    dismissed: decisions.filter(item => item.verdict === 'disproved'), questions,
+  };
+}
+
+// Treat repository paths, reviewer notes and source as literal text in Markdown.
+const literal = value => String(value).replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/[\\!"#$%&'()*+,\-./:;<=>?@[\]^_`{|}~]/g, '\\$&');
+
+export function unclear(report) {
+  const lines = ['# Questions for follow-up', '', 'Generation `' + report.generation + '`', ''];
+  for (const item of report.questions) {
+    lines.push('- ' + item.id + ' (' + literal(item.group) + ') ' + literal(item.question) + ' ' + literal(item.reason));
+  }
+  for (const item of report.findings.filter(f => f.verdict === 'pending')) {
+    lines.push('- ' + item.id + ' ' + literal(item.note));
+  }
+  if (!report.questions.length && !report.summary.pending) lines.push('No open questions recorded.');
+  return lines.join('\n') + '\n';
+}
+
+function renderCandidate(item) {
+  const label = item.departureId ? ' (departure ' + item.departureId + ')' : '';
+  return ['### ' + item.id + ' / ' + item.verdict + label, '',
+    literal(item.harm), '', 'Suggested correction: ' + literal(item.correction), '',
+    ...item.citations.map(row => '- ' + literal(row.file) + ':' + row.line + ' ' + literal(row.text)),
+    '', 'Verification by ' + literal(item.verifier) + ': ' + literal(item.note), ''];
+}
+
+export function markdown(report) {
+  const { summary, mechanical: result } = report;
+  const lines = ['# SOLID advisory review', '',
+    'Checker `' + report.checkerCommit + '`. Generation `' + report.generation + '`.', '',
+    report.status + ' (' + report.mode + '). Scope is limited to the supplied evidence.', '',
+    summary.verified + ' verified, ' + summary.disproved + ' disproved, ' + summary.pending +
+      ' pending, ' + summary.unclear + ' unclear. [Follow-up questions](unclear.md)', '',
+    '## Mechanical result', '', result.analysisStatus + ', exit ' + result.exitCode + '. Advisory decisions cannot change this result.', '',
+    '| Check | Status | Active | Departures | Resolved |', '|---|---|---:|---:|---:|',
+    ...result.checks.map(c => '| ' + [c.id, c.status, c.active, c.departures, c.resolved].join(' | ') + ' |'), '',
+    ...result.findings.map(item => '- ' + item.ruleId + ' ' + literal(item.file) + ':' + item.line + ' ' + literal(item.message)),
+    '', '## Advisory decisions', '', ...report.findings.flatMap(renderCandidate), ...report.dismissed.flatMap(renderCandidate)];
+  if (!report.findings.length && !report.dismissed.length) lines.push('No candidates recorded.', '');
+  for (const group of report.groups) {
+    lines.push('## ' + literal(group.name) + ' / ' + literal(group.reviewer), '', group.files.map(literal).join(', '), '',
+      ...group.items.map(item => '- ' + item.id + ' (' + item.status + ') ' + literal(item.reason)), '');
+  }
+  lines.push('## Coverage', '', report.omissions.length + ' omissions or limits. See [full records](findings.json).', '');
+  for (const omission of report.omissions) {
+    lines.push('- ' + [omission.side, omission.file, omission.reason, omission.specifier].filter(Boolean).map(literal).join(' / '));
+  }
+  return lines.join('\n') + '\n';
+}
