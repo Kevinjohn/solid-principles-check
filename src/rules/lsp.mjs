@@ -1,6 +1,13 @@
 import { resolveContractMembers } from '../core/contracts.mjs';
 import { createFinding } from '../core/ir.mjs';
 
+function requiresOperation(member, method) {
+  if (member.optional || member.name !== method.name) return false;
+  if (method.accessor === 'get') return member.getter;
+  if (method.accessor === 'set') return member.setter;
+  return member.callable;
+}
+
 export const lspRefusedBequestRule = Object.freeze({
   id: 'SOLID-L01',
   handlesOwnDelta: false,
@@ -19,12 +26,12 @@ export const lspRefusedBequestRule = Object.freeze({
           if (!method.throwsNotImplemented) continue;
 
           if (method.isPrivate) continue;
-          const contractMembers = (membersByName.get(method.name) ?? []).filter((member) => !member.optional && member.callable);
+          const contractMembers = (membersByName.get(method.name) ?? []).filter(member => requiresOperation(member, method));
           if (contractMembers.length === 0) continue;
 
           const contract = cls.contractEvidence.targets
             .filter((target) => target.resolved && target.members.some((member) =>
-              member.name === method.name && !member.optional && member.callable))
+              requiresOperation(member, method)))
             .map((target) => target.name).join(', ');
           findings.push(
             createFinding({

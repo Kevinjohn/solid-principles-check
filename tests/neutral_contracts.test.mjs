@@ -65,3 +65,19 @@ export class Adapter implements Other, First, Second {
   assert.match(findings[0].message, /from First, Second\./u);
   assert.equal(findings[0].metrics.contractFile, 'contracts.ts');
 });
+
+test('L01 matches the required accessor direction, including non-callable getter results', async () => {
+  const report = await checkFixture({
+    'status.ts': `class Readable { get status(): string { return 'ready'; } }
+class Writable { set status(value: string) {} }
+class ReadRefusal extends Readable { get status(): never { throw new Error('Not supported'); } }
+class WriteRefusal extends Writable { set status(value: string) { throw new Error('Not supported'); } }
+class NoSetterContract extends Readable { set status(value: string) { throw new Error('Not supported'); } }
+class NoGetterContract extends Writable { get status(): never { throw new Error('Not supported'); } }
+class Works extends Readable { get status(): string { return 'running'; } }`,
+  });
+  assert.equal(report.analysisStatus, 'complete');
+  assert.deepEqual(report.findings.map(item => [item.ruleId, item.symbol]), [
+    ['SOLID-L01', 'ReadRefusal.status'], ['SOLID-L01', 'WriteRefusal.status'],
+  ]);
+});

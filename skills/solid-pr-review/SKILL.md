@@ -32,6 +32,7 @@ Read `prepareContext.recommendedReviewMode` and `changedContext` first. Review e
 - `single-pass` permits one review group.
 - `sharded-by-subsystem` supplies bounded groups. Read `prepareContext.subsystems` and account for every group by name, including groups with no candidates.
 - `skip-clean` means there is no relevant production change or active mechanical finding. Confirm that from the supplied context and omissions, then report the reason without claiming the design is sound. If eligible changed context is present, review it.
+- `skip-no-source` means there is no reviewable excerpt, for example after a deletion-only change. Record the omitted paths and reasons. Do not infer correctness from missing source.
 - `skip-unsupported` means the changed code has no supported adapter. Report unsupported paths and make no semantic claim about them. Review supported context if supplied.
 - `skip-incomplete` means mechanical analysis lacks required evidence. Report entries in `coverage.omissions` with `required: true`, including side, file, reason and specifier where present. Review independent supplied context, keep affected candidates pending, and do not treat the analysis as clean or repair missing mechanical evidence through review.
 

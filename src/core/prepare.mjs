@@ -124,8 +124,9 @@ function excerptFor(text, sourceKind, hunks, findings, fileIR) {
   if (sourceKind === 'snapshot' || (sourceKind === 'changed' && !hunks.length)) {
     include(1, lines.length);
   } else {
-    if (sourceKind === 'changed') for (const { start, end } of hunks) include(start, end);
+    // A long edit must not consume the excerpt before its reported locations.
     for (const item of findings) include(item.line, item.line);
+    if (sourceKind === 'changed') for (const { start, end } of hunks) include(start, end);
     const overlaps = item => {
       const end = item.endLine ?? item.line;
       return (sourceKind === 'changed' && hunks.some(range => range.start <= end && range.end >= item.line)) ||
@@ -226,7 +227,8 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
   const contextPaths = Object.keys(changedContext);
   const recommendedReviewMode = analysisStatus === 'incomplete' ? 'skip-incomplete'
     : analysisStatus === 'unsupported' ? 'skip-unsupported'
-    : !production.length && !byFile.size && !omittedFiles.length ? 'skip-clean'
+    : !contextPaths.length && omittedFiles.length ? 'skip-no-source'
+    : !production.length && !byFile.size ? 'skip-clean'
     : contextPaths.length > 15 ? 'sharded-by-subsystem' : 'single-pass';
   return {
     schemaVersion: '1.0',

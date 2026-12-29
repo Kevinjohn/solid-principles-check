@@ -159,6 +159,8 @@ export function extractContractEvidence(node, ctx) {
           line: getLineNumber(source, declaration.getStart(source)),
           typeText: incompatible ? checker.typeToString(memberType, declaration, ts.TypeFormatFlags.NoTruncation) : undefined,
           callable,
+          getter: member.declarations?.some(ts.isGetAccessorDeclaration) ?? false,
+          setter: member.declarations?.some(ts.isSetAccessorDeclaration) ?? false,
           incompatible,
           diagnosticCode: diagnostic.code,
           diagnosticStart: diagnostic.start,

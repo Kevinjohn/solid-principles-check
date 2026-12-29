@@ -73,6 +73,7 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
       name: memberName, line: getLineNumber(sourceFile, member.getStart(sourceFile)), endLine: getLineNumber(sourceFile, member.end),
       isStatic: Boolean(member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)),
       isPrivate: isMemberPrivate(member, sourceFile), isAbstract,
+      accessor: ts.isGetAccessorDeclaration(member) ? 'get' : ts.isSetAccessorDeclaration(member) ? 'set' : null,
       throwsNotImplemented: isThrowingNotImplemented(member.body, checker),
     });
   }

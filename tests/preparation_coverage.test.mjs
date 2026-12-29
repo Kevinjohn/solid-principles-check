@@ -131,3 +131,35 @@ test('clean mechanical results carry changed source and structural evidence for 
     assert.deepEqual(docs.prepareContext.nonCodeChangedFiles, ['README.md']);
   });
 });
+
+test('large edits retain the reported head line and deletion-only changes name the missing source', async () => {
+  await withProject({ 'entry.ts': 'export const start = 1;\n' }, async repoRoot => {
+    const git = (...args) => execFileSync('git', [
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + path.join(repoRoot, 'no-hooks'), ...args,
+    ], { cwd: repoRoot });
+    const check = () => checkSolid({ repoRoot, diffSpec: 'HEAD~1..HEAD', includePrepareContext: true });
+    git('init', '-q', '-b', 'main');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const source = [
+      ...Array.from({ length: 155 }, (_, i) => 'const n' + i + ' = ' + i + ';'),
+      'export function score(n: number) {',
+      ...Array.from({ length: 81 }, (_, i) => '  if (n === ' + i + ') return n;'),
+      '  return 0;', '}',
+    ];
+    await fs.writeFile(path.join(repoRoot, 'entry.ts'), source.join('\n'));
+    git('commit', '-qam', 'large edit');
+    const result = await check();
+    assert.deepEqual(result.findings.map(item => [item.ruleId, item.line]), [['SOLID-S04', 156]]);
+    const entry = result.prepareContext.changedContext['entry.ts'];
+    assert.ok(entry.sourceLines.some(item => item.line === 156 && item.text === source[155]));
+    assert.ok(entry.sourceLines.some(item => item.line === 1));
+    assert.ok(entry.omittedLines > 0);
+    git('rm', 'entry.ts');
+    git('commit', '-qm', 'deletion');
+    const { prepareContext } = await check();
+    assert.equal(prepareContext.recommendedReviewMode, 'skip-no-source');
+    assert.deepEqual(prepareContext.omittedFiles, [{ file: 'entry.ts', reason: 'deleted-source-unavailable' }]);
+  });
+});
