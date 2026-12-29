@@ -151,20 +151,21 @@ function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, f
     for (let n = Math.max(1, start); n <= Math.min(lines.length, end); n++) wanted.add(n);
   };
   const isChanged = line => sourceKind === 'changed' && hunks.some(({ start, end }) => line >= start && line <= end);
-  // Reserve finding anchors before spending the excerpt budget in any mode.
+  // Reserve finding anchors, binding lines, deletion endpoints, and immediate context before spending the budget.
   for (const item of findings) include(item.line, item.line);
   for (const line of bindingLines) include(line - 3, line + 3);
   for (const { start, end } of deletionRanges) {
     wanted.add(start);
     wanted.add(end);
   }
-  if (fullSource || sourceKind === 'snapshot' || (sourceKind === 'changed' && !hunks.length)) {
+  const editedRanges = sourceKind === 'changed' ? [...hunks, ...deletionRanges] : [];
+  if (fullSource) {
     include(1, lines.length);
   } else {
     if (sourceKind === 'changed') for (const { start, end } of hunks) include(start, end);
     const overlaps = item => {
       const end = item.endLine ?? item.line;
-      return (sourceKind === 'changed' && hunks.some(range => range.start <= end && range.end >= item.line)) ||
+      return editedRanges.some(range => range.start <= end && range.end >= item.line) ||
         findings.some(finding => finding.line >= item.line && finding.line <= end);
     };
     const functions = (fileIR.functions ?? []).filter(overlaps);
@@ -175,8 +176,11 @@ function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, f
     for (const imp of fileIR.imports ?? []) {
       if ((imp.bindings ?? []).some(binding => bindings.has(binding))) include(imp.line, imp.line);
     }
-    for (const { start, end } of hunks) include(start - 3, end + 3);
+    for (const { start, end } of editedRanges) include(start - 3, end + 3);
     for (const item of findings) include(item.line - 3, item.line + 3);
+    if (sourceKind === 'snapshot' || (sourceKind === 'changed' && !hunks.length)) {
+      include(1, lines.length);
+    }
   }
 
   let available = 3500;

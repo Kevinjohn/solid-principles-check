@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { checkSolid } from '../src/index.mjs';
 import { groupSubsystems } from '../src/core/prepare.mjs';
 import { assemble, markdown, unclear } from '../skills/solid-pr-review/scripts/result.mjs';
+import { digest, primaryAnchor } from '../skills/solid-pr-review/scripts/scope.mjs';
 
 const workflow = fileURLToPath(new URL('../skills/solid-pr-review/scripts/workflow.mjs', import.meta.url));
 const checker = 'a'.repeat(40);
@@ -217,4 +218,146 @@ test('carried unassessed verified findings appear in summary and unclear.md', ()
   assert.doesNotMatch(unclear(next), /No open questions recorded/);
   assert.match(markdown(next), /carried open: 1 verified, 0 pending/);
   assert.match(markdown(next), /`src\/context_service\.ts:2`/);
+});
+
+test('primaryAnchor prefers changed/snapshot over bindingLines, and non-required omissions do not block resolution', () => {
+  const editedImport = {
+    sourceKind: 'changed',
+    changeRanges: [{ start: 1, end: 2 }],
+    bindingLines: [1],
+    sourceLines: [{ line: 1, text: "import { db } from './ports/db.js';" }],
+  };
+  assert.equal(primaryAnchor(editedImport, 1), 'changed');
+  assert.equal(primaryAnchor({ ...editedImport, sourceKind: 'snapshot', changeRanges: [] }, 1), 'snapshot');
+  assert.equal(primaryAnchor({ ...editedImport, changeRanges: [{ start: 5, end: 5 }] }, 1), 'affected');
+
+  const hash = letter => letter.repeat(64);
+  const sha = letter => letter.repeat(40);
+  const file = 'src/service.ts';
+  const makeScope = (snapshot, found, source, { omissions = [], renamedFiles = {}, filePath = file, base = 'a', head = 'b' } = {}) => {
+    const context = {
+      snapshotId: hash(snapshot), evidenceMode: 'full-local',
+      changedContext: { [filePath]: { sourceKind: 'changed', changeRanges: [{ start: 1, end: 1 }],
+        bindingLines: [1], sourceLines: [{ line: 1, text: source }],
+        structuralOmissions: {}, omittedLines: 0, omittedChangeRanges: 0 } },
+      renamedFiles, omittedFiles: [], recommendedReviewMode: 'single-pass',
+    };
+    const group = { name: 'all', files: [filePath], reviewer: 'reviewer', items: [{ id: 'SOLID-D03', status: found ? 'fail' : 'pass', reason: 'Checked.' }] };
+    const bundle = {
+      repoRoot: '/project', targetPrefix: '', diff: { baseCommit: sha(base), headCommit: sha(head) },
+      coverage: { omissions, unsupportedCodeFiles: [] }, analysisStatus: 'complete',
+      findings: [], suppressed: [], resolved: [], disabledRuleIds: [],
+      reviewPolicy: { hasLayerPolicy: false }, shouldFail: false, exitCode: 0, summary: {},
+      policyImpacts: [], failOn: 'none', expiredDepartures: [],
+    };
+    const scope = { bundle, context, groups: [group], checkerCommit: sha('c'), generation: hash(snapshot), departures: [] };
+    const decisions = found ? [{ id: 'cand', ruleId: 'SOLID-D03', group: 'all', verdict: 'verified',
+      citations: [{ file: filePath, line: 1, text: source }], harm: 'Direct infra import.', correction: 'Import port.',
+      verifier: 'verifier', observed: 'Imports concrete infra module.', note: 'Confirmed.' }] : [];
+    return { scope, review: { groups: [group] }, decisions };
+  };
+
+  // Run 1 has an informational non-required omission (installed-package-import) on the file.
+  const first = makeScope('a', true, "import { db } from './infra/db.js';", {
+    omissions: [{ file, side: 'head', stage: 'resolution', reason: 'installed-package-import', required: false, line: 2, specifier: './node_modules/pkg' }],
+  });
+  const prior = assemble(first.scope, first.review, hash('d'), first.decisions);
+  assert.ok(Object.keys(prior.history.sources).length === 1, 'informational omissions must not suppress history.sources');
+
+  // Run 2 edits line 1 (which is both changed and in bindingLines) and resolves the finding.
+  const fixedLine = "import { db } from './ports/db.js';";
+  const second = makeScope('b', false, fixedLine, {
+    base: 'b', head: 'c',
+    omissions: [{ file, side: 'head', stage: 'resolution', reason: 'installed-package-import', required: false, line: 2, specifier: './node_modules/pkg' }],
+  });
+  const resolutions = {
+    generation: second.scope.generation,
+    previousReportHash: digest(prior),
+    resolutions: [{ key: prior.findings[0].key, reviewer: 'reviewer', reason: 'Switched to port.', citations: [{ file, line: 1, text: fixedLine }] }],
+  };
+  const resolved = assemble(second.scope, second.review, hash('e'), [], { previous: prior, resolutions });
+  assert.equal(resolved.history.records[0].state, 'resolved');
+
+  // Renamed file that is present in changedContext gets the accurate unassessed reason (not "missing or outside").
+  const renamedUnassessed = makeScope('b', false, fixedLine, {
+    filePath: 'src/renamed_service.ts',
+    base: 'b', head: 'c',
+    renamedFiles: { 'src/renamed_service.ts': file },
+  });
+  const unassessed = assemble(renamedUnassessed.scope, renamedUnassessed.review, hash('f'), [], { previous: prior });
+  assert.equal(unassessed.history.records[0].state, 'unassessed');
+  assert.doesNotMatch(unassessed.history.records[0].reason, /missing or outside/);
+  assert.match(unassessed.history.records[0].reason, /No explicit passing review/);
+});
+
+test('bounded prepare preserves surrounding context around deletion-only hunks past line 120', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-deletion-context-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + path.join(root, 'no-hooks'), ...args,
+  ], { cwd: root, encoding: 'utf8' });
+  const padding = Array.from({ length: 132 }, (_, i) => `export const p_${i} = ${i};`).join('\n');
+  const before = [
+    padding,
+    'export async function lateWork() {',
+    '  let state = 0;',
+    '  state = 1;',
+    '  const removedLine = true;',
+    '  await Promise.resolve();',
+    '  return state;',
+    '}',
+    '',
+  ].join('\n');
+  const after = before.replace('  const removedLine = true;\n', '');
+  git('init', '-q', '-b', 'main');
+  await fs.writeFile(path.join(root, 'late.ts'), before);
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  await fs.writeFile(path.join(root, 'late.ts'), after);
+
+  const bounded = await checkSolid({ repoRoot: root, includePrepareContext: true });
+  const entry = bounded.prepareContext.changedContext['late.ts'];
+  const lines = new Set(entry.sourceLines.map(r => r.line));
+  assert.ok(lines.has(133), 'enclosing function header included');
+  assert.ok(lines.has(134), 'adjacent state declaration included');
+  assert.ok(lines.has(136), 'adjacent await line included');
+});
+
+test('workflow --bundle allows remote ancestor repoRoot and --resume rejects malformed records cleanly', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-bundle-ancestor-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const storage = path.join(root, 'reviews');
+  await fs.mkdir(project);
+  const env = { ...process.env, SOLID_REVIEW_DIR: storage };
+  delete env.SOLID_CHECKER_SHA;
+  await fs.writeFile(path.join(project, 'a.ts'), 'export const a = 1;\n');
+  const prepared = await checkSolid({ repoRoot: project, scanAll: true, includePrepareContext: true });
+  const remoteBundle = path.join(root, 'remote-bundle.json');
+  // Remote runner repoRoot is an ancestor of local storage (and not a local Git repo).
+  await write(remoteBundle, { ...prepared, repoRoot: path.dirname(root) });
+
+  const invoke = (...args) => spawnSync(process.execPath, [workflow, ...args], { cwd: root, env, encoding: 'utf8' });
+  const startedRes = invoke('--bundle', remoteBundle, '--checker', checker);
+  assert.equal(startedRes.status, 0, startedRes.stderr);
+  const started = JSON.parse(startedRes.stdout);
+  assert.equal(started.stage, 'review');
+
+  // Malformed review.json produces a clean error instead of a raw TypeError.
+  const reviewFile = path.join(started.directory, 'review.json');
+  const validReview = await read(reviewFile);
+  await write(reviewFile, { generation: validReview.generation });
+  const badReview = invoke('--resume', started.directory);
+  assert.equal(badReview.status, 2);
+  assert.match(badReview.stderr, /Malformed review\.json/);
+  assert.doesNotMatch(badReview.stderr, /TypeError/);
+
+  // Malformed verify.json produces a clean error instead of a raw TypeError.
+  await write(reviewFile, validReview);
+  await write(path.join(started.directory, 'verify.json'), { generation: validReview.generation });
+  const badVerify = invoke('--resume', started.directory);
+  assert.equal(badVerify.status, 2);
+  assert.match(badVerify.stderr, /Malformed verify\.json/);
+  assert.doesNotMatch(badVerify.stderr, /TypeError/);
 });

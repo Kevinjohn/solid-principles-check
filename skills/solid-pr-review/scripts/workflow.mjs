@@ -146,12 +146,19 @@ function start(values) {
     // output location independently of any path in that input.
     const tree = spawnSync('git', ['-C', storage.existing, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' });
     requireThat(tree.stdout?.trim() !== 'true', 'Set --out or SOLID_REVIEW_DIR outside the local Git working tree.');
-  }
-  const target = input ? input.repoRoot : targetRoot(values.target ?? '.');
-  if (target) {
-    const rel = relative(target, storage.full);
-    requireThat(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep),
-      'Set --out or SOLID_REVIEW_DIR to a private location outside the target.');
+    if (typeof input.repoRoot === 'string' && input.repoRoot.trim() && existsSync(join(input.repoRoot, '.git'))) {
+      const localRepo = realpathSync(input.repoRoot);
+      const rel = relative(localRepo, storage.full);
+      requireThat(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep),
+        'Set --out or SOLID_REVIEW_DIR to a private location outside the target.');
+    }
+  } else {
+    const target = targetRoot(values.target ?? '.');
+    if (target) {
+      const rel = relative(target, storage.full);
+      requireThat(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep),
+        'Set --out or SOLID_REVIEW_DIR to a private location outside the target.');
+    }
   }
   mkdirSync(storage.full, { recursive: true, mode: 0o700 });
   const storageRoot = realpathSync(storage.full);
@@ -203,9 +210,14 @@ function advance(directory, initial) {
   const queue = file('verify.json');
   if (!existsSync(queue)) {
     requireThat(!existsSync(ready), 'Verification record missing from completed review.');
+    requireThat(review && typeof review === 'object' && !Array.isArray(review) && Array.isArray(review.groups),
+      'Malformed review.json record.');
     requireThat(review.generation === scope.generation, 'Stale review generation');
     if (scope.groups.length && (initial || review.groups.some(group =>
-      group.reviewer === '' || group.items.some(item => item.status === '' || item.reason === '')))) return reviewing;
+      !group || typeof group !== 'object' || group.reviewer === '' ||
+      !Array.isArray(group.items) || group.items.some(item => !item || item.status === '' || item.reason === '')))) {
+      return reviewing;
+    }
     const launcherResolutionHash = session.previousReportHash ? digest(read(file('resolutions.json'))) : undefined;
     run(['queue', ...args], {
       launcherResolutionHash,
@@ -213,9 +225,11 @@ function advance(directory, initial) {
     });
   }
   const verification = read(queue);
+  requireThat(verification && typeof verification === 'object' && !Array.isArray(verification) &&
+    Array.isArray(verification.decisions), 'Malformed verify.json record.');
   checkLauncherResolutions(directory, session, verification);
   if (!existsSync(ready) && verification.decisions.some(item =>
-      item.verdict === '' || item.verifier === '' || item.observed === '' || item.note === '')) {
+      !item || typeof item !== 'object' || item.verdict === '' || item.verifier === '' || item.observed === '' || item.note === '')) {
     const expected = checkReview(scope, review).queue;
     if (verification.resolutionHash !== undefined) expected.resolutionHash = verification.resolutionHash;
     const pending = verification.decisions.map(item => ({ ...item, verifier: '', observed: '', verdict: '', note: '' }));
