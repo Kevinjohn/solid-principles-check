@@ -68,13 +68,13 @@ test('the compiler accepts ES2025 target and library options from project files'
   assert.equal(result.analyzedFiles, 1);
 });
 
-test('fan-out evidence distinguishes missing local edges from installed packages', async t => {
+test('resolution coverage distinguishes missing local edges from installed packages', async t => {
   const result = await analyze(t, {
-    'solid.config.json': '{"thresholds":{"moduleMaxLocalImports":2}}',
     'src/fanout.js': "import './first.js'; import './second.js'; import './lost.js'; import '../node_modules/lib/main.js';",
     'src/first.js': 'export const first = 1;',
     'src/second.js': 'export const second = 2;',
   });
-  const fanout = result.findings.find(x => x.ruleId === 'SOLID-S05');
-  assert.deepEqual(fanout?.metrics.unresolvedLocalCandidates, ['./lost.js']);
+  const omissions = result.coverage.omissions;
+  assert.deepEqual(omissions.filter(x => x.required).map(x => x.specifier), ['./lost.js']);
+  assert.ok(omissions.some(x => x.reason === 'installed-package-import' && x.specifier === '../node_modules/lib/main.js'));
 });

@@ -1,43 +1,26 @@
 import ts from 'typescript';
-import { isMemberPrivate, isMemberProtected } from './ast_utils.mjs';
 
-// The instance type flattens inherited members, applying overrides before we
-// count optional methods. Protected members matter for substitution only.
+// Collect the public instance members used in the review context.
 export function publicSurface(node, checker) {
-  const members = new Map();
-  function record(declaration, callable, optional, name) {
-    if (!declaration?.name || isMemberPrivate(declaration, declaration.getSourceFile()) ||
-        isMemberProtected(declaration) || declaration.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)) return;
-    members.set(name, { callable, optional });
-  }
+  const methods = [];
+  const properties = [];
   if (checker) {
-    const type = checker.getTypeAtLocation(node);
-    for (const symbol of checker.getPropertiesOfType(type)) {
+    for (const symbol of checker.getPropertiesOfType(checker.getTypeAtLocation(node))) {
       const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
-      if (!declaration?.name) continue;
-      const memberType = checker.getTypeOfSymbolAtLocation(symbol, node);
-      const callable = checker.getNonNullableType(memberType).getCallSignatures().length > 0;
-      record(declaration, callable, Boolean(symbol.flags & ts.SymbolFlags.Optional), symbol.getName());
+      if (!declaration?.name || ts.isPrivateIdentifier(declaration.name) ||
+          declaration.modifiers?.some((modifier) => [ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
+            ts.SyntaxKind.StaticKeyword].includes(modifier.kind))) continue;
+      const type = checker.getNonNullableType(checker.getTypeOfSymbolAtLocation(symbol, node));
+      (type.getCallSignatures().length ? methods : properties).push(symbol.getName());
     }
   } else {
-    const declarations = ts.isTypeAliasDeclaration(node) ? node.type.members : node.members;
-    for (const member of declarations ?? []) {
+    const members = ts.isTypeAliasDeclaration(node) ? node.type.members : node.members;
+    for (const member of members ?? []) {
       if (!member.name) continue;
       const callable = ts.isMethodSignature(member) || ts.isMethodDeclaration(member) ||
-        (member.type && ts.isFunctionTypeNode(member.type)) ||
-        (member.initializer && (ts.isArrowFunction(member.initializer) || ts.isFunctionExpression(member.initializer)));
-      record(member, callable, Boolean(member.questionToken), member.name.getText());
+        (member.type && ts.isFunctionTypeNode(member.type));
+      (callable ? methods : properties).push(member.name.getText());
     }
   }
-  const methods = [];
-  const optionalMethods = [];
-  const properties = [];
-  for (const [name, { callable, optional }] of members) {
-    if (!callable) properties.push(name);
-    else {
-      methods.push(name);
-      if (optional) optionalMethods.push(name);
-    }
-  }
-  return { methods, optionalMethods, properties, memberCount: members.size, isDataOnly: methods.length === 0 };
+  return { methods, properties };
 }

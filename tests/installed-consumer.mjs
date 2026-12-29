@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -95,16 +94,16 @@ try {
   await test('installed exports and binary exercise consumer CLI journeys', async () => {
     const rules = cli('rules');
     assert.equal(rules.status, 0);
-    assert.match(rules.stdout, /SOLID-D01/);
+    for (const id of ['SOLID-S04', 'SOLID-L01', 'SOLID-L02', 'SOLID-D01', 'SOLID-D02']) {
+      assert.match(rules.stdout, new RegExp(`\\b${id}\\b`));
+    }
     const explain = cli('explain', 'SOLID-D02');
     assert.equal(explain.status, 0);
     assert.match(explain.stdout, /Layer/);
-    const pin = /\/blob\/([a-f0-9]{40})\/docs\/RULES\.md#solid-d02/.exec(explain.stdout);
-    assert.ok(pin, 'The offline explanation must point at an immutable rule reference');
-    const pinnedGuide = run(gitExecutable, ['show', pin[1] + ':docs/RULES.md'], {
-      cwd: fileURLToPath(new URL('../', import.meta.url)),
-    }).stdout;
-    assert.equal(pinnedGuide, await fs.readFile(path.join(installedPackageRoot, 'docs/RULES.md'), 'utf8'));
+    assert.ok(explain.stdout.includes('https://github.com/Kevinjohn/solid-principles-check/blob/main/docs/RULES.md#solid-d02'),
+      'The offline explanation must link to its rule section');
+    const sourceGuide = await fs.readFile(new URL('../docs/RULES.md', import.meta.url), 'utf8');
+    assert.equal(sourceGuide, await fs.readFile(path.join(installedPackageRoot, 'docs/RULES.md'), 'utf8'));
 
     const initialized = cli('init', '--target', fixtureRoot);
     assert.equal(initialized.status, 0);
@@ -169,6 +168,19 @@ try {
     assert.equal(docs.status, 0, `${docs.stderr}\n${docs.stdout}`);
     assert.equal(reportFrom(docs).findings.length, 0);
     assert.equal(reportFrom(docs).analysisStatus, 'complete');
+
+    await put('src/domain/ordinary.ts', 'export function double(value: number) { return value * 2; }');
+    const ordinaryCommit = commit('change ordinary production code');
+    const ordinaryDiff = `${docsCommit}..${ordinaryCommit}`;
+    const ordinaryCheck = cli('check', '--diff', ordinaryDiff, '--format', 'json');
+    assert.equal(ordinaryCheck.status, 0);
+    assert.deepEqual(reportFrom(ordinaryCheck).findings, []);
+    const ordinaryPrepared = cli('prepare', '--diff', ordinaryDiff);
+    assert.equal(ordinaryPrepared.status, 0);
+    const ordinaryBundle = reportFrom(ordinaryPrepared);
+    assert.equal(ordinaryBundle.prepareContext.changedProductionCodeCount, 1);
+    assert.equal(ordinaryBundle.prepareContext.recommendedReviewMode, 'single-pass');
+    assert.ok(ordinaryBundle.prepareContext.changedContext['src/domain/ordinary.ts'].sourceLines.length > 0);
 
     await put('src/broken.ts', 'export function broken( {');
     commit('add malformed TypeScript');

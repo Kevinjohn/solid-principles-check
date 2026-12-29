@@ -1,6 +1,7 @@
 import path from 'node:path';
 import ts from 'typescript';
 import { normalizePath } from '../../core/glob.mjs';
+import { resolveTshyDirectorySource } from './tshy_directory_entry.mjs';
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 
@@ -25,38 +26,6 @@ function packageJson(sources, directory) {
   } catch {
     return null;
   }
-}
-
-function oneExplicitSource(value) {
-  if (typeof value === 'string') return value;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const entries = Object.entries(value).filter(([condition]) => condition === 'default' || condition === 'source');
-  if (entries.length !== 1) return null;
-  return oneExplicitSource(entries[0][1]);
-}
-
-function tshySource(pkg, sources, directory, mainPath) {
-  const tshy = pkg.tshy;
-  if (!tshy || typeof tshy !== 'object' || !tshy.exports || typeof tshy.exports !== 'object') return null;
-  const hasRootBundle = Boolean(tshy.bundle && typeof tshy.bundle['.'] === 'string');
-  if (tshy.main !== true && !hasRootBundle) return null;
-  let key = '.';
-  const visited = new Set();
-  while (tshy.bundle && typeof tshy.bundle === 'object' && typeof tshy.bundle[key] === 'string') {
-    if (visited.has(key)) return null;
-    visited.add(key);
-    const next = tshy.bundle[key];
-    if (!next.startsWith('.')) return null;
-    key = next;
-  }
-  const rawTarget = oneExplicitSource(tshy.exports[key]);
-  const target = safeRelativeTarget(rawTarget);
-  if (!target) return null;
-  const resolved = path.posix.join(directory, target);
-  if (!isSourcePath(resolved) || !sources.has(resolved)) return null;
-  const mainStem = path.posix.basename(mainPath).replace(/\.(?:js|jsx|mjs|cjs)$/i, '').replace(/\.min$/i, '');
-  if (mainStem !== path.posix.parse(resolved).name) return null;
-  return resolved;
 }
 
 function compilerMappedSource(mainPath, packageDirectory, sources) {
@@ -149,7 +118,7 @@ export function resolveDirectoryEntry(fromRelPath, specifier, ctx) {
   if (mainPath === directory || mainPath.startsWith('../')) return null;
   if (isSourcePath(mainPath) && sources.has(mainPath)) return mainPath;
   if (!/\.(?:js|jsx|mjs|cjs)$/i.test(mainPath)) return null;
-  const explicitSource = tshySource(pkg, sources, directory, mainPath);
+  const explicitSource = resolveTshyDirectorySource(pkg, sources, directory, mainPath);
   if (explicitSource) return explicitSource;
   return compilerMappedSource(mainPath, directory, sources);
 }

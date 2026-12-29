@@ -21,7 +21,7 @@ test('presentation filters retain the complete gate and disclose hidden blockers
     analysisStatus: 'complete', exitCode: 1, failOn: 'error', shouldFail: true,
     findings: [
       { ruleId: 'SOLID-D01', tier: 'law', principle: 'D', file: 'a.ts', line: 4, message: 'blocker' },
-      { ruleId: 'SOLID-S01', tier: 'signal', principle: 'S', file: 'b.ts', line: 8, message: 'signal' },
+      { ruleId: 'SOLID-S04', tier: 'signal', principle: 'S', file: 'b.ts', line: 8, message: 'signal' },
     ],
     summary: { totalActive: 2, laws: 1, rules: 0, signals: 1, suppressed: 0, resolved: 0 },
     suppressed: [], resolved: [],

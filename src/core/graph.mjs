@@ -5,13 +5,11 @@
 
 export function buildRuntimeGraph(ir, { eagerOnly = false } = {}) {
   const adjacency = new Map();
-  const fanInSets = new Map();
   const edgeLineMap = new Map();
 
   for (const file of ir.files) {
     if (file.isTest || file.isGenerated) continue;
     if (!adjacency.has(file.path)) adjacency.set(file.path, new Set());
-    if (!fanInSets.has(file.path)) fanInSets.set(file.path, new Set());
   }
 
   for (const file of ir.files) {
@@ -20,7 +18,6 @@ export function buildRuntimeGraph(ir, { eagerOnly = false } = {}) {
       if (imp.isTypeOnly || !imp.resolvedPath || (eagerOnly && imp.isDeferred)) continue;
       if (!adjacency.has(imp.resolvedPath)) continue;
       adjacency.get(file.path).add(imp.resolvedPath);
-      fanInSets.get(imp.resolvedPath).add(file.path);
       const edgeKey = JSON.stringify([file.path, imp.resolvedPath]);
       if (!edgeLineMap.has(edgeKey)) {
         edgeLineMap.set(edgeKey, imp.line);
@@ -28,12 +25,7 @@ export function buildRuntimeGraph(ir, { eagerOnly = false } = {}) {
     }
   }
 
-  const fanIn = new Map();
-  for (const [node, callers] of fanInSets.entries()) {
-    fanIn.set(node, callers.size);
-  }
-
-  return { adjacency, fanIn, edgeLineMap };
+  return { adjacency, edgeLineMap };
 }
 
 export function findCircularSCCs(adjacency) {

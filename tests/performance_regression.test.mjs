@@ -30,7 +30,7 @@ function scope(changedFiles = []) {
 
 function finding() {
   return createFinding({
-    ruleId: 'SOLID-S01', file: 'src/value.ts', line: 1, symbol: 'value',
+    ruleId: 'SOLID-S04', file: 'src/value.ts', line: 1, symbol: 'value',
     message: 'Fixture finding',
   });
 }
@@ -39,7 +39,7 @@ test('custom rules always evaluate both snapshots, including docs-only and polic
   const config = mergeConfig({}, {});
   const base = snapshot({ config });
   let evaluations = 0;
-  const rules = [{ id: 'SOLID-S01', evaluate: () => { evaluations++; return [finding()]; } }];
+  const rules = [{ id: 'SOLID-S04', evaluate: () => { evaluations++; return [finding()]; } }];
 
   const docs = compareSnapshots({ head: snapshot({ config }), base, rules, scope: scope(['README.md']), complete: true });
   assert.equal(evaluations, 2, 'custom rules are never assumed pure for reuse');

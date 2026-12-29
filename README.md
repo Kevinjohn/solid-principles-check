@@ -19,7 +19,7 @@ For an isolated consumer, pack the same checkout with `pnpm pack --pack-destinat
 ```sh
 pnpm exec solid-principles-check check
 pnpm exec solid-principles-check check --diff origin/main...HEAD --format markdown
-pnpm exec solid-principles-check check --all --tier law,rule --top 10
+pnpm exec solid-principles-check check --all --tier law --top 10
 pnpm exec solid-principles-check rules
 pnpm exec solid-principles-check explain SOLID-L01
 ```
@@ -48,19 +48,20 @@ With this policy, adding `import "../infra/db"` to `src/domain/orders.ts` produc
 
 Use `"rules": { "SOLID-S04": "off" }` to disable a check. For a narrow exception, place `// solid-ignore(SOLID-D02): migration tracked by the data team` immediately above the reported line. `solid-ignore-file` applies to the whole file. Configured `departures` accept a rule, path glob, reason and optional id, symbol, owner and UTC expiry. An expired or removed exception can reactivate an unchanged finding.
 
+Older configurations may reference retired or skill-only rule IDs and thresholds. Remove those entries before upgrading. The checker rejects them with exit 2. See the [migration table](docs/SPEC.md#rule-and-configuration-migration) for the supported IDs and threshold keys.
+
 ## Read the result
 
 | Outcome | `none` | `error` | `warning` |
 |---|---:|---:|---:|
 | Complete, no active law or rule | 0 | 0 | 0 |
-| Rule, no law | 0 | 0 | 1 |
 | Law | 0 | 1 | 1 |
 | Only unsupported code in scope | 0 | 2 | 2 |
 | Incomplete required analysis or invalid request | 2 | 2 | 2 |
 
-A **law** needs mechanical evidence such as a directed eager-load cycle or a configured layer violation. A **rule** is a narrower warning. A **signal** is a question for the reviewer and never sets the threshold. Incomplete analysis takes precedence over a threshold breach. Review `analysisStatus`, `coverage`, `shouldFail` and `exitCode` together.
+A **law** needs mechanical evidence such as a directed eager-load cycle or a configured layer violation. The S04 **signal** is a question for the reviewer and never sets the threshold. Incomplete analysis takes precedence over a threshold breach. Review `analysisStatus`, `coverage`, `shouldFail` and `exitCode` together.
 
-The [25 checks](docs/RULES.md) use the TypeScript compiler and structural heuristics. The supported extensions are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`. Contract and diagnostic checks need evidence that untyped JavaScript often lacks. Other languages appear in coverage and receive no mechanical verdict. See the [applicability and migration notes](docs/SPEC.md) for limitations.
+The [five mechanical checks](docs/RULES.md) use the TypeScript compiler and structural evidence. The supported extensions are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`. Contract and diagnostic checks need evidence that untyped JavaScript often lacks. Other languages appear in coverage and receive no mechanical verdict. See the [applicability and migration notes](docs/SPEC.md) for limitations.
 
 ## Integrate with GitHub
 
@@ -78,8 +79,10 @@ pnpm exec solid-principles-check check --diff origin/main...HEAD --fail-on error
 
 `check.json` contains the mechanical decision. `change.json` also contains selected source lines and policy. Keep it out of ordinary CI artifacts. Give an authorized external agent the bundle, the checker commit SHA, the [skill](skills/solid-pr-review/SKILL.md) and its [rubrics](skills/solid-pr-review/rubrics.md) from that same revision. The skill accounts for omissions and returns a separate advisory review. The checker never starts an agent or transmits that bundle. In the [Action](docs/ACTION.md#private-preparation), `prepare: 'true'` makes the same bundle available to a trusted step in that job.
 
+Preparation includes eligible production changes for skill review even when the mechanical report has no active findings. Review the supplied source and omissions before drawing conclusions. Architectural judgments remain advisory and do not change the mechanical decision.
+
 ## Development
 
-Run `pnpm test`, `pnpm run check:self` and `pnpm run docs:rules`. Check the generated diff before committing. The [example tests](tests/project_examples.test.mjs) exercise each detector with a trigger, near miss and correction. These structural fixtures test the reported finding. Some corrections deliberately change behavior, such as fixing an incompatible return type or removing recursion. The [role examples](tests/rule_examples.test.mjs) also compare calls before and after splitting a contract. The self-check covers this repository’s selected source under [its own policy](solid.config.json). It does not measure accuracy in a consumer codebase.
+Run `pnpm test`, `pnpm run check:self` and `pnpm run docs:rules`. Check the generated diff before committing. The example tests exercise mechanical findings and controls. Some corrections deliberately change behavior, such as fixing an incompatible return type. The portable skill uses separate review guidance for architectural judgments. The self-check covers this repository’s selected source under [its own policy](solid.config.json). It does not measure accuracy in a consumer codebase.
 
 [MIT license](LICENSE)

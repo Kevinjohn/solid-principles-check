@@ -5,25 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { tsJsAdapter } from '../src/adapters/ts-js/index.mjs';
-import { mergeConfig } from '../src/core/config.mjs';
 import { formatJsonReport } from '../src/reporters/json.mjs';
 import { formatMarkdownReport } from '../src/reporters/markdown.mjs';
 import { formatSarifReport } from '../src/reporters/sarif.mjs';
 import { formatTerminalReport } from '../src/reporters/terminal.mjs';
-import { ispBloatedInterfaceRule } from '../src/rules/isp.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(REPO_ROOT, 'bin/solid-principles-check.mjs');
 
 function finding(overrides = {}) {
   return {
-    ruleId: 'SOLID-I03', principle: 'I', tier: 'signal', file: 'src/api.ts', line: 12, endLine: 30,
-    message: 'This interface serves separate caller roles.',
-    evidence: ['ReaderStore calls [read, list].', 'WriterStore calls [create, update].'],
-    whyItHurts: 'Changes to one caller role can break unrelated users.',
-    minimalRefactor: 'Split Reader and Writer contracts.',
-    metrics: { callerRoles: [{ methods: ['read', 'list'], callerCount: 2 }, { methods: ['create', 'update'], callerCount: 1 }], totalCallSites: 3 },
+    ruleId: 'SOLID-S04', principle: 'S', tier: 'signal', file: 'src/api.ts', line: 12, endLine: 30,
+    message: 'This function exceeds both thresholds.',
+    evidence: ['Code lines 98.', 'Complexity 15.'],
+    whyItHurts: 'Branching complicates path coverage.',
+    minimalRefactor: 'Review the branch structure.',
+    metrics: { codeLines: 98, complexity: 15 },
     ...overrides,
   };
 }
@@ -43,23 +40,19 @@ function report(overrides = {}) {
   };
 }
 
-test('mechanical Markdown and terminal show typed caller roles, empty-role guard, and exact exclusions', () => {
+test('mechanical Markdown and terminal show evidence and exact exclusions', () => {
   const markdown = formatMarkdownReport(report());
-  assert.match(markdown, /Caller role 1 \(2 caller\(s\)\): `read`, `list`/);
-  assert.match(markdown, /Caller role 2 \(1 caller\(s\)\): `create`, `update`/);
-  assert.match(markdown, /Split Reader and Writer contracts/);
+  assert.match(markdown, /Code lines/);
+  assert.match(formatTerminalReport(report(), { color: false }), /Complexity 15/);
   assert.match(markdown, /invalid-inline-ignore/);
   assert.match(markdown, /Unknown rule identifier/);
-  const empty = formatMarkdownReport(report({ findings: [finding({ metrics: {} })], coverage: { omissions: [], unsupportedCodeFiles: [], nonCodeChangedFiles: [] } }));
-  assert.doesNotMatch(empty, /Caller role|Caller sites observed/);
-  assert.match(formatTerminalReport(report(), { color: false }), /Caller role 2 \(1 caller\(s\)\): create, update/);
 });
 
 test('repeated signals share advice while retaining every site, cause and distinct recommendation', () => {
   const input = report({
     findings: [
       finding(),
-      finding({ line: 42, endLine: 43, message: 'Second interface', evidence: ['Second caller.'],
+      finding({ line: 42, endLine: 43, message: 'Second function', evidence: ['Second measurement.'],
         cause: { kind: 'source', files: ['src/change.ts'] } }),
       finding({ line: 54, endLine: 55, minimalRefactor: 'Inspect the logger separately.' }),
       finding({ file: 'src/other.ts' }),
@@ -69,10 +62,10 @@ test('repeated signals share advice while retaining every site, cause and distin
   });
   const original = formatJsonReport(input);
   for (const output of [formatMarkdownReport(input), formatTerminalReport(input, { color: false })]) {
-    assert.equal(output.split('Split Reader and Writer contracts.').length - 1, 2);
+    assert.equal(output.split('Review the branch structure.').length - 1, 2);
     assert.match(output, /src\/api.ts:42-43/);
-    assert.match(output, /Second interface/);
-    assert.match(output, /Second caller/);
+    assert.match(output, /Second function/);
+    assert.match(output, /Second measurement/);
     assert.match(output, /src\/change.ts/);
     assert.match(output, /Inspect the logger separately/);
   }
@@ -86,27 +79,9 @@ test('Markdown keeps advice when the first matching block exceeds the comment li
   ] }));
   assert.match(markdown, /1 active block/);
   assert.match(markdown, /src\/api.ts:42-43/);
-  assert.match(markdown, /Split Reader and Writer contracts/);
+  assert.match(markdown, /Review the branch structure/);
 });
 
-test('Markdown renders caller roles produced from typed source analysis', async () => {
-  const sources = new Map([
-    ['src/port.ts', 'export interface Port { read(): void; list(): void; write(): void; close(): void; reset(): void; open(): void; sync(): void; flush(): void; wait(): void; ping(): void; start(): void; stop(): void; }'],
-    ['src/readers.ts', "import type { Port } from './port.js'; export function read(port: Port) { port.read(); port.list(); } export function list(port: Port) { port.read(); }"],
-    ['src/writers.ts', "import type { Port } from './port.js'; export function write(port: Port) { port.write(); port.close(); }"],
-  ]);
-  const files = [...sources.keys()];
-  const adapted = await tsJsAdapter.analyze({ files, allRepoFiles: files, sourceMap: sources });
-  const typedFinding = ispBloatedInterfaceRule.evaluate({ headIR: adapted, config: mergeConfig() })
-    .find((item) => item.file === 'src/port.ts');
-  assert.ok(typedFinding);
-  assert.equal(typedFinding.metrics.callerRoles.length, 2);
-  assert.equal(typedFinding.metrics.totalCallSites, 3);
-  const markdown = formatMarkdownReport(report({ findings: [typedFinding] }));
-  assert.match(markdown, /Caller role 1 \(2 caller\(s\)\): `list`, `read`/);
-  assert.match(markdown, /Caller role 2 \(1 caller\(s\)\): `close`, `write`/);
-  assert.match(markdown, /Caller sites observed: 3/);
-});
 
 test('Markdown preserves exact punctuation in paths and links resolved locations to base', () => {
   const prior = process.env.GITHUB_REPOSITORY;

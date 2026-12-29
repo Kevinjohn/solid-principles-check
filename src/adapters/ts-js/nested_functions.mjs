@@ -52,7 +52,7 @@ export function analyzeNestedFunctions(sourceFile, executionOwners, recordFuncti
       if (comparisonPath || !name) {
         comparisonPath = [...(comparisonPath ?? [parentOwner]), name ?? anonymousCallbackRole(node)];
       }
-      recordFunction(node, owner, node.getStart(sourceFile), node.getEnd(), false, comparisonPath);
+      recordFunction(node, owner, comparisonPath);
     }
     ts.forEachChild(node, (child) => analyzeNested(child, owner, comparisonPath));
   }

@@ -16,12 +16,12 @@ function result(overrides = {}) {
     summary: { laws: 1, rules: 1, signals: 1, suppressed: 1, resolved: 1 },
     findings: [
       {
-        ruleId: 'SOLID-I03', principle: 'I', tier: 'signal', file: 'src/api.ts', line: 12, endLine: 30,
-        symbol: 'Api', message: 'This interface serves separate caller roles.',
-        evidence: ['Reader caller calls [read, list].', 'Writer caller calls [create, update].'],
-        whyItHurts: 'Changes to one caller role can break unrelated users.',
-        minimalRefactor: 'Split Reader and Writer contracts.',
-        metrics: { callerRoles: [{ methods: ['read', 'list'], callerCount: 2 }, { methods: ['create', 'update'], callerCount: 1 }], totalCallSites: 3 },
+        ruleId: 'SOLID-S04', principle: 'S', tier: 'signal', file: 'src/api.ts', line: 12, endLine: 30,
+        symbol: 'Api', message: 'This function exceeds both thresholds.',
+        evidence: ['Code lines 98.', 'Complexity 15.'],
+        whyItHurts: 'Branching complicates path coverage.',
+        minimalRefactor: 'Review the branch structure.',
+        metrics: { codeLines: 98, complexity: 15 },
       },
       {
         ruleId: 'SOLID-L01', principle: 'L', tier: 'law', file: 'src/api.ts', line: 4, endLine: 8,
@@ -38,7 +38,7 @@ function result(overrides = {}) {
       },
     ],
     resolved: [{ ruleId: 'SOLID-S04', principle: 'S', tier: 'signal', file: 'src/old.ts', line: 9, endLine: 13, message: 'Large function was split.', baseCommit: 'a'.repeat(40), headFile: 'src/new.ts' }],
-    suppressed: [{ ruleId: 'SOLID-D04', principle: 'D', tier: 'signal', file: 'src/api.ts', line: 38, departure: { reason: 'Temporary adapter boundary.' } }],
+    suppressed: [{ ruleId: 'SOLID-D02', principle: 'D', tier: 'signal', file: 'src/api.ts', line: 38, departure: { reason: 'Temporary adapter boundary.' } }],
     policyImpacts: [{ ruleId: 'SOLID-D02', principle: 'D', tier: 'rule', file: 'src/api.ts', line: 35, change: 'introduced', message: 'New layer rule affected this dependency.' }],
     coverage: {
       omissions: [
@@ -58,12 +58,11 @@ test('Markdown preserves evidence, tiers, complete ranges, repository revisions,
   try {
     const markdown = formatMarkdownReport(result());
     assert.ok(markdown.indexOf('SOLID-L01') < markdown.indexOf('SOLID-D02'));
-    assert.ok(markdown.indexOf('SOLID-D02') < markdown.indexOf('SOLID-I03'));
+    assert.ok(markdown.indexOf('SOLID-D02') < markdown.indexOf('SOLID-S04'));
     assert.match(markdown, /src\/api\.ts:4-8/);
     assert.match(markdown, /blob\/b{40}\/src\/api\.ts#L4-L8/);
     assert.match(markdown, /blob\/a{40}\/src\/old\.ts#L9-L13/);
-    assert.match(markdown, /Reader caller calls/);
-    assert.match(markdown, /Caller role 2/);
+    assert.match(markdown, /Code lines/);
     assert.match(markdown, /Why it matters/);
     assert.match(markdown, /Suggested change/);
     assert.match(markdown, /invalid-inline-ignore/);
@@ -126,12 +125,12 @@ test('Markdown preserves punctuation in paths and omits repository links for inv
   }
 });
 
-test('terminal report keeps textual tiers, ranges, caller evidence and coverage without color', () => {
+test('terminal report keeps textual tiers, ranges, measurement evidence and coverage without color', () => {
   const output = formatTerminalReport(result(), { color: false });
   assert.match(output, /\[LAW\].*SOLID-L01.*src\/api\.ts:4-8/);
   assert.match(output, /\[RULE\].*SOLID-D02/);
-  assert.match(output, /\[SIGNAL\].*SOLID-I03.*src\/api\.ts:12-30/);
-  assert.match(output, /Reader caller calls/);
+  assert.match(output, /\[SIGNAL\].*SOLID-S04.*src\/api\.ts:12-30/);
+  assert.match(output, /Code lines/);
   assert.match(output, /parse-error/);
   assert.match(output, /Unsupported code: src\/native\.py/);
   assert.doesNotMatch(output, /\x1b\[/);

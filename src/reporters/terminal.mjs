@@ -38,10 +38,6 @@ function appendFinding(lines, finding, color, { resolved = false } = {}) {
   if (finding.cause?.files?.length) lines.push(`  Triggering change (${finding.cause.kind ?? 'change'}): ${finding.cause.files.join(', ')}`);
   if (finding.previousDeparture?.reason) lines.push(`  Previous exception: ${finding.previousDeparture.reason}`);
   for (const evidence of finding.evidence ?? []) lines.push(`  Evidence: ${evidence}`);
-  for (const [index, role] of (finding.metrics?.callerRoles ?? []).entries()) {
-    lines.push(`  Caller role ${index + 1} (${role.callerCount ?? 0} caller(s)): ${(role.methods ?? []).join(', ')}`);
-  }
-  if (Number.isFinite(finding.metrics?.totalCallSites)) lines.push(`  Caller sites observed: ${finding.metrics.totalCallSites}`);
   if (finding.whyItHurts) lines.push(`  Why it matters: ${finding.whyItHurts}`);
   if (finding.minimalRefactor) lines.push(`  Suggested change: ${paint('2', finding.minimalRefactor, color)}`);
 }

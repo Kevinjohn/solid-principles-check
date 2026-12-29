@@ -77,7 +77,7 @@ function coverageFor(snapshot, side, prefix) {
     }
     if (file.parseErrors?.length) add('parse-error', 'parse', true, { diagnostics: file.parseErrors });
     for (const directive of file.inlineIgnores ?? []) {
-      if (directive.invalid) add('invalid-inline-ignore', 'policy', false, { line: directive.line, message: directive.reason });
+      if (directive.invalid) add('invalid-inline-ignore', 'policy', Boolean(directive.requiresMigration), { line: directive.line, message: directive.reason });
     }
     for (const imp of file.imports) {
       if (imp.installedPackage) {
@@ -125,8 +125,6 @@ function selectionFor(snapshot) {
     ...(snapshot.compilerInputs && { compilerInputs: snapshot.compilerInputs }),
     analyzed: snapshot.ir.files.map(file => file.path),
     excludedBy: snapshot.config.ignore,
-    compositionRoots: snapshot.ir.files.filter(file => file.isCompositionRoot && !file.isTest && !file.isGenerated)
-      .map(file => file.path).sort(),
   };
 }
 

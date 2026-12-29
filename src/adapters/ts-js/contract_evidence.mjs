@@ -1,88 +1,6 @@
 import ts from 'typescript';
-import { getLineNumber, memberDeclarationKey } from './ast_utils.mjs';
+import { getLineNumber } from './ast_utils.mjs';
 import { createSnapshotProject } from './project.mjs';
-
-function getConcreteBaseBehavior(declaration, file, sourceFile) {
-  if (!declaration?.body) return null;
-  const effectCalls = new Set();
-  const writes = new Set();
-  const visit = (node) => {
-    if (node !== declaration.body && ts.isFunctionLike(node)) return;
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      let receiver = node.expression.expression;
-      while (ts.isPropertyAccessExpression(receiver)) receiver = receiver.expression;
-      const methodName = node.expression.name.text;
-      const isConsoleOutput = ts.isIdentifier(receiver) && receiver.text === 'console' && /^(?:log|info|warn|error)$/u.test(methodName);
-      if ((receiver.kind === ts.SyntaxKind.ThisKeyword && /^(?:write|save|persist|send|emit|notify|update|delete|create|commit|publish|record|mutate|release|acquire|log|post|put|flush|close|remove|insert|append)$/iu.test(methodName)) || isConsoleOutput) {
-        effectCalls.add(node.expression.getText(sourceFile));
-      }
-    }
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-      const target = node.left;
-      if (ts.isPropertyAccessExpression(target) && target.expression.kind === ts.SyntaxKind.ThisKeyword) {
-        writes.add(target.getText(sourceFile));
-      }
-    }
-    if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-      [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) {
-      const target = ts.isPrefixUnaryExpression(node) ? node.operand : node.operand;
-      if (ts.isPropertyAccessExpression(target) && target.expression.kind === ts.SyntaxKind.ThisKeyword) {
-        writes.add(target.getText(sourceFile));
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(declaration.body);
-  const evidence = [
-    ...[...effectCalls].map((call) => `calls ${call}`),
-    ...[...writes].map((field) => `writes ${field}`),
-  ];
-  return {
-    file,
-    line: getLineNumber(sourceFile, declaration.getStart(sourceFile)),
-    endLine: getLineNumber(sourceFile, declaration.getEnd()),
-    concrete: true,
-    effectCalls: [...effectCalls],
-    writes: [...writes],
-    evidence,
-  };
-}
-
-function contractSignature(checker, member, declaration) {
-  let typeText = '';
-  let memberType;
-  try {
-    memberType = checker.getTypeOfSymbolAtLocation(member, declaration);
-    typeText = checker.typeToString(memberType, declaration, ts.TypeFormatFlags.NoTruncation);
-  } catch {
-    typeText = '';
-  }
-  const parameters = (memberType ? checker.getSignaturesOfType(memberType, ts.SignatureKind.Call) : []).map((signature) =>
-    signature.getParameters().map((parameter, index) => {
-      const parameterDeclaration = parameter.valueDeclaration ?? parameter.declarations?.[0];
-      let parameterType = '';
-      try {
-        if (parameterDeclaration) {
-          parameterType = checker.typeToString(
-            checker.getTypeOfSymbolAtLocation(parameter, parameterDeclaration),
-            parameterDeclaration,
-            ts.TypeFormatFlags.NoTruncation,
-          );
-        }
-      } catch {
-        parameterType = '';
-      }
-      return {
-        name: parameter.getName(),
-        index,
-        optional: Boolean(parameter.flags & ts.SymbolFlags.Optional),
-        rest: Boolean(parameterDeclaration?.dotDotDotToken),
-        typeText: parameterType,
-      };
-    }),
-  );
-  return { typeText, parameters };
-}
 
 export function extractContractEvidence(node, ctx) {
   const checker = ctx.checker;
@@ -99,7 +17,7 @@ export function extractContractEvidence(node, ctx) {
     if (diagnosticCache.has(memberNode)) return diagnosticCache.get(memberNode);
     const projectContext = ctx.projectContext;
     const result = { code: null, start: null, length: null };
-    if (!projectContext?.sources || !memberNode?.name || !memberNode.body) {
+    if (!projectContext?.sources || !memberNode?.name || (!memberNode.body && !memberNode.initializer)) {
       diagnosticCache.set(memberNode, result);
       return result;
     }
@@ -120,30 +38,26 @@ export function extractContractEvidence(node, ctx) {
     const masked = directive.text.replace(/[^\r\n]/g, ' ');
     const sources = new Map(projectContext.sources);
     sources.set(sourcePath, `${originalText.slice(0, directive.pos)}${masked}${originalText.slice(directive.end)}`);
-    try {
-      const replay = createSnapshotProject({
-        files: projectContext.files,
-        sources,
-        compilerOptionsOverride: projectContext.compilerOptions,
-        partitioned: projectContext.partitioned,
-        currentDirectory: projectContext.currentDirectory,
-      });
-      const replaySource = replay.sourceFiles.get(sourcePath);
-      for (const diagnostic of replay.program.getSemanticDiagnostics(replaySource)) {
-        if (diagnostic.code !== 2416 || diagnostic.file?.fileName !== replaySource?.fileName || diagnostic.start == null) continue;
-        if (diagnostic.start < memberNode.getStart(ctx.sourceFile) || diagnostic.start > memberNode.getEnd()) continue;
-        const alreadyPresent = projectContext.program.getSemanticDiagnostics(ctx.sourceFile).some((original) =>
-          original.code === diagnostic.code && original.file?.fileName === diagnostic.file.fileName &&
-          original.start === diagnostic.start && original.length === diagnostic.length,
-        );
-        if (alreadyPresent) continue;
-        result.code = diagnostic.code;
-        result.start = diagnostic.start;
-        result.length = diagnostic.length ?? null;
-        break;
-      }
-    } catch {
-      // Failed isolated replay cannot confirm a contract diagnostic.
+    const replay = createSnapshotProject({
+      files: projectContext.files,
+      sources,
+      compilerOptionsOverride: projectContext.compilerOptions,
+      partitioned: projectContext.partitioned,
+      currentDirectory: projectContext.currentDirectory,
+    });
+    const replaySource = replay.sourceFiles.get(sourcePath);
+    for (const diagnostic of replay.program.getSemanticDiagnostics(replaySource)) {
+      if (diagnostic.code !== 2416 || diagnostic.file?.fileName !== replaySource?.fileName || diagnostic.start == null) continue;
+      if (diagnostic.start < memberNode.getStart(ctx.sourceFile) || diagnostic.start > memberNode.getEnd()) continue;
+      const alreadyPresent = projectContext.program.getSemanticDiagnostics(ctx.sourceFile).some((original) =>
+        original.code === diagnostic.code && original.file?.fileName === diagnostic.file.fileName &&
+        original.start === diagnostic.start && original.length === diagnostic.length,
+      );
+      if (alreadyPresent) continue;
+      result.code = diagnostic.code;
+      result.start = diagnostic.start;
+      result.length = diagnostic.length ?? null;
+      break;
     }
     diagnosticCache.set(memberNode, result);
     return result;
@@ -206,7 +120,6 @@ export function extractContractEvidence(node, ctx) {
     visit(rootType, rootDeclaration);
     return [...members.values()];
   };
-  const instance = heritage.length ? checker.getTypeAtLocation(node) : null;
   const targets = [];
   for (const typeNode of heritage) {
     let type;
@@ -234,32 +147,18 @@ export function extractContractEvidence(node, ctx) {
         if (declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.PrivateKeyword) || (declaration.name && ts.isPrivateIdentifier(declaration.name))) continue;
         const source = declaration.getSourceFile?.();
         const relativePath = snapshotPathFor(source);
-        const { typeText, parameters } = contractSignature(checker, member, declaration);
-        const tags = member.getJsDocTags?.() ?? [];
-        const explicitText = tags
-          .filter((tag) => tag.name === 'remarks' || tag.name === 'throws')
-          .map((tag) => typeof tag.text === 'string' ? tag.text : (tag.text ?? []).map((part) => part.text).join(''))
-          .join(' ')
-          .trim();
-        const positiveEffectText = explicitText.replace(/\b(?:must|should|is required to|are required to)\s+(?:not|never)\s+/giu, '');
-        const effect = /\b(?:must|should|required|requires)\b[\s\S]*\b(?:write|save|persist|send|emit|notify|update|delete|create|return|throw|reject|close|flush|commit|publish|record|mutate|release|acquire)\b/iu.test(positiveEffectText)
-          ? explicitText
-          : null;
+        const memberType = checker.getTypeOfSymbolAtLocation(member, declaration);
+        const callable = checker.getSignaturesOfType(memberType, ts.SignatureKind.Call).length > 0;
         const ownDeclaration = node.members.find((candidate) => candidate.name?.getText(ctx.sourceFile) === member.getName());
         const diagnostic = ownDeclaration ? getSuppressedContractDiagnostic(ownDeclaration) : { code: null, start: null, length: null };
         const incompatible = diagnostic.code === 2416;
-        const baseBehavior = getConcreteBaseBehavior(declaration, relativePath, source);
         members.push({
           name: member.getName(),
-          contractKey: memberDeclarationKey(declaration),
-          declaredOnInstance: Boolean(instance.getProperty(member.getName())),
           optional: Boolean(member.flags & ts.SymbolFlags.Optional),
           file: relativePath,
           line: getLineNumber(source, declaration.getStart(source)),
-          typeText,
-          parameters,
-          effect,
-          baseBehavior,
+          typeText: incompatible ? checker.typeToString(memberType, declaration, ts.TypeFormatFlags.NoTruncation) : undefined,
+          callable,
           incompatible,
           diagnosticCode: diagnostic.code,
           diagnosticStart: diagnostic.start,

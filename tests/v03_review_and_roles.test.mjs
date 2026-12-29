@@ -20,80 +20,6 @@ function runGit(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
 
-test('v0.3: data-driven ISP caller-role clustering suggests concrete Role 1 vs Role 2 splits', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-isp-roles-'));
-  try {
-    await fs.mkdir(path.join(dir, 'src'), { recursive: true });
-    await fs.writeFile(
-      path.join(dir, 'src/ports.ts'),
-      `export interface AccountPort {
-  findById(id: string): Promise<string | null>;
-  listUsers(): Promise<string[]>;
-  countUsers(): Promise<number>;
-  getProfile(id: string): Promise<string>;
-  getPreferences(id: string): Promise<string>;
-  suspendUser(id: string): Promise<void>;
-  deleteUser(id: string): Promise<void>;
-  rotateApiKey(id: string): Promise<string>;
-  impersonate(id: string): Promise<void>;
-  exportAuditCsv(): Promise<string>;
-}
-`,
-    );
-
-    await fs.writeFile(
-      path.join(dir, 'src/readerA.ts'),
-      `import type { AccountPort } from './ports.js';
-export async function loadDashboard(port: AccountPort, id: string) {
-  const user = await port.findById(id);
-  const all = await port.listUsers();
-  return { user, total: all.length, count: await port.countUsers() };
-}
-`,
-    );
-
-    await fs.writeFile(
-      path.join(dir, 'src/readerB.ts'),
-      `import type { AccountPort } from './ports.js';
-export async function loadProfile(port: AccountPort, id: string) {
-  return [await port.findById(id), await port.getProfile(id)];
-}
-`,
-    );
-
-    await fs.writeFile(
-      path.join(dir, 'src/adminA.ts'),
-      `import type { AccountPort } from './ports.js';
-export async function lockAccount(port: AccountPort, id: string) {
-  await port.suspendUser(id);
-  await port.rotateApiKey(id);
-}
-`,
-    );
-
-    await fs.writeFile(
-      path.join(dir, 'src/adminB.ts'),
-      `import type { AccountPort } from './ports.js';
-export async function purgeAccount(port: AccountPort, id: string) {
-  await port.suspendUser(id);
-  await port.deleteUser(id);
-  return port.exportAuditCsv();
-}
-`,
-    );
-
-    const result = await checkSolid({ repoRoot: dir, scanAll: true });
-    const i03 = result.findings.find((f) => f.ruleId === 'SOLID-I03' && f.symbol === 'AccountPort');
-    assert.ok(i03, 'Expected SOLID-I03 finding for AccountPort');
-    assert.ok(Array.isArray(i03.metrics?.callerRoles), 'Expected metrics.callerRoles');
-    assert.equal(i03.metrics.callerRoles.length, 2, 'Expected 2 disjoint caller roles');
-    assert.match(i03.minimalRefactor, /Role 1 \(\d+ callers?\): \[/);
-    assert.match(i03.minimalRefactor, /Role 2 \(\d+ callers?\): \[/);
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
 test('v0.3: diff mode celebrates resolved SOLID debt in JSON, Terminal, Markdown, and PR comments', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-resolved-'));
   try {
@@ -181,7 +107,7 @@ export class ReadOnlyStore implements ReadableStore {
   }
 });
 
-test('v0.3: explain command covers all 25 rules and rejects unknown IDs with exit code 2', () => {
+test('v0.3: explain command covers all mechanical checks and rejects unknown IDs with exit code 2', () => {
   for (const ruleId of Object.keys(RULE_CATALOG)) {
     const info = explainRule(ruleId);
     assert.ok(info, `Missing guide for ${ruleId}`);
@@ -190,8 +116,8 @@ test('v0.3: explain command covers all 25 rules and rejects unknown IDs with exi
   }
 
   const out = execFileSync(process.execPath, [CLI_PATH, 'explain', 'solid-d01'], { encoding: 'utf8' });
-  assert.match(out, /SOLID-D01 — Circular Dependency/);
-  assert.match(out, /Before \(problematic\):/);
+  assert.match(out, /SOLID-D01 - Circular Dependency/);
+  assert.match(out, /Illustration A:/);
   assert.match(out, /docs\/RULES\.md#solid-d01/);
 
   let exitCode = 0;
@@ -203,7 +129,7 @@ test('v0.3: explain command covers all 25 rules and rejects unknown IDs with exi
   assert.equal(exitCode, 2);
 });
 
-test('v0.3: dogfood self-check achieves 0 laws, 0 rules, AND 0 signals across all 25 rules', async () => {
+test('v0.3: dogfood self-check achieves 0 laws, 0 rules, AND 0 signals across mechanical checks', async () => {
   const result = await checkSolid({ repoRoot: REPO_ROOT, scanAll: true });
   assert.equal(result.summary.laws, 0, `Expected 0 laws, got ${JSON.stringify(result.findings)}`);
   assert.equal(result.summary.rules, 0, `Expected 0 rules, got ${JSON.stringify(result.findings)}`);

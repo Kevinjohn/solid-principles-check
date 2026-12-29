@@ -64,7 +64,7 @@ The Action installs its own production dependency from the `pnpm-lock.yaml` ship
 
 ## Private preparation
 
-The default `prepare: 'false'` leaves `prepare-file` empty. On a trusted runner, add `prepare: 'true'` to the checker's `with` block to create a source-bearing JSON bundle under the runner's temporary directory. The mechanical decision and retained report types stay the same. Mechanical JSON also records `recommendedReviewMode` when preparation is enabled. Keep the explicit report paths in the example. Uploading the whole temporary directory can disclose source and policy.
+The default `prepare: 'false'` leaves `prepare-file` empty. On a trusted runner, add `prepare: 'true'` to the checker's `with` block to create a source-bearing JSON bundle under the runner's temporary directory. The mechanical decision and retained report types stay the same. Mechanical JSON also records `recommendedReviewMode` when preparation is enabled. Eligible production changes can require skill review even with zero active mechanical findings. The skill does not change the Action’s mechanical decision. Keep the explicit report paths in the example. Uploading the whole temporary directory can disclose source and policy.
 
 A trusted step in the same job can read `steps.solid.outputs.prepare-file`. For example, check the handoff without printing the contents.
 

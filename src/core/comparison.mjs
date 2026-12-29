@@ -21,16 +21,12 @@ function callbackIdentity(item, files, cls) {
   if (!files || !item.symbol?.includes('.callback:')) return null;
   const fn = files.get(item.file)?.functions.find(fn =>
     fn.comparisonOwner && fn.line <= item.line && fn.endLine >= item.line &&
-    (item.symbol === fn.name || item.symbol.startsWith(fn.name + '(') ||
-      item.symbol.startsWith(fn.name + ':provider(') || item.symbol.startsWith(fn.name + ':switch(')));
+    item.symbol === fn.name);
   if (!fn) return null;
   const [root, ...roles] = fn.comparisonOwner;
   const owner = JSON.stringify([renamedSymbol(root, cls), ...roles]);
   const key = createHash('sha256').update(owner).digest('hex').slice(0, 24);
-  return {
-    symbol: 'callback#' + key + item.symbol.slice(fn.name.length),
-    detail: item.ruleId === 'SOLID-O01' ? item.detailKey.replace(fn.name, 'callback') : item.detailKey,
-  };
+  return 'callback#' + key;
 }
 
 function identity(item, renames, classes, files) {
@@ -38,10 +34,9 @@ function identity(item, renames, classes, files) {
   const target = item.metrics?.target;
   const cls = classes?.get(item.file);
   const callback = callbackIdentity(item, files, cls);
-  let symbol = item.symbol === item.file ? map(item.file) : callback?.symbol ?? renamedSymbol(item.symbol, cls);
-  let detail = callback?.detail ?? item.detailKey;
+  const symbol = item.symbol === item.file ? map(item.file) : callback ?? renamedSymbol(item.symbol, cls);
+  let detail = item.detailKey;
   if (item.ruleId === 'SOLID-D02') detail = [item.metrics.scopeRoot, item.metrics.kind, map(target)];
-  if (item.ruleId === 'SOLID-D04') symbol = detail = map(target);
   return JSON.stringify([item.ruleId, map(item.file), symbol, detail]);
 }
 
@@ -129,9 +124,7 @@ function transition(item, prior) {
   const metricChange = item.worseningMetric - prior.worseningMetric;
   const lengthChange = item.metrics?.codeLines - prior.metrics?.codeLines;
   const longer = item.ruleId === 'SOLID-S04' && metricChange === 0 && lengthChange >= 2;
-  const moreOptional = item.ruleId === 'SOLID-I04' &&
-    (metricChange > 0 || item.metrics.optionalMethods > prior.metrics.optionalMethods);
-  if (!promoted && !longer && !moreOptional && !(metricChange >= (item.worseningMinDelta ?? 1))) return null;
+  if (!promoted && !longer && !(metricChange >= (item.worseningMinDelta ?? 1))) return null;
   if (item.ruleId === 'SOLID-S04' && prior.metrics && item.metrics) {
     const complexityChange = item.metrics.complexity - prior.metrics.complexity;
     const codeLineChange = item.metrics.codeLines - prior.metrics.codeLines;
@@ -185,59 +178,6 @@ function annotate(item, scope, touched) {
 
 // A new helper can replace several named reads with one computed lookup.
 // Keep the new finding, but the original keys cannot be proven absent.
-function environmentReads(items) {
-  const reads = new Map();
-  for (const item of items) {
-    if (item.ruleId !== 'SOLID-D05' || item.metrics?.ambientKind !== 'process.env') continue;
-    if (!reads.has(item.file)) reads.set(item.file, new Set());
-    reads.get(item.file).add(item.metrics.access);
-  }
-  return reads;
-}
-
-function projections(snapshot, path) {
-  const bodies = new Set();
-  for (const { environmentProjection: span } of snapshot.ir.byPath.get(path)?.ambientCouplings ?? []) {
-    if (span) bodies.add(snapshot.sources.get(path).slice(span.start, span.end));
-  }
-  return bodies;
-}
-
-function trackProjectedReads(reads, head, base, renameMap) {
-  for (const file of head.ir.files) {
-    if (!file.ambientCouplings?.some(read => read.environmentProjection)) continue;
-    const previous = projections(base, renameMap.get(file.path) ?? file.path);
-    const changed = [...projections(head, file.path)].some(body => !previous.has(body));
-    for (const index of changed ? [reads.all, reads.added] : [reads.all]) {
-      if (!index.has(file.path)) index.set(file.path, new Set());
-      index.get(file.path).add('process.env[computed]');
-    }
-  }
-}
-
-function mayHaveMovedRead(item, file, reads, previous, renamed) {
-  if (item.ruleId !== 'SOLID-D05' || item.metrics?.ambientKind !== 'process.env') return false;
-  const access = item.metrics.access;
-  const dynamic = access === 'process.env[computed]' || access === 'process.env';
-  const overlaps = keys => keys && (dynamic || keys.has('process.env[computed]') || keys.has('process.env'));
-  if (overlaps(reads.added.get(file.path))) return true;
-  const priorImports = new Set(previous.byPath.get(item.file).imports
-    .filter(imp => !imp.isTypeOnly).map(imp => renamed.get(imp.resolvedPath) ?? imp.resolvedPath));
-  return file.imports.some(imp => {
-    if (imp.isTypeOnly || !imp.resolvedPath) return false;
-    // A newly imported helper may have read the environment before this change.
-    const source = priorImports.has(imp.resolvedPath) ? reads.added : reads.all;
-    const keys = source.get(imp.resolvedPath);
-    return keys?.has(access) || overlaps(keys);
-  });
-}
-
-function isSymbolRename(old, items, base, head) {
-  const prior = sourceLine(base,old).replaceAll(old.symbol, '<binding>');
-  return items.some(item => item.ruleId === old.ruleId && item.symbol &&
-    prior === sourceLine(head,item).replaceAll(item.symbol, '<binding>'));
-}
-
 // A unique class declaration rename preserves the identity of its methods.
 // Keep the original symbol on resolved records, and refuse ambiguous matches.
 function classRenames(base, head, scope) {
@@ -273,13 +213,12 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
   };
   if (!base) return { items: evaluate(head, rules, head.config, context), resolved: [], policyImpacts: [] };
 
-  const stable = rules.filter(rule => !rule.handlesOwnDelta);
-  const old = evaluate(base, stable, base.config, context);
+  const old = evaluate(base, rules, base.config, context);
   const samePolicy = JSON.stringify(base.config) === JSON.stringify(head.config);
   const referenceSnapshot = base.reference ?? base;
-  const reference = samePolicy ? old : evaluate(referenceSnapshot, stable, head.config, context);
+  const reference = samePolicy ? old : evaluate(referenceSnapshot, rules, head.config, context);
   const sameInputs = reuseIdenticalInputs && samePolicy;
-  const current = sameInputs ? reference : evaluate(head, stable, head.config, { ...context, previous: base });
+  const current = sameInputs ? reference : evaluate(head, rules, head.config, { ...context, previous: base });
   const policyImpacts = samePolicy ? [] : policyChanges(old, reference);
   // The head policy establishes which sites to compare, but the old policy
   // establishes whether each existing occurrence was active or excepted.
@@ -312,24 +251,12 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
     removed.push(...matches.removed);
   }
 
-  // Growth and coordinated-dispatch rules have a history predicate of their own.
-  // Their full-scan thresholds cannot establish a fix.
-  const history = rules.filter(rule => rule.handlesOwnDelta && head.config.rules[rule.id] !== 'off')
-    .flatMap(rule => rule.evaluate({ ...context, baseIR: referenceSnapshot.ir, classRenames: classes }));
-  assignIdentities(history, head);
-  const selected = applyDepartures(history, head.ir.byPath, head.config.departures);
-  items.push(...selected.active, ...selected.suppressed);
-
   const resolved = [];
   if (complete) {
-    const reads = { added: environmentReads(items), all: environmentReads(current) };
-    trackProjectedReads(reads, head, referenceSnapshot, scope.renameMap);
     for (const item of removed) {
       const path = renamed.get(item.file) ?? item.file;
       const file = head.ir.byPath.get(path);
       if (!file || file.isGenerated || file.isTest || item.departure || introduced.has(item.id)) continue;
-      if (mayHaveMovedRead(item, file, reads, referenceSnapshot.ir, renamed)) continue;
-      if (item.ruleId === 'SOLID-D06' && isSymbolRename(item, current.filter(other => other.file === path), base, head)) continue;
       resolved.push({ ...item, baseCommit: scope.baseCommit, delta: 'resolved', headFile: path });
     }
   }

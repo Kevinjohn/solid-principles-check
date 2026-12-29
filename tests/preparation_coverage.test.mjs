@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,7 +55,7 @@ test('preparation records exact omitted source ranges after the context line bud
   });
 });
 
-test('preparation distinguishes incomplete, unsupported-only and clean recommendations', async () => {
+test('preparation distinguishes incomplete, unsupported-only and eligible clean recommendations', async () => {
   await withProject({ 'broken.ts': 'export const value = ;\n' }, async (repoRoot) => {
     const result = await checkSolid({ repoRoot, scanAll: true, includePrepareContext: true });
     assert.equal(result.analysisStatus, 'incomplete');
@@ -73,6 +74,60 @@ test('preparation distinguishes incomplete, unsupported-only and clean recommend
     const result = await checkSolid({ repoRoot, scanAll: true, includePrepareContext: true });
     assert.equal(result.analysisStatus, 'complete');
     assert.equal(result.summary.totalActive, 0);
-    assert.equal(result.prepareContext.recommendedReviewMode, 'skip-clean');
+    assert.equal(result.prepareContext.recommendedReviewMode, 'single-pass');
+    assert.equal(result.prepareContext.changedContext['clean.ts'].sourceKind, 'snapshot');
+    assert.equal('reviewReasons' in result.prepareContext, false);
+  });
+});
+
+test('clean mechanical results carry changed source and structural evidence for contextual review', async () => {
+  const before = "import { Gateway } from './gateway.js';\nexport function price(amount: number) {\n  return amount;\n}\n";
+  const after = "import { Gateway } from './gateway.js';\nexport function price(amount: number) {\n  const gateway = new Gateway();\n  return gateway.quote(amount);\n}\n";
+  await withProject({
+    'src/price.ts': before,
+    'src/gateway.ts': 'export class Gateway { quote(amount: number) { return amount; } }\n',
+    'src/clean.ts': 'export const double = (value: number) => value * 2;\n',
+    'src/ignored.test.ts': 'export const privateTest = "test-only";\n',
+    'README.md': 'Initial documentation\n',
+  }, async (repoRoot) => {
+    const git = (...args) => execFileSync('git', [
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + path.join(repoRoot, 'no-hooks'), ...args,
+    ], { cwd: repoRoot, encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    await fs.writeFile(path.join(repoRoot, 'src/price.ts'), after);
+    await fs.writeFile(path.join(repoRoot, 'src/clean.ts'), 'export const double = (value: number) => value + value;\n');
+    await fs.writeFile(path.join(repoRoot, 'src/ignored.test.ts'), 'export const privateTest = "changed-test-only";\n');
+    git('add', '.');
+    git('commit', '-qm', 'change');
+
+    const result = await checkSolid({ repoRoot, diffSpec: 'HEAD~1...HEAD', includePrepareContext: true });
+    assert.equal(result.analysisStatus, 'complete');
+    assert.equal(result.summary.totalActive, 0);
+    const prep = result.prepareContext;
+    assert.equal(prep.recommendedReviewMode, 'single-pass');
+    assert.equal(prep.changedProductionCodeCount, 2);
+    assert.deepEqual(Object.keys(prep.changedContext).sort(), ['src/clean.ts', 'src/price.ts']);
+    assert.equal('reviewReasons' in prep, false);
+    const price = prep.changedContext['src/price.ts'];
+    assert.equal(price.sourceKind, 'changed');
+    assert.deepEqual(price.changeRanges, [{ start: 3, end: 4 }]);
+    assert.match(price.diffExcerpt, /\+  const gateway = new Gateway\(\);/);
+    assert.match(price.diffExcerpt, /\n import \{ Gateway \}/);
+    assert.ok(price.imports.some(item => item.line === 1 && item.resolvedPath === 'src/gateway.ts' && item.hasRuntimeUse));
+    assert.ok(price.functions.some(item => item.name === 'price' && item.line === 2));
+    assert.ok(price.constructions.some(item => item.targetName === 'Gateway' && item.line === 3));
+    assert.ok(prep.changedContext['src/clean.ts'].sourceLines.some(item => item.line === 1));
+    assert.doesNotMatch(JSON.stringify(prep), /changed-test-only/);
+
+    await fs.writeFile(path.join(repoRoot, 'README.md'), 'Updated documentation\n');
+    git('add', 'README.md');
+    git('commit', '-qm', 'documentation');
+    const docs = await checkSolid({ repoRoot, diffSpec: 'HEAD~1...HEAD', includePrepareContext: true });
+    assert.equal(docs.prepareContext.recommendedReviewMode, 'skip-clean');
+    assert.deepEqual(Object.keys(docs.prepareContext.changedContext), []);
+    assert.deepEqual(docs.prepareContext.nonCodeChangedFiles, ['README.md']);
   });
 });

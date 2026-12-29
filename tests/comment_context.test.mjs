@@ -30,12 +30,12 @@ test('real line and block comments are extracted, including before the first tok
   const text = [
     '// solid-ignore(SOLID-L01): first-token exception',
     'export const first = 1;',
-    '/* solid-ignore(SOLID-S01): block exception */',
+    '/* solid-ignore(SOLID-S04): block exception */',
     'export const second = 2;',
   ].join('\n');
   assert.deepEqual(extract('fixture.ts', text), [
     { text: '// solid-ignore(SOLID-L01): first-token exception', line: 1 },
-    { text: '/* solid-ignore(SOLID-S01): block exception */', line: 3 },
+    { text: '/* solid-ignore(SOLID-S04): block exception */', line: 3 },
   ]);
   assert.deepEqual(extract('block-first.ts', '/* solid-ignore(SOLID-L01): first block token */\nexport const value = 1;'), [
     { text: '/* solid-ignore(SOLID-L01): first block token */', line: 1 },

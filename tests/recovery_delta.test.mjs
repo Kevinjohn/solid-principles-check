@@ -133,7 +133,7 @@ test('A required member added outside the implementation promotes a throwing stu
   f.commit({'reader.ts':'interface Port { read():string } '+reader});
   const promoted=await f.check();
   assert.equal(promoted.exitCode,1);
-  assert.deepEqual(promoted.findings.map(x=>[x.tier,x.previousTier,x.delta]),[['law','signal','worsened']]);
+  assert.deepEqual(promoted.findings.map(x=>[x.tier,x.delta]),[['law','new']]);
   assert.deepEqual(promoted.resolved,[]);
 });
 
@@ -308,22 +308,6 @@ test('Suppression, deletion and changes to other declarations cannot earn false 
   assert.deepEqual((await f.check()).resolved,[]);
 });
 
-test('D04 compares resolved targets even when every caller is unchanged', async t => {
-  const paths=target=>JSON.stringify({compilerOptions:{paths:{'@service':['./'+target]}}});
-  const files={'tsconfig.json':paths('stable.ts'),'stable.ts':db,
-    'use.ts':'import {db} from "@service"; export function use(){return db()}',
-    'unstable.ts':'import "./u"; import "./v"; import "./w"; '+db,
-    'u.ts':db,'v.ts':db,'w.ts':db};
-  for(let i=0;i<5;i++) files['caller'+i+'.ts']='import "./use"';
-  const f=history(t,files);
-  f.commit({'tsconfig.json':paths('unstable.ts')});
-  assert.deepEqual((await f.check()).findings.map(x=>[x.ruleId,x.file,x.symbol,x.cause.files]),
-    [['SOLID-D04','use.ts','unstable.ts',['tsconfig.json']]]);
-  f.commit({'tsconfig.json':paths('unstable')});
-  const same=await f.check();
-  assert.deepEqual([same.findings,same.resolved],[[],[]]);
-});
-
 test('Preparation clips named lines and never includes other packages, test files or unsupported source',async t=>{
   const many=Array.from({length:200},(_,i)=>'export const item'+i+' = '+i).join('\n');
   const f=history(t,{'a/main.ts':many,'a/example.test.ts':'export const key="test-only"',
@@ -352,16 +336,6 @@ test('Invalid directives are visible and impossible dates cannot suppress a law'
   await assert.rejects(f.check(),/expiresAt/);
 });
 
-
-test('A bounded memoizer is distinct from a mutable tenant map with a capacity limit', async t=>{
-  const trim='if (entries.size >= 512) entries.delete(entries.keys().next().value);';
-  const f=history(t,{
-    'cache.ts':'const entries=new Map(); export function memo(key){ const hit=entries.get(key); if(hit) return hit; '+trim+' const value=key.toUpperCase(); entries.set(key,value); return value; }',
-    'tenants.ts':'const entries=new Map(); export function save(key,value){ '+trim+' entries.set(key,value); }',
-  });
-  const result=await f.check({scanAll:true,diffSpec:null});
-  assert.deepEqual(result.findings.filter(x=>x.ruleId==='SOLID-D06').map(x=>x.file),['tenants.ts']);
-});
 
 test('Cycle departures apply at the changed edge and cannot transfer between files',async t=>{
   const ignore='// solid-ignore(SOLID-D01): planned migration\n';
@@ -517,15 +491,14 @@ test('A source override restores handwritten code without admitting tests, ignor
   assert.ok(restored.coverage.omissions.some(x => x.file === 'src/domain/dist/hidden.ts' && x.reason === 'ignored-by-policy'));
 });
 
-test('Entrypoint exemptions are visible and do not silently include nested store or container modules', async t => {
-  const body = 'export class Adapter { constructor(a: string, b: string) {} }';
+test('Complex function findings include entrypoints and nested modules without name-based exemptions', async t => {
+  const body = 'export function run(x) {\n if (x > 1) return 1;\n if (x > 2) return 2;\n return 0;\n}';
   const f = history(t, {
-    'solid.config.json': JSON.stringify({ thresholds: { constructorMaxParams: 2 } }),
+    'solid.config.json': JSON.stringify({ thresholds: { functionMaxLines: 3, functionMaxComplexity: 3 } }),
     'src/index.ts': body, 'src/feature/store.ts': body, 'src/feature/useStore.ts': body,
     'src/feature/container.ts': body, 'src/app.ts': '// solid-analyze-as-source\n' + body,
   });
   const report = await f.check({ scanAll: true, diffSpec: null });
-  assert.deepEqual(report.coverage.head.compositionRoots, ['src/index.ts']);
-  assert.deepEqual(report.findings.filter(x => x.ruleId === 'SOLID-S05').map(x => x.file).sort(),
-    ['src/app.ts', 'src/feature/container.ts', 'src/feature/store.ts', 'src/feature/useStore.ts']);
+  assert.deepEqual(report.findings.filter(x => x.ruleId === 'SOLID-S04').map(x => x.file).sort(),
+    ['src/app.ts', 'src/feature/container.ts', 'src/feature/store.ts', 'src/feature/useStore.ts', 'src/index.ts']);
 });

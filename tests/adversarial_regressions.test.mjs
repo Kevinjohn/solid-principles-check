@@ -145,131 +145,6 @@ export class LegacyReadOnly implements Store {
   );
 });
 
-test('adversarial: delta line blaming reports new S3Client on line 5 rather than pre-existing S3Client shifted to line 9', async () => {
-  await withTempGitRepo(
-    {
-      'src/uploader.ts': [
-        `import { S3Client } from '@aws-sdk/client-s3';`,
-        `export class Uploader {`,
-        `  upload() {`,
-        `    const existing = new S3Client({});`,
-        `    return existing;`,
-        `  }`,
-        `}`,
-      ].join('\n') + '\n',
-    },
-    async (dir) => {
-      await writeFiles(dir, {
-        'src/uploader.ts': [
-          `import { S3Client } from '@aws-sdk/client-s3';`,
-          `export class Uploader {`,
-          `  upload() {`,
-          `    const prefix = 1;`,
-          `    const fresh = new S3Client({});`,
-          `    const pad1 = 2;`,
-          `    const pad2 = 3;`,
-          `    const pad3 = 4;`,
-          `    const existing = new S3Client({});`,
-          `    return [fresh, existing, prefix, pad1, pad2, pad3];`,
-          `  }`,
-          `}`,
-        ].join('\n') + '\n',
-      });
-      runGit(dir, ['add', '.']);
-      runGit(dir, ['commit', '-m', 'insert new S3Client above pre-existing one']);
-
-      const result = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
-      const d03Findings = result.findings.filter((f) => f.ruleId === 'SOLID-D03' && f.file === 'src/uploader.ts');
-      assert.equal(d03Findings.length, 1, `Expected 1 newly introduced D03 finding, got ${JSON.stringify(d03Findings)}`);
-      assert.equal(d03Findings[0].line, 5, `Expected delta blame on line 5 (not shifted line 9), got line ${d03Findings[0].line}`);
-    },
-  );
-});
-
-test('adversarial: arrow function inside a class method preserves this-cohesion (zero false-positive SOLID-S01)', async () => {
-  const pad = (prefix, n) => Array.from({ length: n }, (_, i) => `    const ${prefix}${i} = ${i};`).join('\n');
-  const cohesiveArrowClass = [
-    'export class CachedRepository {',
-    '  private cache = { getAll: (ids: string[]) => ids, put: (_k: string, _v: string) => {} };',
-    '  private db = { get: (id: string) => id, save: (_id: string, _v: string) => {} };',
-    '  warmCache(ids: string[]) {',
-    pad('w', 24),
-    '    return this.cache.getAll(ids).length + w0;',
-    '  }',
-    '  putCache(id: string, val: string) {',
-    pad('p', 24),
-    '    this.cache.put(id, val);',
-    '    return p0;',
-    '  }',
-    '  loadMany(ids: string[]) {',
-    pad('m', 24),
-    '    return this.cache.getAll(ids).map((id) => this.db.get(id)).length + m0;',
-    '  }',
-    '  loadOne(id: string) {',
-    pad('l', 24),
-    '    return this.db.get(id) + String(l0);',
-    '  }',
-    '  saveOne(id: string, val: string) {',
-    pad('s', 24),
-    '    this.db.save(id, val);',
-    '    return s0;',
-    '  }',
-    '}',
-  ].join('\n');
-
-  await withTempWorkspace({ 'src/cached_repo.ts': cohesiveArrowClass }, async (dir) => {
-    const result = await checkSolid({ repoRoot: dir, scanAll: true });
-    assert.equal(
-      result.findings.some((f) => f.ruleId === 'SOLID-S01'),
-      false,
-      `Arrow callback bridging this.cache and this.db must preserve cohesion, got: ${JSON.stringify(result.findings)}`,
-    );
-  });
-});
-
-test('adversarial: wrapped callbacks (export const handler = register(...) and top-level app.post(...)) catch D03, D05, and O02', async () => {
-  await withTempWorkspace(
-    {
-      'src/billing/workflow.ts': `
-import { S3Client } from '@aws-sdk/client-s3';
-class Card { charge() {} }
-class Bank { debit() {} }
-declare function register(fn: (item: Card | Bank) => Promise<unknown>): unknown;
-declare const app: { post(path: string, fn: (req: Card | Bank) => Promise<unknown>): void };
-
-export const processPayment = register(async (item: Card | Bank) => {
-  const s3 = new S3Client({});
-  const secret = process.env.STRIPE_SECRET;
-  if (item instanceof Card) return [s3, secret, item.charge()];
-  if (item instanceof Bank) return [s3, secret, item.debit()];
-  return null;
-});
-
-app.post('/pay', async (req: Card | Bank) => {
-  const s3 = new S3Client({});
-  const endpoint = process.env.PAYMENT_GATEWAY_URL;
-  if (req instanceof Card) return [s3, endpoint, req.charge()];
-  if (req instanceof Bank) return [s3, endpoint, req.debit()];
-  return null;
-});
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-      const byOwnerAndRule = (ownerSubstr, ruleId) =>
-        result.findings.some((f) => f.ruleId === ruleId && (f.symbol ?? '').includes(ownerSubstr));
-
-      assert.ok(byOwnerAndRule('processPayment', 'SOLID-D03'), 'Expected D03 inside register(...) callback');
-      assert.ok(byOwnerAndRule('processPayment', 'SOLID-D05'), 'Expected D05 inside register(...) callback');
-      assert.ok(byOwnerAndRule('processPayment', 'SOLID-O02'), 'Expected O02 inside register(...) callback');
-
-      assert.ok(byOwnerAndRule('app.post()', 'SOLID-D03'), 'Expected D03 inside top-level app.post(...) callback');
-      assert.ok(byOwnerAndRule('app.post()', 'SOLID-D05'), 'Expected D05 inside top-level app.post(...) callback');
-      assert.ok(byOwnerAndRule('app.post()', 'SOLID-O02'), 'Expected O02 inside top-level app.post(...) callback');
-    },
-  );
-});
-
 test('adversarial: inherited interface extends catches SOLID-L01 at tier=law', async () => {
   await withTempWorkspace(
     {
@@ -299,40 +174,6 @@ export class ReadOnlyAdmin implements AdminStore {
   );
 });
 
-test('adversarial: shadowed local let binding inside function produces zero false-positive SOLID-D06', async () => {
-  await withTempWorkspace(
-    {
-      'src/counter.ts': `
-let count = 0;
-
-export function localShadow() {
-  let count = 1;
-  count = 2;
-  count++;
-  return count;
-}
-
-export function paramShadow(count: number) {
-  count = 5;
-  return count;
-}
-
-export function readOnlyTop() {
-  return count;
-}
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-      assert.equal(
-        result.findings.some((f) => f.ruleId === 'SOLID-D06'),
-        false,
-        `Shadowed local/param mutations must NOT trigger SOLID-D06, got: ${JSON.stringify(result.findings)}`,
-      );
-    },
-  );
-});
-
 test('adversarial: import "." circular dependency is caught by SOLID-D01', async () => {
   await withTempWorkspace(
     {
@@ -347,39 +188,6 @@ test('adversarial: import "." circular dependency is caught by SOLID-D01', async
         [...(d01.metrics?.cycleMembers ?? [])].sort(),
         ['src/pkg/helper.ts', 'src/pkg/index.ts'],
       );
-    },
-  );
-});
-
-test('adversarial: separate export { badFn } is caught by SOLID-I05, while non-exported class methods and protected methods are ignored', async () => {
-  await withTempWorkspace(
-    {
-      'src/signatures.ts': `
-function badFn(a: number, b: number, c: number, d: number, e: number, f: number) {
-  return a + b + c + d + e + f;
-}
-export { badFn };
-
-class InternalClass {
-  internalWide(a: number, b: number, c: number, d: number, e: number, f: number) {
-    return a + b + c + d + e + f;
-  }
-}
-
-export class PublicService {
-  protected protectedWide(a: number, b: number, c: number, d: number, e: number, f: number) {
-    return a + b + c + d + e + f;
-  }
-  useInternal() {
-    return new InternalClass().internalWide(1, 2, 3, 4, 5, 6);
-  }
-}
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-      const i05Symbols = result.findings.filter((f) => f.ruleId === 'SOLID-I05').map((f) => f.symbol);
-      assert.deepEqual(i05Symbols, ['badFn']);
     },
   );
 });
@@ -432,56 +240,6 @@ test('adversarial: tsconfig extends and monorepo workspace packages resolve cros
         d02.some((f) => f.file === 'packages/core/src/index.ts' && f.symbol === 'core->infra'),
         `Expected cross-package SOLID-D02 layer violation, got: ${JSON.stringify(d02)}`,
       );
-    },
-  );
-});
-
-test('adversarial: Port | null and Readonly<Port> unwrap for SOLID-I02 while Pick<Port, "a"> does not false-positive', async () => {
-  await withTempWorkspace(
-    {
-      'src/port_users.ts': `
-export interface WidePort {
-  a(): void; b(): void; c(): void; d(): void;
-  e(): void; f(): void; g(): void; h(): void;
-}
-export function useNullable(port: WidePort | null) {
-  return port?.a();
-}
-export function useReadonly(port: Readonly<WidePort>) {
-  return port.a();
-}
-export function usePicked(port: Pick<WidePort, 'a'>) {
-  return port.a();
-}
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-      const i02Symbols = result.findings.filter((f) => f.ruleId === 'SOLID-I02').map((f) => f.symbol).sort();
-      assert.deepEqual(i02Symbols, ['useNullable(port)', 'useReadonly(port)']);
-    },
-  );
-});
-
-test('adversarial: SOLID-D05 catches process.env.TAX_RATE in feature-organized src/billing/pricing.ts and ignores NODE_ENV/NO_COLOR', async () => {
-  await withTempWorkspace(
-    {
-      'src/billing/pricing.ts': `
-export function computeTotal(subtotal: number) {
-  const isProd = process.env.NODE_ENV === 'production';
-  const noColor = Boolean(process.env.NO_COLOR);
-  const taxRate = Number(process.env.TAX_RATE ?? '0.1');
-  return { total: subtotal * (1 + taxRate), isProd, noColor };
-}
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-      const d05 = result.findings.filter((f) => f.ruleId === 'SOLID-D05');
-      assert.equal(d05.length, 1, `Expected exactly 1 SOLID-D05 finding, got: ${JSON.stringify(d05)}`);
-      assert.equal(d05[0].file, 'src/billing/pricing.ts');
-      assert.match(d05[0].message, /process\.env\.TAX_RATE/);
-      assert.doesNotMatch(d05[0].message, /NODE_ENV|NO_COLOR/);
     },
   );
 });
@@ -607,7 +365,7 @@ test('adversarial: preparation classifies non-TS code files separately from ordi
       assert.ok(result.prepareContext.nonCodeChangedFiles.includes('README.md'));
       assert.equal(
         result.prepareContext.recommendedReviewMode,
-        'skip-clean',
+        'single-pass',
         'unsupported files remain identified for the external preparation consumer',
       );
     },
@@ -635,163 +393,7 @@ test('Regression 22: nested callbacks do not inflate outer function SOLID-S04 cy
   }
 });
 
-test('Regression 23: SOLID-L04 skips narrow 1-2 method optional capability interfaces (opt?())', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-reg-l04-opt-'));
-  try {
-    await writeFiles(dir, {
-      'src/auth.ts': `
-export interface MarkableAuthenticator {
-  authenticateUsing?(guards: string[]): Promise<unknown>;
-}
-export async function markAuthenticated(auth: MarkableAuthenticator, guard: string) {
-  if (typeof auth.authenticateUsing !== 'function') return;
-  await auth.authenticateUsing([guard]);
-}
-`,
-    });
-    const res = await checkSolid({ repoRoot: dir, scanAll: true });
-    assert.equal(
-      res.findings.some((f) => f.ruleId === 'SOLID-L04'),
-      false,
-      'Checking typeof on an explicitly optional interface method is required by TypeScript, not an LSP sniff',
-    );
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('Regression 24: SOLID-D05 ignores pure local ./env helper, TSX components, and React hooks', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-reg-d05-clean-'));
-  try {
-    await writeFiles(dir, {
-      'src/env.ts': `export function parsePositiveInt(v: string | undefined) { return Number(v) || 1; }\n`,
-      'src/audit.ts': `import { parsePositiveInt } from './env.js'; export const maxRows = () => parsePositiveInt('10');\n`,
-      'src/auth/ResetPassword.tsx': `export function ResetPassword() { fetch('/api/reset'); return null; }\n`,
-      'src/workspaces/useWorkspaceDirectory.ts': `export function useWorkspaceDirectory() { return fetch('/api/ws'); }\n`,
-    });
-    const res = await checkSolid({ repoRoot: dir, scanAll: true });
-    assert.equal(
-      res.findings.some((f) => f.ruleId === 'SOLID-D05'),
-      false,
-      `Expected zero SOLID-D05 false positives, got ${JSON.stringify(res.findings)}`,
-    );
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('Regression 27: renaming files with file-path-symbol findings (SOLID-S05 module-fanout, SOLID-S02 mixed concerns, SOLID-D05 ambient singleton import) yields zero new findings and zero false resolved[]', async () => {
-  const baseFiles = {};
-  const fanoutImports = [];
-  const fanoutUses = [];
-  for (let i = 1; i <= 15; i += 1) {
-    const id = String(i).padStart(2, '0');
-    baseFiles[`src/deps/mod_${id}.ts`] = `export const m${id} = () => ${i};\n`;
-    fanoutImports.push(`import { m${id} } from '../deps/mod_${id}.js';`);
-    fanoutUses.push(`m${id}()`);
-  }
-  const padLines = Array.from({ length: 12 }, (_, i) => `export const pad${i} = ${i};`).join('\n');
-  baseFiles['src/billing/fanout_old.ts'] = `${fanoutImports.join('\n')}\nexport const runAll = () => [${fanoutUses.join(', ')}];\n`;
-  baseFiles['src/billing/mixed_old.ts'] = [
-    `import pg from 'pg';`,
-    `import axios from 'axios';`,
-    `import fs from 'node:fs';`,
-    `export const mixed = () => [pg, axios, fs];`,
-    padLines,
-  ].join('\n') + '\n';
-  baseFiles['src/billing/ambient_old.ts'] = [
-    `import db from '@adonisjs/lucid/services/db';`,
-    `export const query = () => db;`,
-    padLines,
-  ].join('\n') + '\n';
-
-  await withTempGitRepo(baseFiles, async (dir) => {
-    // Confirm all three file-path-symbol findings exist on base
-    const baseScan = await checkSolid({ repoRoot: dir, scanAll: true });
-    assert.ok(
-      baseScan.findings.some((f) => f.ruleId === 'SOLID-S05' && f.file === 'src/billing/fanout_old.ts' && f.symbol === 'src/billing/fanout_old.ts'),
-      'Expected base SOLID-S05 module-fanout with file-path symbol',
-    );
-    assert.ok(
-      baseScan.findings.some((f) => f.ruleId === 'SOLID-S02' && f.file === 'src/billing/mixed_old.ts' && f.symbol === 'src/billing/mixed_old.ts'),
-      'Expected base SOLID-S02 mixed concerns with file-path symbol',
-    );
-    assert.ok(
-      baseScan.findings.some((f) => f.ruleId === 'SOLID-D05' && f.file === 'src/billing/ambient_old.ts' && f.symbol === 'src/billing/ambient_old.ts'),
-      'Expected base SOLID-D05 ambient import with file-path symbol',
-    );
-
-    runGit(dir, ['mv', 'src/billing/fanout_old.ts', 'src/billing/fanout_new.ts']);
-    runGit(dir, ['mv', 'src/billing/mixed_old.ts', 'src/billing/mixed_new.ts']);
-    runGit(dir, ['mv', 'src/billing/ambient_old.ts', 'src/billing/ambient_new.ts']);
-    runGit(dir, ['commit', '-m', 'rename files carrying file-path-symbol findings']);
-
-    const diffRes = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
-    assert.equal(diffRes.renamedFiles['src/billing/fanout_new.ts'], 'src/billing/fanout_old.ts');
-    assert.equal(diffRes.renamedFiles['src/billing/mixed_new.ts'], 'src/billing/mixed_old.ts');
-    assert.equal(diffRes.renamedFiles['src/billing/ambient_new.ts'], 'src/billing/ambient_old.ts');
-    assert.deepEqual(
-      diffRes.findings,
-      [],
-      `Renaming files with S05/S02/D05 must produce zero new findings, got: ${JSON.stringify(diffRes.findings)}`,
-    );
-    assert.deepEqual(
-      diffRes.resolved,
-      [],
-      `Renaming files with S05/S02/D05 must produce zero false resolved[] celebrations, got: ${JSON.stringify(diffRes.resolved)}`,
-    );
-  });
-});
-
-test('Regression 28: deleting a file with SOLID-S04 and renaming a SOLID-D06 variable in the same file are NOT falsely celebrated in resolved[]', async () => {
-  const branches = Array.from(
-    { length: 14 },
-    (_, i) => `  if (n === ${i}) {\n    acc += ${i + 1};\n    acc += ${i + 2};\n    acc += ${i + 3};\n    acc += ${i + 4};\n    acc += ${i + 5};\n  }`,
-  ).join('\n');
-  const complexFn = `export function massiveCalc(n: number) {\n  let acc = 0;\n${branches}\n  return acc;\n}\n`;
-
-  await withTempGitRepo(
-    {
-      'src/legacy_complex.ts': complexFn,
-      'src/aliases.ts': [
-        `const warnedAliases = new Set<string>();`,
-        `export function warnAlias(name: string) {`,
-        `  warnedAliases.add(name);`,
-        `  return warnedAliases.size;`,
-        `}`,
-      ].join('\n') + '\n',
-    },
-    async (dir) => {
-      const baseScan = await checkSolid({ repoRoot: dir, scanAll: true });
-      assert.ok(baseScan.findings.some((f) => f.ruleId === 'SOLID-S04' && f.file === 'src/legacy_complex.ts'));
-      assert.ok(baseScan.findings.some((f) => f.ruleId === 'SOLID-D06' && f.symbol === 'warnedAliases'));
-
-      // 1) Delete file with SOLID-S04 & 2) Rename SOLID-D06 variable in same file
-      runGit(dir, ['rm', 'src/legacy_complex.ts']);
-      await writeFiles(dir, {
-        'src/aliases.ts': [
-          `const warnedAliasesBySource = new Set<string>();`,
-          `export function warnAlias(name: string) {`,
-          `  warnedAliasesBySource.add(name);`,
-          `  return warnedAliasesBySource.size;`,
-          `}`,
-        ].join('\n') + '\n',
-      });
-      runGit(dir, ['add', '.']);
-      runGit(dir, ['commit', '-m', 'delete complex file and rename D06 variable']);
-
-      const result = await checkSolid({ repoRoot: dir, diffSpec: 'HEAD~1...HEAD' });
-      assert.deepEqual(result.deletedFiles, ['src/legacy_complex.ts']);
-      assert.deepEqual(
-        result.resolved,
-        [],
-        `Deleting S04 file or renaming D06 variable must NOT produce false resolved[], got: ${JSON.stringify(result.resolved)}`,
-      );
-    },
-  );
-});
-
-test('Regression 29: SOLID-S04 skips composition root (server/src/app.ts), ignores JSX line-wraps (cc +0) and +1 cc edits, and catches +2 cc increases', async () => {
+test('Regression 29: SOLID-S04 includes composition roots (server/src/app.ts), ignores JSX line-wraps (cc +0) and +1 cc edits, and catches +2 cc increases', async () => {
   const makeBigFn = (extraBranches = 0, wrappedJsx = false) => {
     const baseBranches = Array.from(
       { length: 13 },
@@ -821,12 +423,12 @@ test('Regression 29: SOLID-S04 skips composition root (server/src/app.ts), ignor
       'src/dashboard/BigView.tsx': makeBigFn(0, false),
     },
     async (dir) => {
-      // Composition root server/src/app.ts is skipped by SOLID-S04
+      // Composition root paths do not exempt complex functions.
       const baseScan = await checkSolid({ repoRoot: dir, scanAll: true });
       assert.equal(
         baseScan.findings.some((f) => f.ruleId === 'SOLID-S04' && f.file === 'server/src/app.ts'),
-        false,
-        'SOLID-S04 must skip composition root server/src/app.ts',
+        true,
+        'SOLID-S04 must include composition root server/src/app.ts',
       );
       assert.ok(
         baseScan.findings.some((f) => f.ruleId === 'SOLID-S04' && f.file === 'src/dashboard/BigView.tsx'),
@@ -867,85 +469,6 @@ test('Regression 29: SOLID-S04 skips composition root (server/src/app.ts), ignor
   );
 });
 
-test('Regression 30: SOLID-D05 ignores DI fallbacks (input.env ?? process.env, env = process.env) while still catching process.env.STRIPE_KEY ?? "fallback"', async () => {
-  await withTempWorkspace(
-    {
-      'src/billing/di_fallbacks.ts': `
-export function withNullishFallback(input: { env?: Record<string, string | undefined> }) {
-  const env = input.env ?? process.env;
-  return env.STRIPE_KEY ?? 'none';
-}
-export function withOrFallback(input: { env?: Record<string, string | undefined> }) {
-  const env = input.env || process.env;
-  return env.STRIPE_KEY ?? 'none';
-}
-export function withDefaultParam(env: Record<string, string | undefined> = process.env) {
-  return env.STRIPE_KEY ?? 'none';
-}
-`,
-      'src/billing/stripe_charge.ts': `
-export function readStripeKey() {
-  return process.env.STRIPE_KEY ?? 'fallback';
-}
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-      const d05 = result.findings.filter((f) => f.ruleId === 'SOLID-D05');
-      assert.equal(d05.length, 1, `Expected only direct process.env.STRIPE_KEY to trigger SOLID-D05, got: ${JSON.stringify(d05)}`);
-      assert.equal(d05[0].file, 'src/billing/stripe_charge.ts');
-      assert.match(d05[0].message, /process\.env\.STRIPE_KEY/);
-    },
-  );
-});
-
-test('Regression 31: SOLID-S05 excludes exception/error module imports from local runtime fan-out count', async () => {
-  const files = {};
-  const imports = [];
-  const uses = [];
-  for (let i = 1; i <= 14; i += 1) {
-    const id = String(i).padStart(2, '0');
-    files[`src/mods/m${id}.ts`] = `export const m${id} = () => ${i};\n`;
-    imports.push(`import { m${id} } from '../mods/m${id}.js';`);
-    uses.push(`m${id}()`);
-  }
-  files['src/exceptions/not_found_exception.ts'] = `export class NotFoundException extends Error {}\n`;
-  files['src/errors/validation_error.ts'] = `export class ValidationError extends Error {}\n`;
-  files['src/billing/conflict_exception.ts'] = `export class ConflictException extends Error {}\n`;
-  files['src/billing/orchestrator.ts'] = [
-    ...imports,
-    `import { NotFoundException } from '../exceptions/not_found_exception.js';`,
-    `import { ValidationError } from '../errors/validation_error.js';`,
-    `import { ConflictException } from './conflict_exception.js';`,
-    `export const run = () => [NotFoundException, ValidationError, ConflictException, ${uses.join(', ')}];`,
-  ].join('\n') + '\n';
-
-  await withTempWorkspace(files, async (dir) => {
-    const underLimit = await checkSolid({ repoRoot: dir, scanAll: true });
-    assert.equal(
-      underLimit.findings.some((f) => f.ruleId === 'SOLID-S05'),
-      false,
-      '14 regular imports + 3 exception/error imports must stay below threshold 15',
-    );
-
-    // Adding a 15th regular local runtime import crosses the threshold
-    await writeFiles(dir, {
-      'src/mods/m15.ts': `export const m15 = () => 15;\n`,
-      'src/billing/orchestrator.ts': [
-        ...imports,
-        `import { m15 } from '../mods/m15.js';`,
-        `import { NotFoundException } from '../exceptions/not_found_exception.js';`,
-        `export const run = () => [NotFoundException, m15(), ${uses.join(', ')}];`,
-      ].join('\n') + '\n',
-    });
-    const overLimit = await checkSolid({ repoRoot: dir, scanAll: true });
-    assert.ok(
-      overLimit.findings.some((f) => f.ruleId === 'SOLID-S05' && f.file === 'src/billing/orchestrator.ts'),
-      '15 non-error local runtime imports must still trigger SOLID-S05',
-    );
-  });
-});
-
 test('Regression 32: preparation classifies patches and environment examples as ordinary assets', async () => {
   await withTempGitRepo(
     {
@@ -965,7 +488,7 @@ test('Regression 32: preparation classifies patches and environment examples as 
       assert.deepEqual(result.prepareContext.unsupportedCodeFiles, []);
       assert.ok(result.prepareContext.nonCodeChangedFiles.includes('patches/foo.patch'));
       assert.ok(result.prepareContext.nonCodeChangedFiles.includes('.env.example'));
-      assert.equal(result.prepareContext.recommendedReviewMode, 'skip-clean');
+      assert.equal(result.prepareContext.recommendedReviewMode, 'single-pass');
     },
   );
 });
@@ -1029,142 +552,6 @@ test('Regression 34: tracked git symlinks (mode 120000) are ignored in --diff co
   );
 });
 
-test('Regression 35: object-literal methods, class static {} blocks, and satisfies/ternary top-level expressions catch SOLID-D03 and SOLID-D05', async () => {
-  await withTempWorkspace(
-    {
-      'src/billing/top_exprs.ts': `
-import { S3Client } from '@aws-sdk/client-s3';
-
-export const svc = {
-  run() {
-    const client = new S3Client({});
-    return [client, process.env.OBJ_METHOD_KEY];
-  },
-  arrowProp: () => {
-    const client = new S3Client({});
-    return [client, process.env.OBJ_ARROW_KEY];
-  },
-};
-
-export class StaticEngine {
-  static {
-    const client = new S3Client({});
-    void [client, process.env.STATIC_BLOCK_KEY];
-  }
-}
-
-type Runner = () => unknown;
-export const satisfiedRunner = (() => {
-  const client = new S3Client({});
-  return [client, process.env.SATISFIES_KEY];
-}) satisfies Runner;
-
-const USE_FAST = true;
-export const ternaryRunner = USE_FAST
-  ? () => {
-      const client = new S3Client({});
-      return [client, process.env.TERNARY_TRUE_KEY];
-    }
-  : () => {
-      const client = new S3Client({});
-      return [client, process.env.TERNARY_FALSE_KEY];
-    };
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-      const hasFinding = (ruleId, symbol, msgSubstr = null) =>
-        result.findings.some(
-          (f) => f.ruleId === ruleId && f.symbol === symbol && (!msgSubstr || f.message.includes(msgSubstr)),
-        );
-
-      for (const owner of ['svc.run', 'svc.arrowProp', 'StaticEngine.static', 'satisfiedRunner', 'ternaryRunner']) {
-        assert.ok(hasFinding('SOLID-D03', owner), `Expected SOLID-D03 on ${owner}`);
-      }
-      assert.ok(hasFinding('SOLID-D05', 'svc.run', 'OBJ_METHOD_KEY'));
-      assert.ok(hasFinding('SOLID-D05', 'svc.arrowProp', 'OBJ_ARROW_KEY'));
-      assert.ok(hasFinding('SOLID-D05', 'StaticEngine.static', 'STATIC_BLOCK_KEY'));
-      assert.ok(hasFinding('SOLID-D05', 'satisfiedRunner', 'SATISFIES_KEY'));
-      assert.ok(hasFinding('SOLID-D05', 'ternaryRunner', 'TERNARY_TRUE_KEY'));
-      assert.ok(hasFinding('SOLID-D05', 'ternaryRunner', 'TERNARY_FALSE_KEY'));
-    },
-  );
-});
-
-test('Regression 36: local namespace/aliased imports trigger SOLID-D03 and namespace-qualified contracts (Contracts.Foo) resolve to SOLID-L01 law and SOLID-I02', async () => {
-  await withTempWorkspace(
-    {
-      'src/infra/pg_db.ts': `
-import pg from 'pg';
-export class PgDatabase {
-  connect() { return pg; }
-}
-`,
-      'src/billing/db_caller.ts': `
-import * as db from '../infra/pg_db.js';
-import { PgDatabase as AliasDb } from '../infra/pg_db.js';
-
-export function useNamespaceDb() {
-  return new db.PgDatabase().connect();
-}
-export function useAliasedDb() {
-  return new AliasDb().connect();
-}
-`,
-      'src/contracts/foo.ts': `
-export interface Foo {
-  a(): void; b(): void; c(): void; d(): void;
-  e(): void; f(): void; g(): void; h(): void;
-}
-`,
-      'src/contracts/index.ts': `export * as Contracts from './foo.js';\n`,
-      'src/impl/direct_ns.ts': `
-import * as Contracts from '../contracts/foo.js';
-
-export class DirectBadFoo implements Contracts.Foo {
-  a() {} b() {} c() {} d() {} e() {} f() {} g() {}
-  h() { throw new Error('Not implemented'); }
-}
-export function useDirectNs(foo: Contracts.Foo) {
-  return foo.a();
-}
-`,
-      'src/impl/reexported_ns.ts': `
-import { Contracts } from '../contracts/index.js';
-
-export class ReexportedBadFoo implements Contracts.Foo {
-  a() {} b() {} c() {} d() {} e() {} f() {} g() {}
-  h() { throw new Error('Not implemented'); }
-}
-export function useReexportedNs(foo: Contracts.Foo) {
-  return foo.a();
-}
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-
-      assert.ok(
-        result.findings.some((f) => f.ruleId === 'SOLID-D03' && f.symbol === 'useNamespaceDb'),
-        'Expected SOLID-D03 for local namespace instantiation new db.PgDatabase()',
-      );
-      assert.ok(
-        result.findings.some((f) => f.ruleId === 'SOLID-D03' && f.symbol === 'useAliasedDb'),
-        'Expected SOLID-D03 for aliased local instantiation new AliasDb()',
-      );
-
-      for (const clsName of ['DirectBadFoo', 'ReexportedBadFoo']) {
-        const l01 = result.findings.find((f) => f.ruleId === 'SOLID-L01' && f.symbol === `${clsName}.h`);
-        assert.ok(l01, `Expected SOLID-L01 on ${clsName}.h via Contracts.Foo`);
-        assert.equal(l01.tier, 'law', `Expected ${clsName}.h SOLID-L01 to resolve at tier=law`);
-      }
-
-      const i02Symbols = result.findings.filter((f) => f.ruleId === 'SOLID-I02').map((f) => f.symbol).sort();
-      assert.deepEqual(i02Symbols, ['useDirectNs(foo)', 'useReexportedNs(foo)']);
-    },
-  );
-});
-
 test('Regression 37: abstract class Abs implements BasePort passes BasePort members to concrete subclasses (SOLID-L01 law)', async () => {
   await withTempWorkspace(
     {
@@ -1190,55 +577,6 @@ export class ConcreteSub extends Abs {
       const l01 = result.findings.find((f) => f.ruleId === 'SOLID-L01' && f.symbol === 'ConcreteSub.write');
       assert.ok(l01, 'Expected SOLID-L01 on ConcreteSub.write inherited via abstract class Abs implements BasePort');
       assert.equal(l01.tier, 'law', 'Expected ConcreteSub.write SOLID-L01 to be confirmed at tier=law');
-    },
-  );
-});
-
-test('Regression 38: fallthrough labels and provider labels without distinct operations stay silent', async () => {
-  await withTempWorkspace(
-    {
-      'src/domain/storage.ts': `
-import {Client} from 'pg';
-import {S3Client} from '@aws-sdk/client-s3';
-export function save(p: string) {
-  switch (p) {
-    case 'pg': return new Client();
-    case 's3': return new S3Client({});
-    default: throw new Error('Unsupported provider');
-  }
-}
-`,
-      'src/billing/dispatch.ts': `
-export function mapTier(code: string) {
-  switch (code) {
-    case 'a':
-    case 'b':
-    case 'c':
-    case 'd':
-    case 'e':
-      return 1;
-    default:
-      return 0;
-  }
-}
-
-export function routePayment(p: string) {
-  if (p === 'stripe' || p === 'paypal') {
-    return 'external';
-  }
-  return 'internal';
-}
-`,
-    },
-    async (dir) => {
-      const result = await checkSolid({ repoRoot: dir, scanAll: true });
-      assert.equal(
-        result.findings.some((f) => f.ruleId === 'SOLID-O01'),
-        false,
-        `Fallthrough switch labels sharing 1 executable branch must not trigger SOLID-O01, got: ${JSON.stringify(result.findings)}`,
-      );
-      const dispatch = result.findings.filter(f => f.ruleId === 'SOLID-O03');
-      assert.deepEqual(dispatch.map(f => [f.file, f.symbol]), [['src/domain/storage.ts', 'save:provider(p)']]);
     },
   );
 });

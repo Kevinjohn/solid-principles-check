@@ -27,7 +27,7 @@ test('the help, public exports and installed dependency surface stay mechanical'
   assert.deepEqual(pkg.exports, { '.': './src/index.mjs' });
   assert.deepEqual(Object.keys(checker).sort(), [
     'AdapterRegistry', 'DEFAULT_CONFIG', 'DEFAULT_RULES', 'RULE_CATALOG', 'STICKY_COMMENT_MARKER',
-    'checkSolid', 'computeCallerRoleClusters', 'createDefaultRegistry', 'explainRule', 'filterCheckResult',
+    'checkSolid', 'createDefaultRegistry', 'explainRule', 'filterCheckResult',
     'formatReport', 'formatRuleExplanation', 'loadConfig', 'mergeConfig', 'parsePrincipleFilter',
     'parseTierFilter', 'parseTopLimit', 'renderRulesMarkdown', 'ruleDocUrl', 'tsJsAdapter',
   ].sort());

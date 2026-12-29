@@ -1,3 +1,4 @@
+import { migrationAdvice } from './migration.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { RULE_CATALOG } from './ir.mjs';
@@ -10,13 +11,6 @@ export const DEFAULT_CONFIG = Object.freeze({
     '**/out/**',
     '**/coverage/**',
     '**/.git/**',
-    '**/.next/**',
-    '**/.nuxt/**',
-    '**/.svelte-kit/**',
-    '**/.turbo/**',
-    '**/.vitepress/dist/**',
-    '**/.vitepress/cache/**',
-    '**/public/assets/**',
     '.solid-review/**',
     '**/*.d.ts',
     '**/*.d.mts',
@@ -32,27 +26,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   rules: {},
   layers: [],
   thresholds: {
-    seamWarnLines: 500,
-    seamGrowthPercent: 20,
-    cohesionMinMethods: 4,
-    cohesionMinLines: 120,
-    mixedConcernBuckets: 3,
     functionMaxLines: 80,
     functionMaxComplexity: 12,
-    constructorMaxParams: 7,
-    moduleMaxLocalImports: 15,
-    moduleCohesionMinExports: 6,
-    moduleCohesionMinLines: 150,
-    switchBranches: 5,
-    shotgunSwitchFiles: 2,
-    fatParamMembers: 8,
-    fatParamMaxUsed: 2,
-    bloatedInterfaceMethods: 10,
-    optionalMethodsMin: 3,
-    maxPositionalParams: 6,
-    maxBooleanParams: 2,
-    stableFanIn: 5,
-    instabilityThreshold: 0.7,
   },
   departures: [],
 });
@@ -173,7 +148,7 @@ function validateDepartures(departures) {
     }
     const rule = dep.rule.trim().toUpperCase();
     if (rule !== '*' && !VALID_RULE_IDS.has(rule)) {
-      throw new Error(`solid.config.json: departures[${index}] references unknown rule "${dep.rule}".`);
+      throw new Error(`solid.config.json: departures[${index}] references unknown rule "${dep.rule}". ${migrationAdvice(rule)}`.trimEnd());
     }
     if (typeof dep.path !== 'string' || !dep.path.trim()) {
       throw new Error(`solid.config.json: departures[${index}].path must be a non-empty glob string.`);
@@ -222,7 +197,7 @@ function validateRulesMap(rulesMap) {
   for (const [key, value] of Object.entries(rulesMap)) {
     const id = key.trim().toUpperCase();
     if (!VALID_RULE_IDS.has(id)) {
-      throw new Error(`solid.config.json: unknown rule ID "${key}" in "rules".`);
+      throw new Error(`solid.config.json: unknown rule ID "${key}" in "rules". ${migrationAdvice(id)}`.trimEnd());
     }
     if (value !== 'on' && value !== 'off') {
       throw new Error(`solid.config.json: rules["${key}"] must be "on" or "off".`);
@@ -242,13 +217,10 @@ function validateThresholds(userThresholds) {
   const merged = { ...DEFAULT_CONFIG.thresholds };
   for (const [key, value] of Object.entries(userThresholds)) {
     if (!VALID_THRESHOLD_KEYS.has(key)) {
-      throw new Error(`solid.config.json: unknown threshold key "${key}".`);
+      throw new Error(`solid.config.json: unknown threshold key "${key}". Only functionMaxLines and functionMaxComplexity are supported. See docs/SPEC.md.`);
     }
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
       throw new Error(`solid.config.json: thresholds.${key} must be a non-negative finite number.`);
-    }
-    if (key === 'instabilityThreshold' && value > 1) {
-      throw new Error('solid.config.json: thresholds.instabilityThreshold must be between 0 and 1.');
     }
     merged[key] = value;
   }

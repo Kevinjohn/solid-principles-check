@@ -22,7 +22,7 @@ async function writeFiles(dir, files) {
   }
 }
 
-test('Diff delta handles renames, shrinking cycles, worsening interfaces, Unicode paths, noprefix, and shotgun surgery', async () => {
+test('Diff delta handles renames, shrinking cycles, worsening functions, Unicode paths and noprefix', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-git-delta-'));
   try {
     git(dir, ['init', '-b', 'main']);
@@ -31,10 +31,9 @@ test('Diff delta handles renames, shrinking cycles, worsening interfaces, Unicod
     // Adversarial user git config: diff.noprefix=true!
     git(dir, ['config', 'diff.noprefix', 'true']);
 
-    const lines499 = Array.from({ length: 499 }, (_, i) => `export const x${i} = ${i};`).join('\n');
-
     await writeFiles(dir, {
       'solid.config.json': JSON.stringify({
+        thresholds: { functionMaxLines: 1, functionMaxComplexity: 2 },
         layers: [
           { name: 'domain', include: ['src/domain/**'], disallow: ['infra'] },
           { name: 'infra', include: ['src/infra/**'] },
@@ -52,35 +51,7 @@ export class LegacyStub implements OldContract {
       'src/shrink_a.ts': `import { sb } from './shrink_b.js'; export const sa = () => sb();`,
       'src/shrink_b.ts': `import { sa } from './shrink_a.js'; import { sc } from './shrink_c.js'; export const sb = () => sa() + sc();`,
       'src/shrink_c.ts': `import { sa } from './shrink_a.js'; export const sc = () => sa();`,
-      // A shared named type and the same new variant link the two changes.
-      'src/events.ts': "export interface Event { kind: 'a' | 'b' | 'c' }",
-      'src/formatter.ts': `
-import type { Event } from './events.js';
-export function formatKind(event: Event) {
-  switch (event.kind) {
-    case 'a': return 'A';
-    case 'b': return 'B';
-    default: return '?';
-  }
-}
-`,
-      'src/parser.ts': `
-import type { Event } from './events.js';
-export function parseKind(event: Event) {
-  switch (event.kind) {
-    case 'a': return 1;
-    case 'b': return 2;
-    default: return 0;
-  }
-}
-`,
-      // Unrelated switches with identical parameter names -> MUST NOT trigger shotgun surgery
-      'src/env_cfg.ts': `export function envName(env: string) { switch (env) { case 'a': return 1; default: return 0; } }`,
-      'src/theme_cfg.ts': `export function themeName(env: string) { switch (env) { case 'a': return 1; default: return 0; } }`,
-      // 499-line file (PR adds 1 line -> 500 lines, +0% growth -> MUST NOT trigger SOLID-S03!)
-      'src/almost_big.ts': lines499,
-      // Exported 10-method interface (PR grows it to 12 -> MUST surface as delta: 'worsened'!)
-      'src/wide.ts': `export interface Wide { m1(): void; m2(): void; m3(): void; m4(): void; m5(): void; m6(): void; m7(): void; m8(): void; m9(): void; m10(): void; }`,
+      'src/price.ts': 'export function price(n: number) { if (n < 0) return 0; return n; }',
       'src/infra/db.ts': `export const query = () => [];`,
       'src/domain/order.ts': `export const calcTotal = (x: number) => x * 2;`,
     });
@@ -107,37 +78,7 @@ export class ReadOnlyCache implements Cache {
       // 4. Introduce a brand-new cycle new_a <-> new_b (MUST fire!)
       'src/new_a.ts': `import { newB } from './new_b.js'; export const newA = () => newB();`,
       'src/new_b.ts': `import { newA } from './new_a.js'; export const newB = () => newA();`,
-      // 5. Expand correlated `kind` switches in formatter.ts + parser.ts (MUST trigger shotgun surgery!)
-      'src/formatter.ts': `
-import type { Event } from './events.js';
-export function formatKind(event: Event) {
-  switch (event.kind) {
-    case 'a': return 'A';
-    case 'b': return 'B';
-    case 'c': return 'C';
-    default: return '?';
-  }
-}
-`,
-      'src/parser.ts': `
-import type { Event } from './events.js';
-export function parseKind(event: Event) {
-  switch (event.kind) {
-    case 'a': return 1;
-    case 'b': return 2;
-    case 'c': return 3;
-    default: return 0;
-  }
-}
-`,
-      // 6. Expand unrelated `env` & `theme` switches (MUST NOT trigger shotgun surgery!)
-      'src/env_cfg.ts': `export function envName(env: string) { switch (env) { case 'a': return 1; case 'b': return 2; default: return 0; } }`,
-      'src/theme_cfg.ts': `export function themeName(env: string) { switch (env) { case 'a': return 1; case 'b': return 2; default: return 0; } }`,
-      // 7. Add 1 line to 499-line file (500 lines, +0% growth -> MUST NOT trigger S03!)
-      'src/almost_big.ts': `${lines499}\nexport const x499 = 499;\n`,
-      // 8. Worsen Wide interface from 10 -> 12 methods (MUST trigger delta: 'worsened'!)
-      'src/wide.ts': `export interface Wide { m1(): void; m2(): void; m3(): void; m4(): void; m5(): void; m6(): void; m7(): void; m8(): void; m9(): void; m10(): void; m11(): void; m12(): void; }`,
-      // 9. Disallowed domain -> infra edge (MUST trigger SOLID-D02!)
+      'src/price.ts': 'export function price(n: number) { if (n < 0) return 0; if (n > 20) return 20; if (n === 1) return 2; return n; }',
       'src/domain/order.ts': `
 import { query } from '../infra/db.js';
 export const calcTotal = (x: number) => query().length + x * 2;
@@ -167,19 +108,6 @@ export const calcTotal = (x: number) => query().length + x * 2;
       false,
       'Shrinking a pre-existing cycle must NOT trigger SOLID-D01',
     );
-    // 499 -> 500 (+0%) must stay silent
-    assert.equal(
-      advisory.findings.some((f) => f.ruleId === 'SOLID-S03' && f.file === 'src/almost_big.ts'),
-      false,
-      'Adding 1 line to 499-line file (+0%) must NOT trigger SOLID-S03',
-    );
-    // Unrelated same-name switches must stay silent
-    assert.equal(
-      advisory.findings.some((f) => f.ruleId === 'SOLID-O01' && (f.file === 'src/env_cfg.ts' || f.file === 'src/theme_cfg.ts')),
-      false,
-      'Unrelated switches must NOT trigger shotgun surgery',
-    );
-
     // Unicode filename under diff.noprefix=true MUST be caught!
     assert.ok(
       advisory.findings.some((f) => f.ruleId === 'SOLID-L01' && f.file === 'src/café.ts'),
@@ -195,13 +123,9 @@ export const calcTotal = (x: number) => query().length + x * 2;
       advisory.findings.some((f) => f.ruleId === 'SOLID-D02' && f.file === 'src/domain/order.ts'),
       'Expected SOLID-D02 on src/domain/order.ts',
     );
-    // Correlated `kind` shotgun surgery caught
-    const shotgun = advisory.findings.filter((f) => f.ruleId === 'SOLID-O01');
-    assert.equal(shotgun.length, 2, 'Expected correlated shotgun surgery on formatter.ts and parser.ts');
-    // Worsened interface delta caught
-    const wide = advisory.findings.find((f) => f.ruleId === 'SOLID-I03' && f.file === 'src/wide.ts');
-    assert.ok(wide, 'Expected worsened SOLID-I03 when Wide grew 10 -> 12 methods');
-    assert.equal(wide.delta, 'worsened');
+    const price = advisory.findings.find(f => f.ruleId === 'SOLID-S04' && f.file === 'src/price.ts');
+    assert.equal(price.delta, 'worsened');
+    assert.equal(price.metrics.complexityChange, 2);
 
     const md = formatReport('markdown', advisory);
     assert.ok(md.startsWith(STICKY_COMMENT_MARKER));

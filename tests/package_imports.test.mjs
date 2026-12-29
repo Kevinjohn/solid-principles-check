@@ -41,7 +41,7 @@ test('package imports to external packages preserve the external identity of emi
   assert.equal(bySpecifier.get('#db').isExternal, true);
   assert.equal(bySpecifier.get('#db').isEmitted, true);
   assert.equal(bySpecifier.get('#db').resolvedPath, null, 'external target must not bind to unrelated local pg.ts');
-  assert.equal(bySpecifier.get('#db').concernBucket, 'db');
+  assert.equal(bySpecifier.get('#db').specifier, '#db', 'the resolved record retains the declared import identity');
   assert.equal(bySpecifier.get('#local').isExternal, false);
   assert.equal(bySpecifier.get('#local').resolvedPath, 'src/db.ts');
   assert.equal(bySpecifier.get('#missing').isExternal, false);

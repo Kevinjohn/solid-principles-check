@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { migrationAdvice } from '../src/core/migration.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -107,7 +108,7 @@ function handleExplain(ruleArg) {
   }
   const formatted = formatRuleExplanation(ruleArg);
   if (!formatted) {
-    process.stderr.write(`Unknown rule ID "${ruleArg}". Run "solid-principles-check rules" to list valid IDs.\n`);
+    process.stderr.write(`Unknown rule ID "${ruleArg}". ${migrationAdvice(ruleArg) || 'Run "solid-principles-check rules" to list valid IDs.'}\n`);
     process.exitCode = 2;
     return;
   }

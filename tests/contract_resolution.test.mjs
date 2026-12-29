@@ -23,7 +23,7 @@ const lawPairs = (report, ruleId = 'SOLID-L01') => report.findings
   .filter((finding) => finding.ruleId === ruleId && finding.tier === 'law')
   .map(({ symbol, metrics }) => [symbol, metrics?.contractFile]);
 
-test('incomplete ancestry stays uncertain while inherited required and optional members remain accurate', async () => {
+test('incomplete ancestry cannot establish a refusal while inherited required and optional members remain accurate', async () => {
   const report = await checkFixture({
     'writer.ts': `export interface Writer {
   /** @remarks Must persist the record to storage. */
@@ -44,16 +44,9 @@ export class CyclicAncestor implements Left { write() { throw new Error('Unsuppo
   });
 
   assert.deepEqual(lawPairs(report), [['Refusal.write', 'writer.ts'], ['AliasRefusal.write', 'writer.ts']]);
-  const uncertain = report.findings
-    .filter(({ ruleId, tier }) => ruleId === 'SOLID-L01' && tier === 'signal')
-    .map(({ symbol }) => symbol)
-    .sort();
-  assert.deepEqual(uncertain, ['CyclicAncestor.write', 'MissingAncestor.write']);
-  assert.equal(report.findings.some(({ ruleId, symbol, tier }) =>
-    ruleId === 'SOLID-L01' && symbol === 'Refusal.flush' && tier === 'law'), false);
   assert.deepEqual(report.findings
-    .filter(({ ruleId, symbol, tier }) => ruleId === 'SOLID-I01' && symbol === 'Empty.write' && tier === 'rule')
-    .map(({ symbol }) => symbol), ['Empty.write']);
+    .filter(({ ruleId }) => ruleId === 'SOLID-L01')
+    .map(({ symbol }) => symbol), ['Refusal.write', 'AliasRefusal.write']);
 });
 
 test('checker-resolved imports remain valid and private or unbound textual matches cannot create laws', async () => {
@@ -87,9 +80,8 @@ export class Unbound implements Private { run() { throw new Error('Unsupported')
     ['MergedImport.run', 'origin.ts'],
   ]);
   assert.deepEqual(report.findings
-    .filter(({ ruleId, tier }) => ruleId === 'SOLID-L01' && tier === 'signal')
-    .map(({ symbol }) => symbol)
-    .sort(), ['PrivateImport.run', 'Unbound.run']);
+    .filter(({ ruleId }) => ruleId === 'SOLID-L01')
+    .map(({ symbol }) => symbol), ['DefaultImport.run', 'FourHops.run', 'Joined.run', 'MergedImport.run']);
 });
 
 test('a shadowing type parameter cannot inherit a textually matching imported interface', async () => {
@@ -105,8 +97,8 @@ export class Shadow<Contract extends object> implements Contract { write() { thr
 
   assert.deepEqual(lawPairs(report), [['Resolved.write', 'ports.ts'], ['GenericResolved.write', 'use.ts']]);
   assert.deepEqual(report.findings
-    .filter(({ ruleId, tier }) => ruleId === 'SOLID-L01' && tier === 'signal')
-    .map(({ symbol }) => symbol), ['Shadow.write']);
+    .filter(({ ruleId }) => ruleId === 'SOLID-L01')
+    .map(({ symbol }) => symbol), ['Resolved.write', 'GenericResolved.write']);
 });
 
 test('named workspace imports and relative imports have the same compiler-confirmed contract', async () => {

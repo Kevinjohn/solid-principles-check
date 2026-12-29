@@ -52,7 +52,7 @@ test('Git batches small sources by measured size and skips oversized blobs befor
 test('loadSnapshots reads policy and source from selected refs, independent of dirty local config', async (t) => {
   const { root, git } = await fixture(t);
   await fs.mkdir(path.join(root, 'src'), { recursive: true });
-  await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ rules: { 'SOLID-S01': 'off' }, ignore: ['src/skip.ts'] }));
+  await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ rules: { 'SOLID-S04': 'off' }, ignore: ['src/skip.ts'] }));
   await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}\n');
   await fs.writeFile(path.join(root, 'tsconfig.custom.json'), '{"compilerOptions":{"strict":true}}\n');
   await fs.writeFile(path.join(root, 'jsconfig.json'), '{"compilerOptions":{"checkJs":true}}\n');
@@ -70,7 +70,7 @@ test('loadSnapshots reads policy and source from selected refs, independent of d
   await fs.writeFile(path.join(root, 'src', 'keep.ts'), 'export const dirty = true;\n');
 
   const result = await loadSnapshots({ resolvedRoot: root, diffSpec: `${base}..${head}`, registry });
-  assert.equal(result.head.config.rules['SOLID-S01'], 'off');
+  assert.equal(result.head.config.rules['SOLID-S04'], 'off');
   assert.equal(result.head.configPath, 'solid.config.json');
   assert.equal(result.head.sources.get('src/keep.ts'), 'export const x = 2;\n');
   assert.equal(result.base.sources.get('src/keep.ts'), 'export const x = 1;\n');
@@ -158,7 +158,7 @@ test('nested package layer config is scoped and default dependency ignores are e
 test('nested package policy errors instead of dropping repository-wide settings', async (t) => {
   const { root, git } = await fixture(t);
   await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });
-  await fs.writeFile(path.join(root, 'packages', 'app', 'solid.config.json'), JSON.stringify({ rules: { 'SOLID-S01': 'off' } }));
+  await fs.writeFile(path.join(root, 'packages', 'app', 'solid.config.json'), JSON.stringify({ rules: { 'SOLID-S04': 'off' } }));
   await fs.writeFile(path.join(root, 'packages', 'app', 'index.ts'), 'export const value = true;\n');
   git('add', '.'); git('commit', '-qm', 'nested unsupported policy');
   await assert.rejects(loadSnapshots({ resolvedRoot: root, diffSpec: null, scanAll: true, registry }), /nested policy does not support rules/);
@@ -167,7 +167,7 @@ test('nested package policy errors instead of dropping repository-wide settings'
 test('duplicate departure identities across root and nested policy fail explicitly', async (t) => {
   const { root, git } = await fixture(t);
   await fs.mkdir(path.join(root, 'packages', 'app'), { recursive: true });
-  const departure = { id: 'shared', rule: 'SOLID-S01', path: '**/*.ts', reason: 'known debt' };
+  const departure = { id: 'shared', rule: 'SOLID-S04', path: '**/*.ts', reason: 'known debt' };
   await fs.writeFile(path.join(root, 'solid.config.json'), JSON.stringify({ departures: [departure] }));
   await fs.writeFile(path.join(root, 'packages', 'app', 'solid.config.json'), JSON.stringify({ departures: [departure] }));
   await fs.writeFile(path.join(root, 'packages', 'app', 'index.ts'), 'export const value = true;\n');
@@ -186,7 +186,7 @@ test('unreadable selected root config cannot silently fall back to default polic
 test('config rejects unknown layer properties and retains validated departure expiry', () => {
   assert.throws(() => mergeConfig({ layers: [{ name: 'x', include: ['src/**'], disalow: ['y'] }] }), /unknown key/);
   assert.throws(() => mergeConfig({ layers: [{ name: 'all', include: ['src/**'] }, { name: 'domain', include: ['src/domain/**'] }] }), /overlap/);
-  const config = mergeConfig({ departures: [{ id: 'one', rule: 'SOLID-S01', path: 'src/**', reason: 'known debt', owner: 'team', expiresAt: '2027-01-01T00:00:00Z' }] });
+  const config = mergeConfig({ departures: [{ id: 'one', rule: 'SOLID-S04', path: 'src/**', reason: 'known debt', owner: 'team', expiresAt: '2027-01-01T00:00:00Z' }] });
   assert.equal(config.departures[0].expiresAt, '2027-01-01T00:00:00Z');
   assert.equal(config.departures[0].owner, 'team');
 });

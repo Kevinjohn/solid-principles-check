@@ -38,15 +38,15 @@ test('mergeConfig rejects malformed disallow strings, unknown rules, unknown thr
     /unknown layer/,
   );
   assert.throws(
-    () => mergeConfig({ thresholds: { seamWarnLines: '500' } }),
+    () => mergeConfig({ thresholds: { functionMaxLines: '500' } }),
     /non-negative finite number/,
   );
   assert.throws(
     () => mergeConfig({ rules: { 'SOLID-Z99': 'off' } }),
     /unknown rule ID/,
   );
-  const valid = mergeConfig({ rules: { 'SOLID-S03': 'off' } });
-  assert.equal(valid.rules['SOLID-S03'], 'off');
+  const valid = mergeConfig({ rules: { 'SOLID-S04': 'off' } });
+  assert.equal(valid.rules['SOLID-S04'], 'off');
 });
 
 test('Iterative Tarjan SCC handles 15,000-node chain without stack overflow', () => {

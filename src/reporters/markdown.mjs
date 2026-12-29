@@ -76,14 +76,6 @@ function findingBlock(finding, result, { resolved = false } = {}) {
   }
   if (finding.previousDeparture?.reason) lines.push(`- Previous exception: ${sanitizeText(finding.previousDeparture.reason)}`);
   for (const evidence of finding.evidence ?? []) lines.push(`- Evidence: ${sanitizeText(evidence)}`);
-  const roles = finding.metrics?.callerRoles;
-  if (Array.isArray(roles) && roles.length > 0) {
-    for (const [index, role] of roles.entries()) {
-      const methods = Array.isArray(role.methods) ? role.methods : [];
-      lines.push(`- Caller role ${index + 1} (${role.callerCount ?? 0} caller(s)): ${methods.map(formatCodeSpan).join(', ')}`);
-    }
-    if (Number.isFinite(finding.metrics.totalCallSites)) lines.push(`- Caller sites observed: ${finding.metrics.totalCallSites}`);
-  }
   if (finding.whyItHurts) lines.push(`- Why it matters: ${sanitizeText(finding.whyItHurts)}`);
   if (finding.minimalRefactor) lines.push(`- Suggested change: ${sanitizeText(finding.minimalRefactor)}`);
   return lines.join('\n');

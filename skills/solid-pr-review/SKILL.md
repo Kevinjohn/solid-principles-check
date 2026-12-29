@@ -5,7 +5,7 @@ description: Read-only review of a versioned solid-principles-check preparation 
 
 # SOLID PR review
 
-Review a prepared change for concrete SOLID-related defects and maintenance harm. This skill consumes the checker's source-bearing `preparation` report. It does not replace the mechanical report or its threshold.
+Review a prepared change for concrete SOLID-related defects and maintenance harm. This skill consumes the checker's source-bearing `preparation` report. It does not replace the mechanical report or its threshold. The checker reports structural observations. This review supplies contextual architectural judgment, including whether a dependency is volatile, a role is cohesive, variation is likely to grow, or a proposed refactor has practical value.
 
 ## Required inputs
 
@@ -27,33 +27,39 @@ pnpm exec solid-principles-check prepare --target . --all --out "$reports/invent
 
 ## Review mode and evidence
 
-Read `prepareContext.recommendedReviewMode` first.
+Read `prepareContext.recommendedReviewMode` and `changedContext` first. Review every eligible changed production file, even when the mechanical report has zero findings. Use affected context only to assess changed behavior. A clean mechanical result cannot establish that architectural concerns are absent.
 
-- `skip-clean` means there is no active mechanical finding requiring semantic review. Report the skip without inventing findings or claiming that the design is sound.
-- `skip-unsupported` means the changed code has no supported mechanical adapter. Report the unsupported paths and make no semantic claim about them.
-- `skip-incomplete` means the mechanical analysis lacks required evidence. Stop and report the entries in `coverage.omissions` with `required: true`, including side, file, reason and specifier where present. Do not treat this as clean or attempt to repair it with semantic review.
 - `single-pass` permits one review group.
-- `sharded-by-subsystem` supplies subsystem groups for bounded review. Read the keys of `prepareContext.subsystems`. Account for each group by name in the result, even if it has no candidates.
+- `sharded-by-subsystem` supplies bounded groups. Read `prepareContext.subsystems` and account for every group by name, including groups with no candidates.
+- `skip-clean` means there is no relevant production change or active mechanical finding. Confirm that from the supplied context and omissions, then report the reason without claiming the design is sound. If eligible changed context is present, review it.
+- `skip-unsupported` means the changed code has no supported adapter. Report unsupported paths and make no semantic claim about them. Review supported context if supplied.
+- `skip-incomplete` means mechanical analysis lacks required evidence. Report entries in `coverage.omissions` with `required: true`, including side, file, reason and specifier where present. Review independent supplied context, keep affected candidates pending, and do not treat the analysis as clean or repair missing mechanical evidence through review.
 
-For eligible modes, review the mechanical findings, changed context, and affected evidence supplied in the bundle. Stay within `changedContext` paths. Cite only exact lines present in `sourceLines` or `diffExcerpt`. Do not bridge omitted hunks or infer evidence from a filename. State `omittedFiles`, `omittedLines`, unsupported paths, and any unreviewed shard in the report. Do not claim broader coverage than the bundle shows.
+Stay within supplied `changedContext` paths. Cite only exact lines in `sourceLines` or `diffExcerpt`. Never bridge omitted hunks or infer evidence from a filename. State `omittedFiles`, `omittedLines`, unsupported paths, deleted source and any unreviewed shard in `omissions`. Mark a candidate pending when its required contract, caller, or source evidence is missing. Do not claim broader coverage than the bundle shows.
 
-Preparation includes up to 120 source lines and 3,500 characters per file. Treat every listed omission as unavailable evidence. The workflow that supplies this bundle should not also give an external reviewer a full project checkout unless the user explicitly authorizes that larger source disclosure.
+Preparation includes up to 120 source lines and 3,500 characters per file. The head-only excerpt marks additions with + and context with a space. Use changeRanges to distinguish the edit from surrounding code. No removed text is supplied. Inspect structuralOmissions, omittedChangeRanges and omittedRanges before relying on any structural summary. Use functions, classes, interfaces, imports and constructions to locate evidence. A reference to another file does not supply that file’s source. Treat every listed omission as unavailable evidence. The workflow that supplies this bundle should not also give an external reviewer a full project checkout unless the user explicitly authorizes that larger source disclosure.
 
 Honor the top-level `reviewPolicy`, including disabled rule IDs, configured departures, and file-scoped inline ignores. Preserve every mechanical finding as provided. A semantic review cannot dismiss or rewrite mechanical findings, change `shouldFail`, or claim unsupported language was reviewed.
 
+## Responsibility boundary
+
+The checker reports only S04 as a complexity signal, L01 as resolved required refusal, L02 as a compiler-confirmed suppressed mismatch, D01 as a runtime cycle, and D02 as a consumer-configured boundary violation. Its findings and threshold remain authoritative for the mechanical result.
+
+This skill reviews contextual architectural concerns using the rubrics for S01, O01, O02, L03, L04, L05, I01, I02, I03, D03, D05, and D06. These are advisory hypotheses, including when no mechanical finding exists. Do not revive retired standalone rules or infer intent from vendor names, paths, class names, or framework conventions. Explain where the supplied evidence is insufficient.
+
 ## Review method
 
-1. Apply the concrete-harm, YAGNI, closed-union, and scope checks in `rubrics.md`.
-2. For each candidate, identify the real changed symbol and a specific runtime, maintenance, or testability consequence. A textbook principle mismatch alone is insufficient.
-3. Check every cited line number against the supplied excerpt. For example, if only lines 8, 9 and 23 are visible, cite `8-9, 23`. A symbol’s full range can cross missing lines. Include a minimal corrective direction grounded in the visible code.
-4. Run a hostile verification pass on every candidate. Try to disprove it through intent, a local exception, complete caller evidence, closed-union behavior, or missing grounding. If working alone, perform a separate explicit adversarial pass. Keep unresolved candidates pending.
+1. Inspect changed symbols and their supplied callers, contracts, state and control flow. Apply the relevant rubrics without assuming that a structural observation establishes harm.
+2. For each candidate, identify a concrete runtime, maintenance, compatibility, performance, or testability consequence. A textbook principle mismatch alone is insufficient. Prefer the smallest corrective direction that addresses the demonstrated harm.
+3. Check every cited line number against the supplied excerpt. For example, if only lines 8, 9 and 23 are visible, cite `8-9, 23`. A symbol's full range can cross missing lines.
+4. Run a hostile verification pass on every candidate. Test plausible explanations against the cited code, including finite protocols, optional capabilities, local caches, synchronization and compatibility requirements. If working alone, perform a separate explicit adversarial pass. Keep unresolved candidates pending.
 5. Report dismissed candidates with short reasons when useful. Do not count a dismissal as a verified finding.
 
-Report interrupted work, missing evidence and unresolved candidates explicitly. Give each semantic hypothesis its own ID, distinct from any mechanical finding ID. A dismissed hypothesis rejects a proposed harm. It leaves the mechanical observation intact. Account for each candidate once by its ID. A candidate with an unsupported citation must remain pending or be dismissed. No verified findings can mean the evidence was insufficient.
+Report interrupted work, missing evidence and unresolved candidates explicitly. Give each semantic hypothesis its own ID, distinct from any mechanical finding ID. Record the applicable assessment as a stable rule ID such as SOLID-D06. A dismissed hypothesis rejects a proposed harm and leaves the mechanical observation intact. Account for each candidate once by its ID. A candidate with an unsupported citation must remain pending or be dismissed. No verified findings can mean the evidence was insufficient.
 
 ## Output contract
 
-Write an external review result separately from the mechanical decision. Put verified and pending items in `findings` and disproved items in `dismissed`. Include the same fields for each candidate, and record any missing evidence in `omissions`. For a skip, keep both candidate arrays empty and explain the reason in `omissions`. For a sharded review list the groups reviewed and any gaps in `omissions`.
+Write an external review result separately from the mechanical decision. Put verified and pending items in `findings` and disproved items in `dismissed`. Include the same fields for each candidate, and record any missing evidence in `omissions`. When no relevant supported change can be reviewed, keep both candidate arrays empty and explain whether the change was absent, unsupported, or incomplete. For a sharded review list the groups reviewed and any gaps in `omissions`.
 
 ```json
 {
@@ -68,7 +74,7 @@ Write an external review result separately from the mechanical decision. Put ver
 }
 ```
 
-Each finding must include a stable ID, rule or principle, exact file and line range, concrete evidence, practical harm, minimal corrective direction, and a verdict of `verified`, `disproved`, or `pending`. Only a candidate that survives hostile verification may be `verified`. Keep the report advisory and separate from the mechanical decision.
+Each finding must include a stable ID, rule or principle, exact file and line range, concrete evidence, practical harm, minimal corrective direction, and a verdict of `verified`, `disproved`, or `pending`. Only a candidate that survives hostile verification may be `verified`. Advisory review may identify harm the mechanical checker cannot establish, but it must use exact supplied source citations and must not imply a change to mechanical coverage or enforcement. Keep the report advisory and separate from the mechanical decision.
 
 ## Read-only and privacy rules
 

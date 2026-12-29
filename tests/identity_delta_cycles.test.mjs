@@ -97,46 +97,6 @@ test('D01 reports a new cyclic edge when a helper moves to a differently named p
   assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
 });
 
-test('D04 rename and removal preserve exactly the removed target across reversed import order', async (t) => {
-  for (const order of [['a', 'b'], ['b', 'a']]) {
-    const files = {};
-    for (let index = 0; index < 5; index += 1) files[`src/consumer${index}.ts`] = 'import {run} from "./service"; export const value=run()';
-    for (let index = 0; index < 3; index += 1) files[`src/leaf${index}.ts`] = `export const value=${index}`;
-    files['src/a.ts'] = 'import {value as a} from "./leaf0"; import {value as b} from "./leaf1"; import {value as c} from "./leaf2"; export const id=a+b+c';
-    files['src/b.ts'] = files['src/a.ts'] + '; export const extra=2';
-    files['src/service.ts'] = order.map((name) => `import {id as ${name.toUpperCase()}} from "./${name}";`).join('\n') + '\nexport function run(){return ' + order.map((name) => name.toUpperCase()).join('+') + '}';
-    const f = fixture(t, files);
-    assert.deepEqual((await f.check({ scanAll: true, diffSpec: null })).findings.filter((item) => item.ruleId === 'SOLID-D04').map((item) => item.symbol).sort(), ['src/a.ts', 'src/b.ts']);
-    f.git('mv', 'src/a.ts', 'src/z.ts');
-    f.put('src/service.ts', 'import {id as A} from "./z";\nexport function run(){return A}');
-    f.commit();
-    const delta = await f.check();
-    assert.deepEqual(delta.findings.filter((item) => item.ruleId === 'SOLID-D04').map((item) => item.symbol), []);
-    assert.deepEqual(delta.resolved.filter((item) => item.ruleId === 'SOLID-D04').map((item) => item.symbol), ['src/b.ts']);
-  }
-});
-
-test('S05 module identity survives line-only and path-only changes', async (t) => {
-  const config = JSON.stringify({ thresholds: { moduleMaxLocalImports: 1, constructorMaxParams: 1 } });
-  const f = fixture(t, {
-    'solid.config.json': config,
-    'src/a.ts': 'import {dependency} from "./dependency"; export const output = dependency; export class Worker { constructor(value: typeof dependency) {} }',
-    'src/dependency.ts': 'export const dependency = 1;',
-  });
-  const original = await f.check({ scanAll: true, diffSpec: null });
-  assert.deepEqual(original.findings.filter((item) => item.ruleId === 'SOLID-S05').map((item) => [item.file, item.symbol]).sort(), [['src/a.ts', 'Worker'], ['src/a.ts', 'src/a.ts']]);
-  f.commit({ 'src/a.ts': '\nimport {dependency} from "./dependency"; export const output = dependency; export class Worker { constructor(value: typeof dependency) {} }' });
-  const lineOnly = await f.check();
-  assert.deepEqual(lineOnly.findings.filter((item) => item.ruleId === 'SOLID-S05'), []);
-  assert.deepEqual(lineOnly.resolved.filter((item) => item.ruleId === 'SOLID-S05'), []);
-  f.git('mv', 'src/a.ts', 'src/z.ts');
-  f.commit();
-  const pathOnly = await f.check();
-  assert.deepEqual(pathOnly.findings.filter((item) => item.ruleId === 'SOLID-S05'), []);
-  assert.deepEqual(pathOnly.resolved.filter((item) => item.ruleId === 'SOLID-S05'), []);
-  assert.deepEqual((await f.check({ scanAll: true, diffSpec: null })).findings.filter((item) => item.ruleId === 'SOLID-S05').map((item) => item.file), ['src/z.ts', 'src/z.ts']);
-});
-
 test('D01 points at the new dependency when both files in the cycle changed', async t => {
   const prior = 'import "./checks";\nexport const limit = 1;';
   const f = fixture(t, { 'build.ts': prior, 'checks.ts': 'export const ok = true;' });
@@ -333,4 +293,22 @@ test('D01 does not join competing same-stem modules to hide a new cycle', async 
   assert.equal(cycles(result).length, 1);
   assert.deepEqual(result.resolved, []);
   assert.equal((await f.check({ scanAll: true, diffSpec: null })).summary.laws, 1);
+});
+
+test('S04 callback identity survives a line shift but records added branches', async t => {
+  const code = 'export const values = [1].map(n => { if (n < 0) return 0; return n; });';
+  const f = fixture(t, {
+    'solid.config.json': JSON.stringify({ thresholds: { functionMaxLines: 1, functionMaxComplexity: 2 } }),
+    'values.ts': code,
+  });
+  const first = await f.check({ scanAll: true, diffSpec: null });
+  assert.deepEqual(first.findings.map(item => item.ruleId), ['SOLID-S04']);
+  f.commit({ 'values.ts': '// moved\n' + code });
+  const shifted = await f.check();
+  assert.deepEqual(shifted.findings, []);
+  assert.deepEqual(shifted.resolved, []);
+  f.commit({ 'values.ts': code.replace('return n;', 'if (n === 1) return 2; if (n === 2) return 3; return n;') });
+  const changed = await f.check();
+  assert.deepEqual(changed.findings.map(item => [item.ruleId, item.delta]), [['SOLID-S04', 'worsened']]);
+  assert.deepEqual(changed.resolved, []);
 });

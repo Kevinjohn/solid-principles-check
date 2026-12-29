@@ -1,3 +1,4 @@
+import { migrationAdvice } from './migration.mjs';
 import { RULE_CATALOG } from './ir.mjs';
 import { matchesAnyGlob } from './glob.mjs';
 
@@ -46,7 +47,8 @@ export function parseInlineIgnoresFromComments(comments) {
     if (parsed && (parsed.ruleId === '*' || Object.hasOwn(RULE_CATALOG, parsed.ruleId))) {
       ignores.push({ ...parsed, endLine: parsed.line + comment.text.split(/\r?\n/).length - 1 });
     } else if (/^(?:\/\/|\/\*\*?|#)\s*solid-ignore(?:-file)?\(/i.test(comment.text.trim())) {
-      ignores.push({ invalid: true, line: comment.line, reason: 'Expected a known rule ID or * and a non-empty reason.' });
+      const migration = parsed && migrationAdvice(parsed.ruleId);
+      ignores.push({ invalid: true, line: comment.line, ...(migration && { requiresMigration: true }), reason: migration || 'Expected a known rule ID or * and a non-empty reason.' });
     }
   }
   return ignores;

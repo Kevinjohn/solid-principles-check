@@ -7,7 +7,6 @@ import { RULE_CATALOG } from './core/ir.mjs';
 import { runSolidCheck } from './core/runner.mjs';
 import { formatReport, STICKY_COMMENT_MARKER } from './reporters/index.mjs';
 import { DEFAULT_RULES } from './rules/index.mjs';
-import { computeCallerRoleClusters } from './rules/isp.mjs';
 
 export function createDefaultRegistry() {
   return new AdapterRegistry().register(tsJsAdapter);
@@ -34,7 +33,6 @@ export async function checkSolid(options = {}) {
 
 export {
   AdapterRegistry,
-  computeCallerRoleClusters,
   DEFAULT_CONFIG,
   DEFAULT_RULES,
   explainRule,
