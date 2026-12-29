@@ -28,6 +28,7 @@ import { publicSurface } from './public_surface.mjs';
 import { analyzeNestedFunctions } from './nested_functions.mjs';
 import { analyzeClassNode } from './class_analyzer.mjs';
 import { buildResolverContext, resolveEmittedTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
+import { resolveDirectoryEntry } from './directory_entry.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
 import { detectMutableSingletons } from './pattern_detectors.mjs';
 
@@ -200,12 +201,24 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
             }
           }
         }
-        recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, isRuntimeCall: true, usageNode: node.arguments[0] });
+        recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, isRequire, isRuntimeCall: true, usageNode: node.arguments[0] });
       }
     }
     ts.forEachChild(node, walk);
   }
   walk(sourceFile);
+}
+
+// A relative path into the installed dependency tree has the same scope
+// as its bare package spelling. Normalize before classifying escapes.
+function installedSpecifier(from, specifier, packages) {
+  if (!/^\.\.?\//.test(specifier) || !specifier.includes('node_modules/')) return null;
+  const target = path.posix.join(path.posix.dirname(from), specifier);
+  if (target.startsWith('../') || /[\\%]/.test(target)) return null;
+  if (target.split('/').filter(segment => segment === 'node_modules').length !== 1) return null;
+  const match = /(?:^|\/)node_modules\/((?:@[\w.-]+\/)?[\w-][\w.-]*)\/(.+)$/.exec(target);
+  if (!match || packages.some(pkg => pkg.name === match[1])) return null;
+  return match[1] + '/' + match[2];
 }
 
 function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectContext) {
@@ -257,20 +270,23 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
   }
 
   function publishImport({ specifier, line, bindings, bindingAliases, flags, hasLiveBinding }, emitted) {
-    const compilerPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode);
+    const compilerPath = resolveImportSpecifier(relPath, specifier, resolverCtx, flags.usageNode)
+      ?? (emitted && flags.isRequire && /^\.\.?($|\/)/.test(specifier)
+        ? resolveDirectoryEntry(relPath, specifier, resolverCtx) : null);
     const runtime = emitted ? resolveEmittedTarget(relPath, specifier, resolverCtx, flags.usageNode, compilerPath) : null;
     const resolvedPath = runtime ? runtime.resolvedPath ?? null : compilerPath;
     const packageTarget = runtime?.external;
     const missingTarget = Boolean(runtime && !packageTarget && !resolvedPath);
-    const isExternal =
+    const installed = !resolvedPath && !missingTarget && installedSpecifier(relPath, specifier, resolverCtx.workspacePackages);
+    const isExternal = Boolean(installed) || (
       !resolvedPath && !missingTarget &&
       specifier !== '.' &&
       specifier !== '..' &&
       !specifier.startsWith('./') &&
       !specifier.startsWith('../') &&
       !specifier.startsWith('/') &&
-      (!specifier.startsWith('#') || Boolean(packageTarget));
-    const concernBucket = isExternal ? classifyConcernBucket(packageTarget ?? specifier) : null;
+      (!specifier.startsWith('#') || Boolean(packageTarget)));
+    const concernBucket = isExternal ? classifyConcernBucket(installed || packageTarget || specifier) : null;
     const isDeferred = Boolean(flags.isDeferred);
     const hasRuntimeUse = Boolean(emitted && !flags.isReExport &&
       (flags.isRuntimeCall || bindings.length === 0 || hasLiveBinding));
@@ -283,6 +299,7 @@ function collectImportsAndReExports(sourceFile, relPath, resolverCtx, projectCon
       isDeferred,
       hasRuntimeUse,
       isExternal,
+      ...(installed && { installedPackage: installed }),
       isLocalAlias: missingTarget || isLocalProjectAlias(specifier, projectContext),
       concernBucket,
       line,
@@ -614,7 +631,7 @@ export const tsJsAdapter = Object.freeze({
   id: 'ts-js',
   extensions: TS_JS_EXTENSIONS,
   isFallback: false,
-  async analyze({ files, allRepoFiles, sourceMap, probedPaths, projectContext = null, config = null, configPath = null }) {
+  async analyze({ files, allRepoFiles, sourceMap, probedPaths, compilerPresets, projectContext = null, config = null, configPath = null }) {
     const sharedResolver = buildResolverContext(allRepoFiles, sourceMap, probedPaths);
     const groups = new Map();
     for (const relPath of files) {
@@ -629,6 +646,7 @@ export const tsJsAdapter = Object.freeze({
       const snapshotProject = projectContext ?? createSnapshotProject({
         files: groupFiles,
         resolverContext: sharedResolver,
+        compilerPresets,
         sources: sourceMap,
         config,
         configPath: selectedConfig,

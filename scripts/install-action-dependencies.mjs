@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_POLL_MS = 250;
-const EXPECTED_TYPESCRIPT_VERSION = '5.9.3';
+const EXPECTED_TYPESCRIPT_VERSION = '6.0.3';
 
 function runPnpmInstall(actionPath, runInstaller) {
   return new Promise((resolve, reject) => {

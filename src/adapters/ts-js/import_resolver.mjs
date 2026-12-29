@@ -134,20 +134,69 @@ function parseTsConfigPaths(sourceMap) {
   return entries;
 }
 
-function probeWorkspaceSourceTarget(pkgDir, rawTarget, repoFileSet) {
-  const cleaned = String(rawTarget).replace(/^\.\//, '');
-  const joined = pkgDir ? path.posix.join(pkgDir, cleaned) : cleaned;
-  const direct = probeCandidate(joined, repoFileSet);
+function packageRelativePath(pkgDir, rawTarget) {
+  if (typeof rawTarget !== 'string' || rawTarget.includes('\\') || rawTarget.includes('\0')) return null;
+  const target = rawTarget.startsWith('./') ? rawTarget.slice(2) : rawTarget;
+  if (!target || target.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(target)) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(target);
+  } catch {
+    return null;
+  }
+  const segments = decoded.split('/');
+  if (segments.some(segment => !segment || segment === '.' || segment === '..' || segment === 'node_modules')) return null;
+  const root = normalizePath(pkgDir);
+  const joined = normalizePath(path.posix.join(root, target));
+  if (!joined.startsWith(`${root}/`)) return null;
+  return { target, joined };
+}
+
+function declaredSourceEntry(pkgDir, sourceEntry, repoFileSet) {
+  const resolved = packageRelativePath(pkgDir, sourceEntry);
+  if (!resolved || !CANDIDATE_EXTENSIONS.includes(path.posix.extname(resolved.target).toLowerCase()) || /\.d\.[cm]?ts$/i.test(resolved.target)) return null;
+  return repoFileSet.has(resolved.joined) ? resolved.joined : null;
+}
+
+function uniqueSourceCandidate(rawTarget, repoFileSet) {
+  const cleaned = normalizePath(rawTarget).replace(/\/+$/, '');
+  const candidates = new Set([cleaned]);
+  for (const [ext, replacements] of JS_TO_TS_SWAPS) {
+    if (!cleaned.endsWith(ext)) continue;
+    const stem = cleaned.slice(0, -ext.length);
+    for (const candidateExt of replacements) candidates.add(`${stem}${candidateExt}`);
+  }
+  for (const ext of CANDIDATE_EXTENSIONS) {
+    candidates.add(`${cleaned}${ext}`);
+    candidates.add(`${cleaned}/index${ext}`);
+  }
+  const matches = [...candidates].filter(candidate => repoFileSet.has(candidate));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function probeWorkspaceSourceTarget(pkg, rawTarget, repoFileSet, rootExport = false) {
+  const resolved = packageRelativePath(pkg.pkgDir, rawTarget);
+  if (!resolved) return null;
+  const direct = probeCandidate(resolved.joined, repoFileSet);
   if (direct) return direct;
 
-  // Map common built output paths (`dist/...`, `build/...`) back to local `src/...` sources.
-  const srcSwapped = cleaned.replace(/^(?:dist|build)\//, 'src/');
-  if (srcSwapped !== cleaned) {
-    const srcJoined = pkgDir ? path.posix.join(pkgDir, srcSwapped) : srcSwapped;
-    const hit = probeCandidate(srcJoined, repoFileSet);
-    if (hit) return hit;
+  // A package source entry describes its root export only. For a generated
+  // subpath the corresponding sibling must exist and be unambiguous.
+  const generated = resolved.target.match(/^(?:dist|build)\/(.+)$/);
+  if (!generated || /\.json$/i.test(resolved.target) || /\.d\.[cm]?ts$/i.test(resolved.target)) return null;
+  let sourceDirectory = 'src';
+  if (pkg.sourceDeclared) {
+    const source = declaredSourceEntry(pkg.pkgDir, pkg.sourceEntry, repoFileSet);
+    if (!source) return null;
+    if (rootExport && /\.(?:[cm]?js|jsx)$/i.test(resolved.target)) return source;
+    sourceDirectory = path.posix.dirname(pkg.sourceEntry);
   }
-  return null;
+  const candidate = packageRelativePath(pkg.pkgDir, path.posix.join(sourceDirectory, generated[1]));
+  if (!candidate) return null;
+  if (/\.(?:css|scss|sass|less)$/i.test(candidate.target)) {
+    return repoFileSet.has(candidate.joined) ? candidate.joined : null;
+  }
+  return uniqueSourceCandidate(candidate.joined, repoFileSet);
 }
 
 function buildWorkspaceExportsMap(pkg) {
@@ -190,7 +239,14 @@ function parsePackageMetadata(sourceMap) {
       const legacyEntries = pkg.exports == null
         ? [pkg.source, pkg.module, pkg.main, 'src/index.ts', 'src/index.js', 'index.ts', 'index.js'].filter(Boolean)
         : [];
-      workspacePackages.push({ name: pkg.name.trim(), pkgDir, exportsMap: buildWorkspaceExportsMap(pkg), legacyEntries });
+      workspacePackages.push({
+        name: pkg.name.trim(),
+        pkgDir,
+        exportsMap: buildWorkspaceExportsMap(pkg),
+        sourceDeclared: Object.hasOwn(pkg, 'source'),
+        sourceEntry: typeof pkg.source === 'string' ? pkg.source : null,
+        legacyEntries,
+      });
     }
   }
 
@@ -203,10 +259,12 @@ function workspaceTarget(specifier, ctx, isRequire, conditions) {
     if (specifier !== pkg.name && !specifier.startsWith(`${pkg.name}/`)) continue;
     const subKey = specifier === pkg.name ? '.' : `./${specifier.slice(pkg.name.length + 1)}`;
     const target = mappedTarget(pkg.exportsMap, subKey, isRequire, conditions);
-    if (target) return { resolvedPath: probeWorkspaceSourceTarget(pkg.pkgDir, target, ctx.repoFileSet) };
+    if (target) {
+      return { resolvedPath: probeWorkspaceSourceTarget(pkg, target, ctx.repoFileSet, subKey === '.') };
+    }
     if (subKey !== '.') continue;
     for (const entry of pkg.legacyEntries) {
-      const resolvedPath = probeWorkspaceSourceTarget(pkg.pkgDir, entry, ctx.repoFileSet);
+      const resolvedPath = probeWorkspaceSourceTarget(pkg, entry, ctx.repoFileSet);
       if (resolvedPath) return { resolvedPath };
     }
   }

@@ -11,13 +11,13 @@ async function makeActionPath() {
     name: 'solid-principles-check',
     version: '0.5.0',
     packageManager: 'pnpm@10.21.0',
-    dependencies: { typescript: '5.9.3' },
+    dependencies: { typescript: '6.0.3' },
   }));
-  await fs.writeFile(path.join(actionPath, 'pnpm-lock.yaml'), `lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n  .:\n    dependencies:\n      typescript:\n        specifier: 5.9.3\n        version: 5.9.3\n\npackages:\n  typescript@5.9.3:\n    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}\n    engines: {node: '>=14.17'}\n    hasBin: true\n\nsnapshots:\n  typescript@5.9.3: {}\n`);
+  await fs.copyFile(new URL('../pnpm-lock.yaml', import.meta.url), path.join(actionPath, 'pnpm-lock.yaml'));
   return actionPath;
 }
 
-async function installTypeScript(actionPath, version = '5.9.3') {
+async function installTypeScript(actionPath, version = '6.0.3') {
   const packagePath = path.join(actionPath, 'node_modules', 'typescript');
   await fs.mkdir(packagePath, { recursive: true });
   await fs.writeFile(path.join(packagePath, 'package.json'), JSON.stringify({ name: 'typescript', version }));
@@ -30,13 +30,13 @@ test('installer validates an installed version and rejects a mismatch', async (t
   const runInstaller = async (target, done) => { installs += 1; await installTypeScript(target); done(null, 0); };
 
   const first = await ensureActionDependencies({ actionPath, runInstaller });
-  assert.deepEqual(first, { status: 'installed', version: '5.9.3' });
+  assert.deepEqual(first, { status: 'installed', version: '6.0.3' });
   assert.equal(installs, 1);
-  assert.equal(await fs.readFile(path.join(actionPath, '.solid-install.ready'), 'utf8'), '5.9.3\n');
-  assert.deepEqual(await ensureActionDependencies({ actionPath, runInstaller }), { status: 'ready', version: '5.9.3' });
+  assert.equal(await fs.readFile(path.join(actionPath, '.solid-install.ready'), 'utf8'), '6.0.3\n');
+  assert.deepEqual(await ensureActionDependencies({ actionPath, runInstaller }), { status: 'ready', version: '6.0.3' });
   assert.equal(installs, 1);
 
-  for (const version of ['5.8.3', '5.9.3-beta.1', '6.0.0']) {
+  for (const version of ['5.8.3', '6.0.3-beta.1', '6.0.0']) {
     await installTypeScript(actionPath, version);
     await assert.rejects(ensureActionDependencies({ actionPath, runInstaller }), /does not match the exact Action dependency/);
   }
@@ -47,7 +47,7 @@ test('a ready marker must exactly match the installed TypeScript version', async
   t.after(() => fs.rm(actionPath, { recursive: true, force: true }));
   await installTypeScript(actionPath);
   await fs.writeFile(path.join(actionPath, '.solid-install.ready'), '5.9.2\n');
-  await assert.rejects(ensureActionDependencies({ actionPath }), /ready marker 5\.9\.2 does not match installed TypeScript 5\.9\.3/);
+  await assert.rejects(ensureActionDependencies({ actionPath }), /ready marker 5\.9\.2 does not match installed TypeScript 6\.0\.3/);
 });
 
 test('a waiter times out without installing or using partial package metadata', async (t) => {
@@ -70,7 +70,7 @@ test('interrupted owner lock is recovered and a failed install can be retried', 
   await assert.rejects(ensureActionDependencies({ actionPath, timeoutMs: 50, pollMs: 1, runInstaller: async (_target, done) => done(null, 1) }), /failed with exit code 1/);
   assert.equal(await fs.access(lockPath).then(() => true, () => false), false);
   const retried = await ensureActionDependencies({ actionPath, runInstaller: async (target, done) => { await installTypeScript(target); done(null, 0); } });
-  assert.deepEqual(retried, { status: 'installed', version: '5.9.3' });
+  assert.deepEqual(retried, { status: 'installed', version: '6.0.3' });
 });
 
 test('a lock without a valid owner fails closed and never starts another install', async (t) => {
@@ -120,8 +120,8 @@ test('two installers serialize and only the owner runs pnpm', async (t) => {
   await waiterObserved;
   assert.equal(installs, 1);
   releaseInstall();
-  assert.deepEqual(await owner, { status: 'installed', version: '5.9.3' });
-  assert.deepEqual(await waiter, { status: 'ready', version: '5.9.3' });
+  assert.deepEqual(await owner, { status: 'installed', version: '6.0.3' });
+  assert.deepEqual(await waiter, { status: 'ready', version: '6.0.3' });
   assert.equal(installs, 1);
 });
 
@@ -133,9 +133,9 @@ test('Action pnpm pin matches packageManager and comments default off', async ()
   assert.ok(setupMatch, 'Action must pin pnpm explicitly so consumer packageManager fields cannot override it');
   assert.match(actionYaml, /package_json_file: .*steps\.checker\.outputs\.manifest/);
   assert.equal(`pnpm@${setupMatch[1]}`, packageJson.packageManager);
-  assert.equal(packageJson.dependencies.typescript, '5.9.3');
+  assert.equal(packageJson.dependencies.typescript, '6.0.3');
   const lockfile = await fs.readFile(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8');
-  assert.match(lockfile, /typescript:\n\s+specifier: 5\.9\.3\n\s+version: 5\.9\.3/);
-  assert.match(lockfile, /typescript@5\.9\.3:/);
+  assert.match(lockfile, /typescript:\n\s+specifier: 6\.0\.3\n\s+version: 6\.0\.3/);
+  assert.match(lockfile, /typescript@6\.0\.3:/);
   assert.match(actionYaml, /  comment:\n(?:.*\n){2}    default: 'false'/);
 });

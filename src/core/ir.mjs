@@ -297,6 +297,7 @@ export function createFinding({
 }
 
 export function isTestFilePath(relPath) {
+  if (/\.test-d\.[cm]?ts$/i.test(relPath)) return true;
   if (/^typings\/[^/]+-tests\.tsx?$/i.test(relPath)) return true;
   return /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures|spec)(?:\/|$)|(?:\.|_)(?:test|spec)\.[^.]+$|(?:^|\/)test_[^/]+\.py$|(?:^|\/)(?:.*Tests?)\.(?:swift|java|kt|cs)$/i.test(
     relPath,

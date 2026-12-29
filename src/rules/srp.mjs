@@ -410,7 +410,7 @@ export const srpHighFanOutRule = Object.freeze({
               localRuntimeImports: uniqueLocalRuntimeImports.size,
               resolvedLocalImports: [...uniqueLocalRuntimeImports],
               unresolvedLocalCandidates: [...new Set(file.imports
-                .filter((imp) => !imp.isTypeOnly && !imp.resolvedPath && imp.specifier.startsWith('.'))
+                .filter((imp) => !imp.isTypeOnly && !imp.isExternal && !imp.resolvedPath && imp.specifier.startsWith('.'))
                 .map((imp) => imp.specifier))],
             },
           }),

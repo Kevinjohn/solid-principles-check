@@ -374,3 +374,47 @@ test('Action has no native review inputs, environment or command routing', async
   assert.doesNotMatch(action, /llm-review|llm-provider|llm-model|llm-api-key|llm-base-url|SOLID_LLM|review_status|semantic_additions|signals_file|SUBCMD=.*review/i);
   assert.match(action, /ARGS=\(check --target/);
 });
+
+test('composite step passes compiler inputs with spaces to the committed snapshot resolver', async () => {
+  const repo = await createRepo();
+  try {
+    await fs.writeFile(path.join(repo.dir, 'tsconfig.json'), '{"extends":"@scope/options/tsconfig.json"}\n');
+    git(repo.dir, 'add', 'tsconfig.json');
+    git(repo.dir, 'commit', '-m', 'add inherited compiler preset');
+    const base = git(repo.dir, 'rev-parse', 'HEAD');
+    await fs.writeFile(path.join(repo.dir, 'base.ts'), 'export const value = 3;\n');
+    git(repo.dir, 'add', 'base.ts');
+    git(repo.dir, 'commit', '-m', 'change source under inherited preset');
+    const head = git(repo.dir, 'rev-parse', 'HEAD');
+    const event = {
+      EVENT_NAME: 'push',
+      PUSH_BEFORE_SHA: base,
+      PUSH_AFTER_SHA: head,
+    };
+
+    const missing = await runActionStep(repo.dir, event);
+    assert.equal(missing.code, 0, missing.stderr);
+    assert.equal(missing.outputs.analysis_status, 'incomplete');
+    assert.ok(missing.report.coverage.omissions.some(item =>
+      item.side === 'head' && item.required && item.reason === 'invalid-compiler-config' && item.code === 6053,
+    ));
+
+    const compilerInputsPath = path.join(repo.dir, 'compiler inputs with spaces.json');
+    const presetConfig = '{\n  // PRESET_ONLY_SENTINEL\n  "compilerOptions": { "module": "ESNext", "moduleResolution": "Bundler", },\n}\n';
+    await fs.writeFile(compilerInputsPath, JSON.stringify({
+      schemaVersion: 1,
+      snapshots: Object.fromEntries([base, head].map(commitSha => [commitSha, {
+        'node_modules/@scope/options/package.json': '{"name":"@scope/options"}',
+        'node_modules/@scope/options/tsconfig.json': presetConfig,
+      }])),
+    }));
+
+    const supplied = await runActionStep(repo.dir, { ...event, INPUT_COMPILER_INPUTS: compilerInputsPath });
+    assert.equal(supplied.code, 0, supplied.stderr);
+    assert.equal(supplied.outputs.analysis_status, 'complete');
+    assert.match(supplied.report.coverage.head.compilerInputs.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(JSON.stringify(supplied.report).includes('PRESET_ONLY_SENTINEL'), false);
+  } finally {
+    await fs.rm(repo.dir, { recursive: true, force: true });
+  }
+});

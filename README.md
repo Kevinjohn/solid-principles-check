@@ -26,6 +26,7 @@ pnpm exec solid-principles-check explain SOLID-L01
 
 - A check without a range in a Git repository compares tracked edits and visible untracked files against HEAD. Before the first commit it scans available files. Outside Git, supply `--all` for an explicit full scan.
 - `A...B` compares the merge base to B. `A..B` compares two endpoints. Use `--diff auto` only if the branch’s upstream or detected default branch is the intended baseline. Check the resolved commit in the report.
+- If `extends` uses an external TypeScript preset, use [commit-specific compiler inputs](docs/SPEC.md#supply-compiler-presets) with `check` or `prepare`. Missing required settings leave analysis incomplete.
 - `--target` limits reported locations. A changed configuration, declaration or dependency outside the target can change what happens inside it. A resolved finding points to its original base location.
 - `--tier`, `--principle` and `--top` change the human view. JSON, SARIF and the threshold decision use all active findings.
 

@@ -19,6 +19,10 @@ inputs:
     description: 'Scan the entire repository instead of diff scope.'
     required: false
     default: 'false'
+  compiler-inputs:
+    description: 'Optional trusted file of commit-specific TypeScript presets for Git comparisons.'
+    required: false
+    default: ''
   config:
     description: 'Optional path to solid.config.json.'
     required: false
@@ -137,6 +141,7 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_DIFF: ${{ inputs.diff }}
         INPUT_ALL: ${{ inputs.all }}
+        INPUT_COMPILER_INPUTS: ${{ inputs.compiler-inputs }}
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_PREPARE: ${{ inputs.prepare }}
@@ -185,6 +190,9 @@ runs:
 
         if [ ${#ARGS[@]} -gt 0 ] && [ -n "$INPUT_CONFIG" ]; then
           ARGS+=(--config "$INPUT_CONFIG")
+        fi
+        if [ ${#ARGS[@]} -gt 0 ] && [ -n "${INPUT_COMPILER_INPUTS:-}" ]; then
+          ARGS+=(--compiler-inputs "$INPUT_COMPILER_INPUTS")
         fi
 
         if [ ${#ARGS[@]} -gt 0 ]; then

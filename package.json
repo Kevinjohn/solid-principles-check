@@ -49,7 +49,7 @@
     "url": "https://github.com/Kevinjohn/solid-principles-check/issues"
   },
   "dependencies": {
-    "typescript": "5.9.3"
+    "typescript": "6.0.3"
   },
   "packageManager": "pnpm@10.21.0"
 }

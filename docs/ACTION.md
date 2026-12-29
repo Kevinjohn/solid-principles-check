@@ -50,6 +50,8 @@ jobs:
 
 The Action compares pull requests using their base and head. Push events use the event's before and after commits. Initial pushes without a usable before commit require `all: 'true'` or an explicit `diff`. Manual dispatches also require one of those inputs. Supplying both `all` and `diff` is an error.
 
+When a project extends an external TypeScript preset, set `compiler-inputs` to a trusted [compiler input file](SPEC.md#supply-compiler-presets) available on the runner. Use the actual comparison commits, including the merge base for a three-dot range. Keep the file outside the proposed changes and verify its provenance before the step. The Action passes this path to both analysis modes. It does not install consumer packages. This input cannot be used with `all: 'true'`.
+
 For concurrent workflows, use a workflow concurrency group keyed by repository, PR or ref, target and configuration, as in the example. Replace the final two components when you use a non-default target or configuration so updates for one scope are serialized. Before every write the Action checks that the current PR head still matches the analyzed head.
 
 The Action writes a mechanical JSON report, a Markdown summary and a SARIF report. These exclude the preparation excerpts and `reviewPolicy`. They can still contain sensitive paths, import specifiers, findings and policy details. Restrict access accordingly. The example retains these reports after a threshold failure and uploads SARIF independently of the Action's result. Workflows for fork pull requests should retain reports as artifacts and skip SARIF ingestion unless the run has the required repository permission.

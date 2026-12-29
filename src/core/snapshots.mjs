@@ -1,3 +1,4 @@
+import { compilerInputMetadata, readCompilerInputs } from './compiler_inputs.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadConfig, mergeConfig, parseConfigJson } from './config.mjs';
@@ -113,7 +114,7 @@ function filteredScope(scope, config, candidateFiles) {
 
 // TypeScript accepts comments, trailing commas, and arrays of base configs.
 // Follow only local names present in this snapshot, one frontier per read.
-async function readExtendedConfigs(scope, commit, files, sources, omissions, treeBlobs) {
+async function readExtendedConfigs(scope, commit, files, sources, omissions, treeBlobs, presets) {
   let frontier = [...sources.keys()].filter(file => /^(?:ts|js)config(?:\.[^/]+)?\.json$/i.test(path.posix.basename(file)));
   if (!frontier.length) return;
   const { default: ts } = await import('typescript');
@@ -133,6 +134,7 @@ async function readExtendedConfigs(scope, commit, files, sources, omissions, tre
         const target = files.has(rel) || rel.endsWith('.json') ? rel : rel + '.json';
         if (visited.has(target)) continue;
         visited.add(target);
+        if (!files.has(target) && presets?.has(target)) continue;
         if (!files.has(target)) {
           omissions.push({file: target, stage: 'project-config', reason: 'extended-config-missing', required: true});
         } else next.add(target);
@@ -164,7 +166,7 @@ function uniqueOmissions(items) {
   });
 }
 
-async function loadOne({ scope, side, registry, configPath, failOnOverride, comparisonConfig }) {
+async function loadOne({ scope, side, registry, configPath, failOnOverride, comparisonConfig, inputs }) {
   const commit = side === 'head' ? scope.headCommit : scope.baseCommit;
   const treeBlobs = side === 'head' && scope.headTree
     ? scope.headTree
@@ -221,10 +223,12 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   for (const file of sourceCandidates) {
     if (!sources.has(file) && !omissions.some((item) => item.file === file)) omissions.push({ file, reason: 'snapshot-source-missing', stage: 'read', required: true });
   }
-  await readExtendedConfigs(scope, commit, includedFiles, sources, omissions, treeBlobs);
+  const metadata = compilerInputMetadata(inputs?.[commit]);
+  await readExtendedConfigs(scope, commit, includedFiles, sources, omissions, treeBlobs, metadata.compilerPresets);
   omissions = uniqueOmissions(omissions);
   return {
     snapshot: {
+      ...metadata,
       files: ownScope.allFiles,
       sources,
       config: loadedConfig.config,
@@ -237,7 +241,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   };
 }
 
-export async function loadSnapshots({ resolvedRoot, diffSpec, scanAll, configPath, failOnOverride, registry }) {
+export async function loadSnapshots({ resolvedRoot, diffSpec, scanAll, configPath, compilerInputsPath, failOnOverride, registry }) {
   const requestedRoot = path.resolve(resolvedRoot);
   let existingRoot = requestedRoot;
   const missingSegments = [];
@@ -266,13 +270,18 @@ export async function loadSnapshots({ resolvedRoot, diffSpec, scanAll, configPat
       throw new Error(`Target "${targetRoot}" does not exist in the working tree. Use an explicit Git range to inspect snapshot-only targets.`);
     }
   }
-  const headResult = await loadOne({ scope, side: 'head', registry, configPath, failOnOverride });
+  if (compilerInputsPath != null && (!scope.headCommit || !scope.baseCommit)) {
+    throw new Error('Compiler inputs require a committed Git comparison with --diff.');
+  }
+  const inputs = compilerInputsPath == null ? null : await readCompilerInputs(compilerInputsPath);
+  const shared = { scope, registry, configPath, failOnOverride, inputs };
+  const headResult = await loadOne({ ...shared, side: 'head' });
   const baseResult = scope.mode === 'diff' && scope.baseCommit
-    ? await loadOne({ scope, side: 'base', registry, configPath, failOnOverride })
+    ? await loadOne({ ...shared, side: 'base' })
     : null;
   if (baseResult && JSON.stringify(baseResult.snapshot.config.ignore) !== JSON.stringify(headResult.snapshot.config.ignore)) {
     const reference = await loadOne({
-      scope, side: 'base', registry, configPath, failOnOverride, comparisonConfig: headResult.snapshot.config,
+      ...shared, side: 'base', comparisonConfig: headResult.snapshot.config,
     });
     baseResult.snapshot.reference = reference.snapshot;
   }

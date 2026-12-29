@@ -18,9 +18,14 @@ async function analyzeSnapshot(snapshot, root, registry, probedPaths) {
   for (const [adapter, files] of groups) {
     const ir = await adapter.analyze({
       repoRoot: root, files, allRepoFiles: snapshot.files, sourceMap: snapshot.sources, probedPaths,
+      compilerPresets: snapshot.compilerPresets,
     });
     analyzed.push(...ir.files);
+    const seenDiagnostics = new Set();
     for (const diagnostic of ir.projectDiagnostics ?? []) {
+      const key = JSON.stringify([diagnostic.projectConfig, diagnostic.file, diagnostic.code, diagnostic.message]);
+      if (seenDiagnostics.has(key)) continue;
+      seenDiagnostics.add(key);
       snapshot.omissions.push({ ...diagnostic, required: true, stage: 'project', reason: 'invalid-compiler-config' });
     }
   }
@@ -52,7 +57,7 @@ function coverageFor(snapshot, side, prefix) {
   const relevant = requiredSources(snapshot, prefix);
   const projectApplies = item => {
     if (!prefix) return true;
-    const directory = path.posix.dirname(item.file);
+    const directory = path.posix.dirname(item.projectConfig ?? item.file);
     if (directory === '.' || prefix.startsWith(directory + '/')) return true;
     return [...relevant].some(file => file.startsWith(directory + '/'));
   };
@@ -75,6 +80,10 @@ function coverageFor(snapshot, side, prefix) {
       if (directive.invalid) add('invalid-inline-ignore', 'policy', false, { line: directive.line, message: directive.reason });
     }
     for (const imp of file.imports) {
+      if (imp.installedPackage) {
+        add('installed-package-import', 'resolution', false, { line: imp.line, specifier: imp.specifier });
+        continue;
+      }
       if (imp.resolvedPath || !(imp.specifier?.startsWith('.') || imp.isLocalAlias)) continue;
       const typePolicy = snapshot.config.layers.some(layer => layer.disallowTypes?.length);
       const contract = file.classes.some(cls => [cls.extendsName, ...cls.implementsNames]
@@ -113,6 +122,7 @@ function departurePolicy(head, disabledRuleIds, inTarget) {
 
 function selectionFor(snapshot) {
   return {
+    ...(snapshot.compilerInputs && { compilerInputs: snapshot.compilerInputs }),
     analyzed: snapshot.ir.files.map(file => file.path),
     excludedBy: snapshot.config.ignore,
     compositionRoots: snapshot.ir.files.filter(file => file.isCompositionRoot && !file.isTest && !file.isGenerated)
@@ -122,6 +132,7 @@ function selectionFor(snapshot) {
 
 const REUSABLE_INPUT = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
 function reusableInputsMatch(base, head, scope) {
+  if (base.compilerInputs?.sha256 !== head.compilerInputs?.sha256) return false;
   if (base.reference || scope.deletedFiles.length || scope.renameMap.size) return false;
   if (base.evaluatedAt !== head.evaluatedAt || JSON.stringify(base.expired) !== JSON.stringify(head.expired)) return false;
   if (JSON.stringify(base.config) !== JSON.stringify(head.config)) return false;
@@ -162,13 +173,13 @@ function coverageStatus({ head, base, scope, registry, rules }) {
 }
 
 export async function runSolidCheck({
-  repoRoot, diffSpec = null, scanAll = false, configPath = null, failOnOverride,
+  repoRoot, diffSpec = null, scanAll = false, configPath = null, compilerInputsPath, failOnOverride,
   includePrepareContext = false, registry, rules, evaluatedAt, baseEvaluatedAt,
   prepareContextBuilder = buildPrepareContext, reuseIdenticalSnapshots = false,
 }) {
   const started = performance.now();
   const { head, base, scope } = await loadSnapshots({
-    resolvedRoot: path.resolve(repoRoot), diffSpec, scanAll, configPath, failOnOverride, registry,
+    resolvedRoot: path.resolve(repoRoot), diffSpec, scanAll, configPath, compilerInputsPath, failOnOverride, registry,
   });
   if (configPath) {
     head.config.policyOrigin = head.configPath;

@@ -20,6 +20,7 @@ export async function checkSolid(options = {}) {
     repoRoot: options.repoRoot ?? process.cwd(),
     diffSpec: options.diffSpec ?? null,
     scanAll: Boolean(options.scanAll),
+    compilerInputsPath: options.compilerInputsPath,
     configPath: options.configPath ?? null,
     failOnOverride: options.failOn,
     includePrepareContext: Boolean(options.includePrepareContext),

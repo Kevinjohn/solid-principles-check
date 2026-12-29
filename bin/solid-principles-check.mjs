@@ -31,6 +31,7 @@ Options:
   --target <dir>          Repository root or subdirectory to analyze (default: cwd)
   --diff <range>          Git diff range (e.g. origin/main...HEAD, A..B, or "auto")
   --all                   Scan all analyzable files instead of diff scope (cannot combine with --diff)
+  --compiler-inputs <file>  Commit-specific TypeScript presets for a Git comparison
   --config <path>         Path to solid.config.json
   --format <fmt>          Output format: terminal | json | markdown | sarif (default: terminal)
   --out <file>            Write primary report to file instead of stdout
@@ -129,8 +130,8 @@ async function writeReports(viewResult, machineResult, primaryFormat, values, pr
 }
 
 const COMMAND_OPTIONS = {
-  check: new Set(['target', 'diff', 'all', 'config', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'help']),
-  prepare: new Set(['target', 'diff', 'all', 'config', 'fail-on', 'out', 'help']),
+  check: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'format', 'out', 'sarif-out', 'markdown-out', 'json-out', 'prepare-out', 'fail-on', 'tier', 'principle', 'top', 'help']),
+  prepare: new Set(['target', 'diff', 'all', 'config', 'compiler-inputs', 'fail-on', 'out', 'help']),
   init: new Set(['target', 'force', 'help']),
   explain: new Set(['help']),
   rules: new Set(['help']),
@@ -159,6 +160,7 @@ function parseCliArgs() {
       target: { type: 'string', default: process.cwd() },
       diff: { type: 'string' },
       all: { type: 'boolean', default: false },
+      'compiler-inputs': { type: 'string' },
       config: { type: 'string' },
       format: { type: 'string', default: 'terminal' },
       out: { type: 'string' },
@@ -200,6 +202,7 @@ async function runAnalysisCommand(command, values) {
     repoRoot: values.target,
     diffSpec: values.diff ?? null,
     scanAll: values.all,
+    compilerInputsPath: values['compiler-inputs'],
     configPath: values.config ?? null,
     failOn: values['fail-on'],
     includePrepareContext: isPrepare || Boolean(values['prepare-out']),

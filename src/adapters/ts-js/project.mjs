@@ -32,6 +32,47 @@ function sourceRelativePath(fileName, currentDirectory, pathCodec) {
   return pathCodec.fromHost(relative);
 }
 
+function sanitizeCompilerPaths(options) {
+  const paths = options.paths;
+  if (paths === undefined) return { options, diagnostics: [] };
+
+  const diagnostics = [];
+  if (!paths || typeof paths !== 'object' || Array.isArray(paths)) {
+    return {
+      options: { ...options, paths: {} },
+      diagnostics: [{ code: 5024, messageText: "Compiler option 'paths' requires a value of type object." }],
+    };
+  }
+
+  const sanitized = [];
+  for (const [pattern, targets] of Object.entries(paths)) {
+    const invalid = (code, message) => diagnostics.push({
+      code, messageText: `Compiler option 'paths.${pattern}' ${message}`,
+    });
+    if (pattern.indexOf('*') !== pattern.lastIndexOf('*')) {
+      invalid(5061, 'cannot have more than one wildcard in the pattern.');
+      continue;
+    }
+    if (!Array.isArray(targets)) {
+      invalid(5024, 'requires a value of type string[].');
+      continue;
+    }
+    if (!targets.length) {
+      invalid(5066, 'requires at least one substitution.');
+      continue;
+    }
+    const valid = targets.filter(target => {
+      if (typeof target !== 'string') invalid(5024, 'requires a value of type string[].');
+      else if (target.indexOf('*') !== target.lastIndexOf('*')) invalid(5062, 'cannot have more than one wildcard in a substitution.');
+      else return true;
+      return false;
+    });
+    if (valid.length) sanitized.push([pattern, valid]);
+  }
+
+  return { options: { ...options, paths: Object.fromEntries(sanitized) }, diagnostics };
+}
+
 export function selectSnapshotProjectFile(fileName, sources, currentDirectory = '/snapshot') {
   const relative = normalizedRelative(fileName, currentDirectory);
   let directory = path.posix.dirname(relative);
@@ -55,6 +96,7 @@ export function createSnapshotProject({
   config,
   configPath,
   compilerOptionsOverride,
+  compilerPresets,
   resolverContext,
   partitioned = false,
   currentDirectory = '/snapshot',
@@ -140,28 +182,37 @@ export function createSnapshotProject({
     diagnostics.push(...errors);
     for (const error of errors) {
       if (INPUT_OR_EMIT_DIAGNOSTICS.has(error.code)) continue;
+      const file = error.file ? sourceRelativePath(error.file.fileName, root, pathCodec) : fallbackFile;
       projectDiagnostics.push({
-        file: error.file ? sourceRelativePath(error.file.fileName, root, pathCodec) : fallbackFile,
+        file,
+        ...(fallbackFile && file !== fallbackFile && { projectConfig: fallbackFile }),
         code: error.code,
         message: ts.flattenDiagnosticMessageText(error.messageText, '\n'),
       });
     }
   }
+  function applyCompilerOptions(options, errors, fallbackFile) {
+    const sanitized = sanitizeCompilerPaths(options);
+    compilerOptions = sanitized.options;
+    recordConfigDiagnostics(errors, fallbackFile);
+    recordConfigDiagnostics(sanitized.diagnostics, fallbackFile);
+  }
   if (compilerOptionsOverride) {
-    compilerOptions = { ...compilerOptionsOverride };
+    applyCompilerOptions(compilerOptionsOverride, [], configPath);
   } else if (config && typeof config === 'object') {
     const parsed = ts.convertCompilerOptionsFromJson(config.compilerOptions ?? {}, root);
-    compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
-    recordConfigDiagnostics(parsed.errors, configPath);
+    applyCompilerOptions({ ...compilerOptions, ...parsed.options, allowJs: true }, parsed.errors, configPath);
   } else if (configPath && normalizedSources.has(normalizeConfigPath(configPath, root))) {
     const realConfig = normalizeConfigPath(configPath, root);
     const hostConfig = pathCodec.toHost(realConfig);
     const parsedJson = ts.parseConfigFileTextToJson(hostConfig, normalizedSources.get(realConfig));
     if (parsedJson.error) recordConfigDiagnostics([parsedJson.error], realConfig);
     if (parsedJson.config) {
-      const parsed = ts.parseJsonConfigFileContent(parsedJson.config, host, path.dirname(path.resolve(root, hostConfig)), undefined, path.resolve(root, hostConfig));
-      compilerOptions = { ...compilerOptions, ...parsed.options, allowJs: true };
-      recordConfigDiagnostics(parsed.errors, realConfig);
+      // Presets are visible only while parsing the compiler configuration.
+      // They cannot add application modules to the project or resolver.
+      const configHost = compilerPresets ? presetHost(host, compilerPresets, root) : host;
+      const parsed = ts.parseJsonConfigFileContent(parsedJson.config, configHost, path.dirname(path.resolve(root, hostConfig)), undefined, path.resolve(root, hostConfig));
+      applyCompilerOptions({ ...compilerOptions, ...parsed.options, allowJs: true }, parsed.errors, realConfig);
     }
   }
 
@@ -284,6 +335,17 @@ export function createSnapshotProject({
   }
 
   return { checker, program, compilerOptions, sourceFiles, sources: normalizedSources, files: fileNames, partitioned, emittedOriginsFor, diagnostics, projectDiagnostics, resolveModule, isCommonJsFile, currentDirectory: root };
+}
+
+function presetHost(host, presets, root) {
+  const files = new Map([...presets].map(([file, text]) => [path.resolve(root, file), text]));
+  return {
+    ...host,
+    fileExists: file => host.fileExists(file) || files.has(path.resolve(file)),
+    readFile: file => host.readFile(file) ?? files.get(path.resolve(file)),
+    directoryExists: dir => host.directoryExists(dir) ||
+      [...files.keys()].some(file => file.startsWith(path.resolve(dir) + path.sep)),
+  };
 }
 
 function normalizeConfigPath(configPath, root) {
