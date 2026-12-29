@@ -365,3 +365,72 @@ test('a dismissal at another occurrence cannot close a pending claim after an ed
   assert.equal(report.dismissed[0].key, undefined);
   assert.match(unclear(report), /Carried pending/);
 });
+
+test('a duplicate anchor on an identical or edited snapshot cannot steal an earlier finding key', () => {
+  const first = fixture({ line: 2, source: 'reset();' });
+  first.scope.context.changedContext[file].sourceLines.push({ line: 5, text: 'reset();' });
+  const prior = build(first);
+
+  // Identical snapshot, different occurrence (line 5 instead of line 2).
+  const sameSnap = fixture({ line: 5, source: 'reset();' });
+  sameSnap.scope.context.changedContext[file].sourceLines.unshift({ line: 2, text: 'reset();' });
+  const sameResult = build(sameSnap, { previous: prior });
+  assert.deepEqual(sameResult.history.records.map(r => r.state), ['new', 'unassessed']);
+  assert.notEqual(sameResult.findings[0].key, prior.findings[0].key);
+  assert.equal(sameResult.history.records[1].key, prior.findings[0].key);
+
+  // Edited snapshot where both occurrences still exist in sourceLines.
+  const editedSnap = fixture({ line: 5, source: 'reset();', snapshot: 'b', base: 'b', head: 'c' });
+  editedSnap.scope.context.changedContext[file].sourceLines.unshift({ line: 2, text: 'reset();' });
+  const editedResult = build(editedSnap, { previous: prior });
+  assert.deepEqual(editedResult.history.records.map(r => r.state), ['new', 'unassessed']);
+  assert.notEqual(editedResult.findings[0].key, prior.findings[0].key);
+  assert.match(editedResult.history.records[1].reason, /ambiguous/);
+});
+
+test('a previously verified finding cannot vanish through a pending downgrade and still accepts a cited fix', () => {
+  const first = build(fixture({ verdict: 'verified' }));
+  const downgraded = build(fixture({ verdict: 'pending' }), { previous: first });
+  assert.equal(downgraded.history.records[0].state, 'persisting');
+  assert.equal(downgraded.history.records[0].verdict, 'pending');
+  assert.equal(downgraded.history.records[0].previouslyVerified, true);
+
+  // Attempt to dismiss the downgraded claim on run 3 must NOT erase the previously verified finding.
+  const attempted = build(fixture({ verdict: 'disproved' }), { previous: downgraded });
+  assert.equal(attempted.history.records[0].state, 'unassessed');
+  assert.equal(attempted.history.records[0].key, first.findings[0].key);
+  assert.equal(attempted.history.records[0].previouslyVerified, true);
+  assert.equal(attempted.dismissed[0].key, undefined);
+  assert.match(attempted.history.records[0].reason, /Previously verified/);
+
+  // Run 4 still retains the finding; it never vanishes.
+  const carried = build(fixture({ found: false }), { previous: attempted });
+  assert.equal(carried.history.records.length, 1);
+  assert.equal(carried.history.records[0].key, first.findings[0].key);
+  assert.equal(carried.history.records[0].state, 'unassessed');
+
+  // An actual cited fix on a newer snapshot resolves the downgraded previously-verified finding.
+  const fixed = fixture({ found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c' });
+  const resolved = build(fixed, { previous: downgraded, resolutions: confirm(downgraded, fixed) });
+  assert.equal(resolved.history.records[0].state, 'resolved');
+  assert.equal(resolved.history.records[0].key, first.findings[0].key);
+});
+
+test('an intermediate incomplete review preserves complete comparison evidence for a later inventory fix', () => {
+  const makeInv = (opts = {}) => {
+    const f = fixture(opts);
+    f.scope.bundle.diff = null;
+    f.scope.context.changedContext[file].sourceKind = 'snapshot';
+    return f;
+  };
+  const first = build(makeInv({ snapshot: 'a' }));
+  const incomplete = build(makeInv({ snapshot: 'a', analysis: 'incomplete' }), { previous: first });
+  assert.equal(incomplete.history.records[0].state, 'persisting');
+  assert.equal(incomplete.history.records[0].evidenceHash, first.history.records[0].evidenceHash);
+  assert.ok(incomplete.history.sources[incomplete.history.records[0].evidenceHash]);
+
+  const fixed = makeInv({ found: false, source: 'return gateway.quote();', snapshot: 'b' });
+  const resolved = build(fixed, { previous: incomplete, resolutions: confirm(incomplete, fixed) });
+  assert.equal(resolved.history.records[0].state, 'resolved');
+  assert.equal(resolved.history.records[0].key, first.findings[0].key);
+});

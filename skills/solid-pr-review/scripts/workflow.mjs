@@ -163,7 +163,10 @@ function advance(directory, initial) {
     if (scope.groups.length && (initial || review.groups.some(group =>
       group.reviewer === '' || group.items.some(item => item.status === '' || item.reason === '')))) return reviewing;
     const launcherResolutionHash = session.previousReportHash ? digest(read(file('resolutions.json'))) : undefined;
-    run(['queue', ...args], { launcherResolutionHash });
+    run(['queue', ...args], {
+      launcherResolutionHash,
+      previousFile: session.previousReportHash ? file('previous.json') : undefined,
+    });
   }
   const verification = read(queue);
   checkLauncherResolutions(directory, session, verification);

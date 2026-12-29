@@ -18,7 +18,7 @@ function observations(bundle) {
     policyImpacts, expiredDepartures, reviewPolicy };
 }
 
-function limits({ bundle, context }) {
+export function limits({ bundle, context }) {
   const omissions = [...bundle.coverage.omissions, ...context.omittedFiles];
   for (const file of bundle.coverage.unsupportedCodeFiles) omissions.push({ file, reason: 'unsupported language' });
   for (const file of Object.keys(context.changedContext).sort()) {

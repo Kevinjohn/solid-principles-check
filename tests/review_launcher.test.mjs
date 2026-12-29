@@ -213,6 +213,15 @@ test('branch uses the default base even when the feature is already pushed, then
     await write(next.record, current);
     const confirmation = path.join(next.directory, 'resolutions.json');
     const form = await read(confirmation);
+    // An invalid resolution citation must fail before queueing verify.json so fixing it can resume cleanly.
+    form.resolutions.push({ key: prior.findings[0].key, reviewer: 'reviewer', reason: 'Bad citation.',
+      citations: [{ file: 'counter.js', line: 1, text: 'not the actual line' }] });
+    await write(confirmation, form);
+    const badResume = invoke('--resume', next.directory);
+    assert.equal(badResume.status, 2);
+    assert.match(badResume.stderr, /Resolution needs/);
+    assert.equal(await fs.stat(path.join(next.directory, 'verify.json')).catch(() => null), null);
+    form.resolutions.length = 0;
     const resolution = { key: prior.findings[0].key, reviewer: 'reviewer', reason: 'The result uses the local parameter.',
       citations: [{ file: 'counter.js', line: 1, text: fixed }] };
     form.resolutions.push(resolution);
