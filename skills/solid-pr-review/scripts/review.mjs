@@ -5,7 +5,7 @@ export function checkCitation(context, citation) {
   const { file, line, text } = citation;
   words(file, 'citation path');
   requireThat(Number.isSafeInteger(line) && line > 0 && typeof text === 'string' && text.trim() &&
-    [context.changedContext, context.additionalContext].some(entries =>
+    [context.changedContext, context.additionalContext, context.deletedContext].some(entries =>
       entries && Object.hasOwn(entries, file) && entries[file].sourceLines.some(row =>
         row.line === line && row.text === text)), 'Citation must match a supplied source line exactly');
 }
@@ -44,15 +44,35 @@ function checkItem(scope, group, item) {
   return checked;
 }
 
+function checkFilesRead(scope, group) {
+  if (group.filesRead === undefined) return;
+  requireThat(Array.isArray(group.filesRead) && group.filesRead.every(file => typeof file === 'string' && file.trim()),
+    'filesRead must list supplied file paths');
+  const unique = new Set(group.filesRead);
+  requireThat(unique.size === group.filesRead.length, 'Duplicate entry in filesRead');
+  const allowed = [scope.context.changedContext, scope.context.additionalContext, scope.context.deletedContext];
+  requireThat(group.files.every(file => unique.has(file)) &&
+    group.filesRead.every(file => allowed.some(entries => entries && Object.hasOwn(entries, file))),
+  'filesRead must cover every assigned group file using supplied bundle paths');
+}
+
 function checkGroup(scope, group, expected) {
-  record(group, ['name', 'files', 'reviewer', 'items'], 'review group');
+  record(group, ['name', 'files', 'reviewer', 'filesRead', 'items'], 'review group');
   requireThat(group.name === expected.name && digest(group.files) === digest(expected.files),
     'Missing or changed group scope');
   words(group.reviewer, 'reviewer identity');
+  checkFilesRead(scope, group);
   requireThat(Array.isArray(group.items) &&
     digest(group.items.map(item => item.id).sort()) === digest([...assessments].sort()),
   'Each group needs all twelve assessments exactly once');
   return group.items.flatMap(item => checkItem(scope, group, item));
+}
+
+// Withhold Pass 1's proposed correction, reviewer identity, and group label from Pass 2
+// so independent verifiers inspect the code before evaluating the claim.
+export function verifyCandidate(candidate) {
+  const { id, ruleId, anchorKind, citations, harm, departureId } = candidate;
+  return { id, ruleId, anchorKind, citations, harm, ...(departureId !== undefined ? { departureId } : {}) };
 }
 
 export function checkReview(scope, review) {
@@ -65,7 +85,14 @@ export function checkReview(scope, review) {
   const unused = scope.departures.filter(entry => !referenced.has(entry.id));
   requireThat(!unused.length, 'Unused advisory departures: ' + unused.map(entry => entry.id).join(', ') +
     '. Check the scope and start a fresh run with applicable approvals only.');
-  const decisions = candidates.map(candidate => ({ id: candidate.id, candidate, verifier: '', verdict: '', note: '' }));
+  const decisions = candidates.map(candidate => ({
+    id: candidate.id,
+    candidate: verifyCandidate(candidate),
+    verifier: '',
+    observed: '',
+    verdict: '',
+    note: '',
+  }));
   return { candidates, queue: { generation: scope.generation, reviewHash: digest(review), decisions } };
 }
 
@@ -81,13 +108,14 @@ export function verifyDecisions({ queue, candidates }, verification, groups) {
   const reviewers = new Set(groups.map(group => identity(group.reviewer)));
   return candidates.map((candidate, index) => {
     const decision = decisions[index];
-    record(decision, ['id', 'candidate', 'verifier', 'verdict', 'note'], 'decision');
-    requireThat(digest(decision.candidate) === digest(candidate), 'Verification evidence was changed');
+    record(decision, ['id', 'candidate', 'verifier', 'observed', 'verdict', 'note'], 'decision');
+    requireThat(digest(decision.candidate) === digest(verifyCandidate(candidate)), 'Verification evidence was changed');
     words(decision.verifier, 'verifier identity');
+    words(decision.observed, 'observed code behavior');
     words(decision.note, 'verification evidence note');
     requireThat(!reviewers.has(identity(decision.verifier)), 'Verifier must be independent of reviewers');
     requireThat(decision.id === candidate.id && ['verified', 'disproved', 'pending'].includes(decision.verdict),
       'Invalid decision or missing candidate');
-    return { ...candidate, verifier: decision.verifier, verdict: decision.verdict, note: decision.note };
+    return { ...candidate, verifier: decision.verifier, observed: decision.observed, verdict: decision.verdict, note: decision.note };
   });
 }

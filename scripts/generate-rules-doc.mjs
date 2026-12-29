@@ -12,7 +12,9 @@ export function renderRubrics(checklist) {
     '<!-- Generated from checklist.json via `pnpm run docs:rules`. Do not edit by hand. -->',
     '# SOLID review rubrics',
     '',
-    'Use these advisory rubrics on supplied changed production code and its cited context. The mechanical checks remain independent. Establish a concrete consequence and check the smallest useful correction. Names, paths and vendor identity do not establish intent.',
+    'Use these advisory rubrics on supplied production code (branch diffs, working changes, or full repository inventories) and its cited context. The mechanical checks remain independent. Establish a concrete consequence and check the smallest useful correction. Names, paths and vendor identity do not establish intent.',
+    '',
+    'In a **full-repository inventory** (`--all`), there is no diff history: evaluate present architectural structure (multiple actors in one module, duplicated consumer dispatch, ignored contract inputs, wide client contracts, direct volatile construction, ambient dependencies, and shared mutable state). Mark items `n/a` only when their applicability condition is absent (for example, no subtype/contract or no repeated variation across consumers).',
   ];
   for (const [prefix, title] of [
     ['S', 'Single Responsibility'],

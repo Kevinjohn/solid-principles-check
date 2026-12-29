@@ -1,38 +1,78 @@
 # solid-principles-check
 
-Review TypeScript and JavaScript changes for architectural problems such as a new import cycle, an import across a forbidden layer, or a method that refuses a required operation. The checker compares Git snapshots and produces terminal, Markdown, JSON and SARIF reports. The five commands run locally. Only the optional GitHub integration posts results.
+Review a TypeScript or JavaScript repository, folder, or pull request against SOLID principles. It pairs a read-only two-pass **agent review skill** (12 architectural assessments with independent verification and recheck tracking) with **five deterministic mechanical checks** (`SOLID-S04`, `SOLID-L01`, `SOLID-L02`, `SOLID-D01`, `SOLID-D02`) backed by the TypeScript compiler API.
 
-**Start in advisory mode.** An upgrade can change what gets reported or blocked. Calibrate it against changes your team has already reviewed before making it a required check. A zero exit alone does not establish that the project was fully analyzed.
+No LLM API keys or external services are required. The skill runs inside your coding agent (Antigravity, Claude Code, Codex), while the mechanical CLI and GitHub Action run deterministically in CI.
 
-## Try it on a branch
+---
 
-Use Node.js 20 or newer, Git, and pnpm 10.21.0. In a checkout of the reviewed checker commit run the following commands. Use an absolute path for the project you want to inspect. Fetch its base and head commits first.
+## Review a Repository or PR with the Agent Skill
+
+Clone this repository, install dependencies once, and symlink the skill into your agent's skills directory (`git pull` keeps the skill, rubrics, and checker in sync):
 
 ```sh
 pnpm install --frozen-lockfile
+ln -s "$(pwd)/skills/solid-pr-review" ~/.agents/skills/solid-pr-review
+```
+
+Then ask your coding agent inside any TypeScript or JavaScript repository:
+
+> Review this repository for SOLID. Verify the findings independently and give me the report.
+
+> Review this branch for SOLID. Verify the findings independently and give me the report.
+
+> Recheck this branch for SOLID and compare with `/path/to/last/result/findings.json`.
+
+What the skill does:
+- **Read-only on your target repo:** stores runs in a durable private directory outside the repository (`~/.local/state/solid-principles-check/reviews/` or `--out DIR` / `SOLID_REVIEW_DIR`), so reports persist across reboots for `--previous` rechecks.
+- **Complete snapshot-consistent evidence:** local runs supply full source for every in-scope file plus direct imports, declarations, callers, related tests, and base deleted files from the exact snapshot (committed Git blobs for `--branch` / `--diff`, captured worktree for local edits / `--all`). Oversized folders are split into balanced groups of at most 15 files.
+- **Two-pass independent verification:** Pass 1 assesses all 12 contextual items ([rubrics.md](skills/solid-pr-review/rubrics.md), [cookbook.md](skills/solid-pr-review/cookbook.md)) with exact code citations. Pass 2 withholds the reviewer's identity and proposed correction, requires an independent factual observation of what the code does before judging, and records `verified`, `disproved`, or `pending`.
+- **Recheck continuity:** pass `--previous findings.json` after making fixes. Verified findings close only with a passing assessment and a cited new correction line; unassessed or ambiguous findings remain open.
+
+### Run the review launcher directly
+
+```sh
+skill=/path/to/solid-principles-check/skills/solid-pr-review
+node "$skill/scripts/workflow.mjs" --branch      # committed branch diff vs default base
+node "$skill/scripts/workflow.mjs" --all         # full repository inventory (or add --target DIR)
+node "$skill/scripts/workflow.mjs"               # uncommitted local edits
+node "$skill/scripts/workflow.mjs" --resume "$directory"
+```
+
+Pass `--diff BASE...HEAD` for an explicit base, `--previous FILE` to compare against an earlier `findings.json`, `--out DIR` to choose the run directory, `--bounded` for 120-line excerpts locally, or `--bundle FILE` to review a private [Action preparation](docs/ACTION.md#private-preparation) bundle. With an installed npm/pnpm package (outside a Git checkout), set `SOLID_CHECKER_SHA` or `--checker FULL_SHA` to the installed commit.
+
+See [real project reviews](docs/REVIEW-EVIDENCE.md) for what the workflow caught, what it missed, and how to reproduce those comparisons.
+
+---
+
+## Deterministic Mechanical CLI
+
+Requires Node.js >= 20, Git, and pnpm 10.21.0.
+
+```sh
+# Check uncommitted working-tree edits and untracked files
+node bin/solid-principles-check.mjs check --target /path/to/project
+
+# Check a branch diff against main
 node bin/solid-principles-check.mjs check --target /path/to/project --diff origin/main...HEAD --fail-on none
+
+# Full repository scan
+node bin/solid-principles-check.mjs check --target /path/to/project --all --tier law --top 10
+
+# Inspect built-in mechanical checks offline
+node bin/solid-principles-check.mjs rules
 node bin/solid-principles-check.mjs explain SOLID-D02
 ```
 
-For an isolated consumer, pack the same checkout with `pnpm pack --pack-destination /path/to/packages`. In the consumer, install that exact tarball with `pnpm add --save-dev --save-exact /path/to/packages/solid-principles-check-0.5.0.tgz` and commit its pnpm lockfile. Record the full checker commit and tarball digest alongside it. The version in the filename alone cannot identify this branch. Installation may require registry access to resolve TypeScript. With the package installed, try these commands in the consumer.
+- **Start in advisory mode (`--fail-on none`).** Calibrate against historical PRs before gating CI.
+- The [five mechanical checks](docs/RULES.md) cover `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`: `SOLID-S04` (oversized complex function signal), `SOLID-L01` (refused required contract operation law), `SOLID-L02` (suppressed `TS2416` contract mismatch law), `SOLID-D01` (new runtime import cycle law), and `SOLID-D02` (configured layer violation law).
+- `A...B` compares the merge base to `B`; `A..B` compares two endpoints. No range compares working-tree edits and visible untracked files against `HEAD`.
+- `--tier`, `--principle`, and `--top` filter human views only; JSON, SARIF, and exit codes always evaluate all active findings.
+- For isolated consumer installation, pack with `pnpm pack`, install the exact tarball (`pnpm add --save-dev --save-exact`), and commit the lockfile. See [docs/SPEC.md](docs/SPEC.md) for compiler preset inputs, coverage semantics, and migration rules.
 
-```sh
-pnpm exec solid-principles-check check
-pnpm exec solid-principles-check check --diff origin/main...HEAD --format markdown
-pnpm exec solid-principles-check check --all --tier law --top 10
-pnpm exec solid-principles-check rules
-pnpm exec solid-principles-check explain SOLID-L01
-```
+### Configure an import boundary (`solid.config.json`)
 
-- A check without a range in a Git repository compares tracked edits and visible untracked files against HEAD. Before the first commit it scans available files. Outside Git, supply `--all` for an explicit full scan.
-- `A...B` compares the merge base to B. `A..B` compares two endpoints. Use `--diff auto` only if the branch’s upstream or detected default branch is the intended baseline. Check the resolved commit in the report.
-- If `extends` uses an external TypeScript preset, use [commit-specific compiler inputs](docs/SPEC.md#supply-compiler-presets) with `check` or `prepare`. Missing required settings leave analysis incomplete.
-- `--target` limits reported locations. A changed configuration, declaration or dependency outside the target can change what happens inside it. A resolved finding points to its original base location.
-- `--tier`, `--principle` and `--top` change the human view. JSON, SARIF and the threshold decision use all active findings.
-
-## Configure an import boundary
-
-Run `pnpm exec solid-principles-check init` at the repository root to create `solid.config.json`. The command refuses to replace an existing file without `--force`. For a domain that cannot import infrastructure, edit the starter file as follows.
+Run `solid-principles-check init` to generate `solid.config.json`:
 
 ```json
 {
@@ -44,58 +84,35 @@ Run `pnpm exec solid-principles-check init` at the repository root to create `so
 }
 ```
 
-With this policy, adding `import "../infra/db"` to `src/domain/orders.ts` produces a D02 law if it resolves to `src/infra/db.ts` at runtime. Moving an unchanged importer into the domain layer can introduce the same violation. Add `"disallowTypes": ["infra"]` to the domain entry to forbid type-only edges too. Inspect `policyImpacts` to see existing debt exposed by a policy change. A full scan shows the current inventory.
+Add `"disallowTypes": ["infra"]` to forbid type-only edges too. Use `"rules": { "SOLID-S04": "off" }` to disable a check, `// solid-ignore(SOLID-D02): <reason>` directly above a line (or `solid-ignore-file`), or configured `departures` with optional owner and UTC expiry.
 
-Use `"rules": { "SOLID-S04": "off" }` to disable a check. For a narrow exception, place `// solid-ignore(SOLID-D02): migration tracked by the data team` immediately above the reported line. `solid-ignore-file` applies to the whole file. Configured `departures` accept a rule, path glob, reason and optional id, symbol, owner and UTC expiry. An expired or removed exception can reactivate an unchanged finding.
-
-Older configurations may reference retired or skill-only rule IDs and thresholds. Remove those entries before upgrading. The checker rejects them with exit 2. See the [migration table](docs/SPEC.md#rule-and-configuration-migration) for the supported IDs and threshold keys.
-
-## Read the result
+### Exit codes
 
 | Outcome | `none` | `error` | `warning` |
 |---|---:|---:|---:|
 | Complete, no active law or rule | 0 | 0 | 0 |
-| Law | 0 | 1 | 1 |
+| Active law | 0 | 1 | 1 |
 | Only unsupported code in scope | 0 | 2 | 2 |
 | Incomplete required analysis or invalid request | 2 | 2 | 2 |
 
-A **law** needs mechanical evidence such as a directed eager-load cycle or a configured layer violation. The S04 **signal** is a question for the reviewer and never sets the threshold. Incomplete analysis takes precedence over a threshold breach. Review `analysisStatus`, `coverage`, `shouldFail` and `exitCode` together.
+`SOLID-S04` is a `signal` and never sets a threshold failure. Incomplete analysis takes precedence over a threshold breach. Review `analysisStatus`, `coverage`, `shouldFail`, and `exitCode` together.
 
-The [five mechanical checks](docs/RULES.md) use the TypeScript compiler and structural evidence. The supported extensions are `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs`. Contract and diagnostic checks need evidence that untyped JavaScript often lacks. Other languages appear in coverage and receive no mechanical verdict. See the [applicability and migration notes](docs/SPEC.md) for limitations.
+---
 
-## Integrate with GitHub
+## GitHub Action
 
-Use the [pinned workflow template](docs/ACTION.md). Supply the full reviewed checker SHA and fetch full history. Begin with `fail-on: 'none'` and `comment: 'false'`. Decide who may read retained reports. Enable comment permissions and SARIF upload separately if required.
+Use the [pinned workflow template](docs/ACTION.md) pinned to the full reviewed checker SHA with `fetch-depth: 0`. Start with `fail-on: 'none'` and `comment: 'false'`, then enable comments or SARIF upload separately if needed.
 
-## Review a branch for SOLID
-
-Make the [solid-pr-review skill](skills/solid-pr-review/SKILL.md) available to your review host from a clean, trusted checker checkout with the dependencies installed. Point the host at the skill directory or link it into the host's skills folder. Keep the checkout in place. Then ask in the project you want reviewed.
-
-> Review this branch for SOLID. Verify the findings independently and give me the report.
-
-To check a correction, add “Compare with `/private/last/findings.json`.” The skill runs preparation, checks every applicable assessment, queues candidates for independent verification and builds the report. An unavailable verifier leaves an open queue. No service credentials are needed. The checker itself never starts reviewers or sends source.
-
-The five mechanical checks can all pass while two overlapping requests still overwrite each other's totals. That change reaches all twelve [assessments](skills/solid-pr-review/rubrics.md). The [cookbook](skills/solid-pr-review/cookbook.md) shows when to flag a problem and when to leave the design alone.
-
-### Run the stages yourself
-
-From the target directory, start with one command. With a trusted installed package, set `SOLID_CHECKER_SHA` once to the full commit you installed. A clean checker checkout finds its own commit.
-
-```sh
-skill=node_modules/solid-principles-check/skills/solid-pr-review
-node "$skill/scripts/workflow.mjs" --branch
-```
-
-Use `--diff BASE...HEAD` for a specific base, `--all` for an inventory or no scope flag for local edits. `--branch` defaults to origin's default branch, then remote or local main or master. Check the returned commits. Use `--bundle FILE` to reuse a private [Action preparation](docs/ACTION.md#private-preparation) or `check --prepare-out` bundle.
-
-Follow the returned `stage`. The [skill instructions](skills/solid-pr-review/SKILL.md) describe what the reviewer and verifier fill in. After each stage run `node "$skill/scripts/workflow.mjs" --resume "$directory"` with the returned directory. Empty queues finish automatically. A run with coverage gaps can produce a report and still exit 2.
-
-Open `result/report.md` and `result/unclear.md`. Save `result/findings.json` privately before temporary files expire. Pass it with `--previous FILE` next time. An issue missing from a partial review stays open. Marking it resolved requires current, cited evidence of the correction. These advisory decisions never change mechanical thresholds or the Action exit.
-
-See [real project reviews](docs/REVIEW-EVIDENCE.md) for what the workflow caught, what it missed and how to repeat the comparisons.
+---
 
 ## Development
 
-Run `pnpm test`, `pnpm run check:self` and `pnpm run docs:rules`. Check the generated diff before committing. The example tests exercise mechanical findings and controls. Some corrections deliberately change behavior, such as fixing an incompatible return type. The portable skill uses separate review guidance for architectural judgments. The self-check covers this repository’s selected source under [its own policy](solid.config.json). It does not measure accuracy in a consumer codebase.
+```sh
+pnpm test
+pnpm run check:self
+pnpm run docs:rules
+```
+
+The self-check scans this repository under [solid.config.json](solid.config.json).
 
 [MIT license](LICENSE)

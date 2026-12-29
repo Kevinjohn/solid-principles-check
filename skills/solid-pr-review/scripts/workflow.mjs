@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname as pathDirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -14,11 +15,13 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 const prepareOptions = ['target', 'diff', 'all', 'config', 'compiler-inputs', 'context', 'fail-on'];
-const usage = `node workflow.mjs [--target DIR] [--branch | --diff BASE...HEAD | --all] [--previous findings.json]
-node workflow.mjs --bundle FILE [--previous findings.json]
+const usage = `node workflow.mjs [--target DIR] [--branch | --diff BASE...HEAD | --all] [--previous findings.json] [--out DIR]
+node workflow.mjs --bundle FILE [--previous findings.json] [--out DIR]
 node workflow.mjs --resume DIRECTORY
 
 Start from a trusted checker checkout, or supply --checker SHA or SOLID_CHECKER_SHA.
+Local reviews supply full snapshot-consistent source by default; pass --bounded for 120-line excerpts.
+Runs are saved in a durable private directory outside the target (override with --out or SOLID_REVIEW_DIR).
 Preparation also accepts --config, --compiler-inputs, --context and --fail-on.
 Pass approved advisory exceptions with --departures FILE at start.
 Fill the named record privately, then resume until stage is complete.`;
@@ -52,11 +55,13 @@ function branchRange(target) {
 
 function prepare(values, destination, input) {
   if (values.bundle !== undefined) {
-    requireThat(!prepareOptions.some(key => Object.hasOwn(values, key)), 'Cannot combine --bundle with preparation options.');
+    requireThat(!prepareOptions.some(key => Object.hasOwn(values, key)) && !values.bounded,
+      'Cannot combine --bundle with preparation options.');
     write(destination, input);
     return;
   }
   const args = [join(root, 'bin/solid-principles-check.mjs'), 'prepare', '--out', destination];
+  if (!values.bounded && values.context === undefined) args.push('--full-source');
   for (const key of prepareOptions) {
     if (values[key] === true) args.push('--' + key);
     else if (values[key] !== undefined) args.push('--' + key + '=' + values[key]);
@@ -79,6 +84,42 @@ function targetRoot(target) {
   return git.status === 0 ? realpathSync(git.stdout.trim()) : path;
 }
 
+function existingAncestorRealpath(targetPath) {
+  let current = resolve(targetPath);
+  const tail = [];
+  while (!existsSync(current)) {
+    const parent = pathDirname(current);
+    if (parent === current) throw new Error('Cannot resolve storage directory.');
+    tail.unshift(current.slice(parent.length).replace(/^[/\\]+/, ''));
+    current = parent;
+  }
+  return { existing: realpathSync(current), full: join(realpathSync(current), ...tail) };
+}
+
+function resolveStorageRoot(values) {
+  const configured = values.out ?? process.env.SOLID_REVIEW_DIR;
+  if (configured !== undefined) {
+    requireThat(typeof configured === 'string' && configured.trim().length > 0, 'Output directory must be non-empty.');
+    return existingAncestorRealpath(configured);
+  }
+  const stateHome = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state');
+  return existingAncestorRealpath(join(stateHome, 'solid-principles-check', 'reviews'));
+}
+
+function createRunParent(storageRoot) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate = join(storageRoot, `solid-review-${stamp}-${randomBytes(3).toString('hex')}`);
+    try {
+      mkdirSync(candidate, { mode: 0o700 });
+      return candidate;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+    }
+  }
+  throw new Error('Could not create a unique review directory.');
+}
+
 function checkLauncherResolutions(directory, session, verification) {
   if (!session.previousReportHash) return;
   const file = join(directory, 'resolutions.json');
@@ -98,21 +139,23 @@ function start(values) {
     requireThat(previous, 'Expected a previous findings.json report.');
     previousEntries(previous);
   }
-  const temporary = realpathSync(tmpdir());
   const input = values.bundle === undefined ? undefined : read(values.bundle);
+  const storage = resolveStorageRoot(values);
   if (input) {
     // A CI bundle can name a different machine's repository. Check the actual
     // output location independently of any path in that input.
-    const tree = spawnSync('git', ['-C', temporary, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' });
-    requireThat(tree.stdout?.trim() !== 'true', 'Set TMPDIR outside the local Git working tree.');
+    const tree = spawnSync('git', ['-C', storage.existing, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' });
+    requireThat(tree.stdout?.trim() !== 'true', 'Set --out or SOLID_REVIEW_DIR outside the local Git working tree.');
   }
   const target = input ? input.repoRoot : targetRoot(values.target ?? '.');
   if (target) {
-    const path = relative(target, temporary);
-    requireThat(isAbsolute(path) || path === '..' || path.startsWith('..' + sep),
-      'Set TMPDIR to a private location outside the target.');
+    const rel = relative(target, storage.full);
+    requireThat(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep),
+      'Set --out or SOLID_REVIEW_DIR to a private location outside the target.');
   }
-  const parent = mkdtempSync(join(temporary, 'solid-review-'));
+  mkdirSync(storage.full, { recursive: true, mode: 0o700 });
+  const storageRoot = realpathSync(storage.full);
+  const parent = createRunParent(storageRoot);
   const directory = join(parent, 'run');
   const bundle = join(parent, 'bundle.json');
   try {
@@ -151,6 +194,7 @@ function advance(directory, initial) {
   if (previous.length) requireThat(digest(read(previous[1])) === session.previousReportHash, 'Previous report changed.');
   const { analysisStatus, exitCode } = scope.bundle;
   const state = { directory, analysisStatus, exitCode, mode: scope.context.recommendedReviewMode,
+    evidenceMode: scope.context.evidenceMode ?? 'bounded',
     base: scope.bundle.diff?.baseCommit, head: scope.bundle.diff?.headCommit };
   const args = [bundle, session.pin, directory, ...departures];
   const review = read(file('review.json'));
@@ -171,10 +215,10 @@ function advance(directory, initial) {
   const verification = read(queue);
   checkLauncherResolutions(directory, session, verification);
   if (!existsSync(ready) && verification.decisions.some(item =>
-      item.verdict === '' || item.verifier === '' || item.note === '')) {
+      item.verdict === '' || item.verifier === '' || item.observed === '' || item.note === '')) {
     const expected = checkReview(scope, review).queue;
     if (verification.resolutionHash !== undefined) expected.resolutionHash = verification.resolutionHash;
-    const pending = verification.decisions.map(item => ({ ...item, verifier: '', verdict: '', note: '' }));
+    const pending = verification.decisions.map(item => ({ ...item, verifier: '', observed: '', verdict: '', note: '' }));
     requireThat(digest({ ...verification, decisions: pending }) === digest(expected), 'Stale or changed verification queue.');
     return { ...state, stage: 'verify', record: queue };
   }
@@ -184,10 +228,10 @@ function advance(directory, initial) {
 }
 
 try {
-  const strings = ['resume', 'bundle', 'checker', 'departures', 'previous', ...prepareOptions.filter(k => k !== 'all')];
+  const strings = ['resume', 'bundle', 'checker', 'departures', 'previous', 'out', ...prepareOptions.filter(k => k !== 'all')];
   const { values } = parseArgs({ options: {
     ...Object.fromEntries(strings.map(key => [key, { type: 'string' }])),
-    branch: { type: 'boolean' }, all: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    branch: { type: 'boolean' }, all: { type: 'boolean' }, bounded: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) console.log(usage);
   else {

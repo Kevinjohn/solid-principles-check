@@ -7,6 +7,8 @@ const MAX_RANGE_LINES = 40;
 const MAX_TOTAL_LINES = 120;
 const MAX_TOTAL_BYTES = 12_000;
 const MAX_REASON_LENGTH = 300;
+const MAX_LOCAL_SUPPORTING_FILES = 200;
+const MAX_LOCAL_SUPPORTING_BYTES = 2_000_000;
 
 // Include the analyzed source bytes and effective policy for worktree snapshots,
 // where a commit identifier alone cannot identify the input.
@@ -28,7 +30,13 @@ function snapshotId({ scope, headSources, policy, compilerInputs }) {
   return hash.digest('hex');
 }
 
-function availableFiles(scope, headIR, headSources, production, affected) {
+function splitSourceLines(text) {
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+function availableFiles(scope, headIR, headSources, production, affected, { fullSource = false } = {}) {
   const eligible = file => {
     if (!file?.startsWith(scope.targetPrefix) || !headSources.has(file) || isTestFilePath(file)) return false;
     if (/\.d\.[cm]?ts$/i.test(file) && isTestFilePath(file.replace(/\.d\.[cm]?ts$/i, '.ts'))) return false;
@@ -38,6 +46,11 @@ function availableFiles(scope, headIR, headSources, production, affected) {
     // contracts. Only sources admitted by snapshot policy are present here.
     const source = headSources.get(file);
     return /\.d\.[cm]?ts$/i.test(file) && !isGeneratedSource(source) && !isMinifiedSource(source);
+  };
+  const eligibleTest = file => {
+    if (!fullSource || !file?.startsWith(scope.targetPrefix) || !headSources.has(file)) return false;
+    const ir = headIR.byPath.get(file);
+    return Boolean(ir?.isTest && !ir.isGenerated && !ir.isMinified);
   };
   const changed = new Set(production.filter(eligible));
   const entries = new Map([...changed].sort().map(file => [file, { file, relation: 'changed' }]));
@@ -52,15 +65,17 @@ function availableFiles(scope, headIR, headSources, production, affected) {
     }
   }
   const importers = new Map();
-  const addImporter = (target, file, isPureReExport) => {
+  const testImporters = new Map();
+  const addImporter = (map, target, value) => {
     if (!target) return;
-    if (!importers.has(target)) importers.set(target, []);
-    importers.get(target).push({ file, isPureReExport });
+    if (!map.has(target)) map.set(target, []);
+    map.get(target).push(value);
   };
   for (const [file, ir] of headIR.byPath) {
-    if (!eligible(file)) continue;
-    for (const imp of ir.imports ?? []) {
-      addImporter(imp.resolvedPath, file, imp.isPureReExport);
+    if (eligible(file)) {
+      for (const imp of ir.imports ?? []) addImporter(importers, imp.resolvedPath, { file, isPureReExport: imp.isPureReExport });
+    } else if (eligibleTest(file)) {
+      for (const imp of ir.imports ?? []) addImporter(testImporters, imp.resolvedPath, file);
     }
   }
   // Follow only modules consisting entirely of re-exports. Ordinary callers
@@ -71,11 +86,44 @@ function availableFiles(scope, headIR, headSources, production, affected) {
       candidates.push({ file, relation: 'caller', via });
       if (isPureReExport) visited.add(file);
     }
+    if (fullSource) {
+      for (const testFile of testImporters.get(via) ?? []) {
+        candidates.push({ file: testFile, relation: 'test', via });
+      }
+    }
   }
   candidates.sort((a, b) => a.file.localeCompare(b.file) || a.relation.localeCompare(b.relation) || a.via.localeCompare(b.via));
   for (const candidate of candidates) if (!entries.has(candidate.file)) entries.set(candidate.file, candidate);
-  return { availableContext: [...entries.values()].slice(0, MAX_AVAILABLE_FILES),
-    omittedContextFiles: Math.max(0, entries.size - MAX_AVAILABLE_FILES) };
+  const all = [...entries.values()];
+  if (fullSource) return { availableContext: all, omittedContextFiles: 0, roots };
+  return { availableContext: all.slice(0, MAX_AVAILABLE_FILES),
+    omittedContextFiles: Math.max(0, entries.size - MAX_AVAILABLE_FILES), roots };
+}
+
+function buildLocalSupportingContext(availableContext, roots, headSources) {
+  const additional = Object.create(null);
+  let filesAdded = 0;
+  let totalBytes = 0;
+  let omitted = 0;
+  for (const entry of availableContext) {
+    if (roots.has(entry.file)) continue;
+    const text = headSources.get(entry.file);
+    if (typeof text !== 'string') continue;
+    const lines = splitSourceLines(text);
+    if (!lines.length) continue;
+    const bytes = Buffer.byteLength(text, 'utf8');
+    if (filesAdded >= MAX_LOCAL_SUPPORTING_FILES || totalBytes + bytes > MAX_LOCAL_SUPPORTING_BYTES) {
+      omitted++;
+      continue;
+    }
+    filesAdded++;
+    totalBytes += bytes;
+    additional[entry.file] = {
+      sourceLines: lines.map((lineText, index) => ({ line: index + 1, text: lineText })),
+      ranges: [{ start: 1, end: lines.length, reason: `local ${entry.relation}` }],
+    };
+  }
+  return { additionalContext: filesAdded ? additional : undefined, omittedSupportingFiles: omitted };
 }
 
 function validateRequest(request, id, allowed, sources) {
@@ -96,8 +144,7 @@ function validateRequest(request, id, allowed, sources) {
     const { file, start, end, reason } = range;
     if (typeof file !== 'string' || !allowed.has(file)) invalid('file is outside availableContext.');
     if (typeof reason !== 'string' || !reason.trim() || reason.length > MAX_REASON_LENGTH) invalid('each range needs a short nonempty reason.');
-    const lines = sources.get(file).split(/\r?\n/);
-    if (lines.at(-1) === '') lines.pop();
+    const lines = splitSourceLines(sources.get(file));
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start ||
       end > lines.length || end - start + 1 > MAX_RANGE_LINES) invalid('range coordinates are invalid.');
     const entry = additional[file] ??= { sourceLines: [], ranges: [] };
@@ -116,9 +163,14 @@ function validateRequest(request, id, allowed, sources) {
   return additional;
 }
 
-export function buildReviewExpansion({ scope, headIR, headSources, production, affected = [], policy, compilerInputs, request, analysisStatus }) {
+export function buildReviewExpansion({ scope, headIR, headSources, production, affected = [], policy, compilerInputs, request, analysisStatus, fullSource = false }) {
   const id = snapshotId({ scope, headSources, policy, compilerInputs });
-  const { availableContext, omittedContextFiles } = availableFiles(scope, headIR, headSources, production, affected);
+  const { availableContext, omittedContextFiles, roots } = availableFiles(scope, headIR, headSources, production, affected, { fullSource });
+  if (fullSource && request === undefined) {
+    const { additionalContext, omittedSupportingFiles } = buildLocalSupportingContext(availableContext, roots, headSources);
+    return { snapshotId: id, availableContext, omittedContextFiles: omittedContextFiles + omittedSupportingFiles,
+      ...(additionalContext && { additionalContext }) };
+  }
   if (request !== undefined && analysisStatus !== 'complete') throw new Error('Invalid context request: preparation is incomplete or unsupported.');
   const additionalContext = request === undefined ? undefined : validateRequest(request, id,
     new Set(availableContext.map(entry => entry.file)), headSources);

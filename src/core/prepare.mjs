@@ -138,9 +138,9 @@ function whitespaceReplacementBoundaries(lines, hunks) {
     .map(hunk => hunk.start - 1);
 }
 
-// The diff is head-only. Context lines retain their coordinates and only actual
-// added lines receive a plus sign. No command reads a different checkout.
-function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, findings, bindingLines, fileIR, isUntracked) {
+// The diff is head-only by default. Context lines retain their coordinates and only actual
+// added lines receive a plus sign. Local reviews can supply full snapshot-consistent files.
+function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, findings, bindingLines, fileIR, isUntracked, fullSource = false) {
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
   if (sourceKind === 'changed' && isUntracked && lines.length) hunks = [{ start: 1, end: lines.length }];
@@ -158,7 +158,7 @@ function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, f
     wanted.add(start);
     wanted.add(end);
   }
-  if (sourceKind === 'snapshot' || (sourceKind === 'changed' && !hunks.length)) {
+  if (fullSource || sourceKind === 'snapshot' || (sourceKind === 'changed' && !hunks.length)) {
     include(1, lines.length);
   } else {
     if (sourceKind === 'changed') for (const { start, end } of hunks) include(start, end);
@@ -183,9 +183,11 @@ function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, f
   const sourceLines = [];
   for (const line of wanted) {
     const value = lines[line - 1];
-    if (sourceLines.length >= 120) break;
-    if (value.length + 2 > available) continue;
-    available -= value.length + 2;
+    if (!fullSource) {
+      if (sourceLines.length >= 120) break;
+      if (value.length + 2 > available) continue;
+      available -= value.length + 2;
+    }
     sourceLines.push({line, text: value});
   }
   sourceLines.sort((a,b) => a.line - b.line);
@@ -203,31 +205,94 @@ function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, f
     if (previousRange?.end === line - 1) previousRange.end = line;
     else omittedRanges.push({ start: line, end: line });
   }
+  const rangeLimit = fullSource ? Infinity : MAX_STRUCTURAL_ITEMS;
+  const visibleChangeRanges = sourceKind === 'changed'
+    ? hunks.slice(0, rangeLimit).map(({ start, end }) => ({ start, end })) : [];
+  const visibleDeletionRanges = deletionRanges.slice(0, rangeLimit);
   return {
     sourceKind, side: 'head', sourceLines, omittedRanges: omittedRanges.slice(0, 120), diffExcerpt: excerpt.join('\n'),
     omittedRangeCount: Math.max(0, omittedRanges.length - 120),
-    changeRanges: sourceKind === 'changed' ? hunks.slice(0, MAX_STRUCTURAL_ITEMS).map(({ start, end }) => ({ start, end })) : [],
-    deletionRanges: deletionRanges.slice(0, MAX_STRUCTURAL_ITEMS),
-    omittedDeletionRanges: Math.max(0, deletionRanges.length - MAX_STRUCTURAL_ITEMS),
+    changeRanges: visibleChangeRanges,
+    deletionRanges: visibleDeletionRanges,
+    omittedDeletionRanges: Math.max(0, deletionRanges.length - visibleDeletionRanges.length),
     ...(sourceKind === 'affected' && { affectedLines: [...new Set(findings.map(item => item.line))]
       .filter(line => Number.isSafeInteger(line) && line >= 1 && line <= lines.length).sort((a, b) => a - b) }),
-    omittedChangeRanges: sourceKind === 'changed' ? Math.max(0, hunks.length - MAX_STRUCTURAL_ITEMS) : 0,
+    omittedChangeRanges: sourceKind === 'changed' ? Math.max(0, hunks.length - visibleChangeRanges.length) : 0,
     omittedLines: wanted.size - sourceLines.length,
   };
 }
 
-export function groupSubsystems(files) {
-  const subsystems = Object.create(null);
-  for (const relPath of files) {
+const MAX_GROUP_FILES = 15;
+
+function splitBucketByDepth(prefix, bucketFiles, depth, maxGroupSize) {
+  if (bucketFiles.length <= maxGroupSize) return [[prefix, bucketFiles]];
+  let nextDepth = depth;
+  while (bucketFiles.some(relPath => relPath.split('/').length > nextDepth + 1)) {
+    const deeper = new Map();
+    for (const relPath of bucketFiles) {
+      const parts = relPath.split('/');
+      const key = parts.length > nextDepth + 1 ? parts.slice(0, nextDepth + 1).join('/') : prefix;
+      if (!deeper.has(key)) deeper.set(key, []);
+      deeper.get(key).push(relPath);
+    }
+    if (deeper.size > 1) {
+      const out = [];
+      for (const [subKey, subFiles] of [...deeper.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+        out.push(...splitBucketByDepth(subKey, subFiles, nextDepth + 1, maxGroupSize));
+      }
+      return out;
+    }
+    nextDepth++;
+  }
+  const chunks = [];
+  const totalParts = Math.ceil(bucketFiles.length / maxGroupSize);
+  for (let i = 0; i < totalParts; i++) {
+    chunks.push([`${prefix}#${i + 1}`, bucketFiles.slice(i * maxGroupSize, (i + 1) * maxGroupSize)]);
+  }
+  return chunks;
+}
+
+export function groupSubsystems(files, maxGroupSize = MAX_GROUP_FILES) {
+  const sortedFiles = [...files].sort();
+  const initial = new Map();
+  for (const relPath of sortedFiles) {
     const parts = relPath.split('/');
     const bucket = parts.length >= 3 ? parts.slice(0, 2).join('/') : parts.length === 2 ? parts[0] : '.';
-    (subsystems[bucket] ??= []).push(relPath);
+    if (!initial.has(bucket)) initial.set(bucket, []);
+    initial.get(bucket).push(relPath);
+  }
+  const subsystems = Object.create(null);
+  for (const [bucket, bucketFiles] of [...initial.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [name, groupFiles] of splitBucketByDepth(bucket, bucketFiles, 2, maxGroupSize)) {
+      subsystems[name] = groupFiles;
+    }
   }
   return subsystems;
 }
 
-export function buildPrepareContext({ scope, headIR, headSources, unsupportedChangedFiles, findings = [], analysisStatus,
-  policy, compilerInputs, contextRequest, runtimeBindingChanges = [] }) {
+function buildDeletedContext(deletedFiles, targetPrefix, baseSources) {
+  if (!baseSources?.size) return undefined;
+  const deletedContext = Object.create(null);
+  let count = 0;
+  let bytes = 0;
+  for (const file of deletedFiles) {
+    if (!file.startsWith(targetPrefix) || !SOURCE_FILE_RE.test(file) || isTestFilePath(file)) continue;
+    const text = baseSources.get(file);
+    if (typeof text !== 'string') continue;
+    const size = Buffer.byteLength(text, 'utf8');
+    if (count >= 50 || bytes + size > 500_000) break;
+    const lines = text.split(/\r?\n/);
+    if (lines.at(-1) === '') lines.pop();
+    if (!lines.length) continue;
+    deletedContext[file] = { sourceLines: lines.map((lineText, index) => ({ line: index + 1, text: lineText })) };
+    count++;
+    bytes += size;
+  }
+  return count ? deletedContext : undefined;
+}
+
+export function buildPrepareContext({ scope, headIR, headSources, baseSources, unsupportedChangedFiles, findings = [], analysisStatus,
+  policy, compilerInputs, contextRequest, runtimeBindingChanges = [], fullSource = false }) {
   const { nonCodeChangedFiles, unsupportedCodeFiles } = partitionUnsupportedFiles(unsupportedChangedFiles);
   const changed = new Set(scope.mode === 'all' ? scope.allFiles : scope.changedFiles);
   const untracked = new Set(scope.untrackedFiles);
@@ -246,8 +311,9 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
   const changedContext = Object.create(null);
   const omittedFiles = findings.filter(item => !item.file.startsWith(scope.targetPrefix))
     .map(item => ({file: item.file, reason: 'outside-target'}));
+  const deletedContext = fullSource ? buildDeletedContext(scope.deletedFiles, scope.targetPrefix, baseSources) : undefined;
   for (const file of scope.deletedFiles) {
-    if (file.startsWith(scope.targetPrefix) && SOURCE_FILE_RE.test(file) && !isTestFilePath(file)) {
+    if (file.startsWith(scope.targetPrefix) && SOURCE_FILE_RE.test(file) && !isTestFilePath(file) && !deletedContext?.[file]) {
       omittedFiles.push({ file, reason: 'deleted-source-unavailable' });
     }
   }
@@ -266,7 +332,7 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
     const sourceKind = !changed.has(file) ? 'affected' : scope.mode === 'all' ? 'snapshot' : 'changed';
     const excerpt = excerptFor(headSources.get(file), sourceKind, hunks,
       scope.deletionBoundariesByFile?.get(file) ?? [], scope.replacementsByFile?.get(file) ?? [], byFile.get(file) ?? [],
-      bindingsByFile.get(file) ?? [], ir, untracked.has(file));
+      bindingsByFile.get(file) ?? [], ir, untracked.has(file), fullSource);
     if (!excerpt.sourceLines.length) {
       omittedFiles.push({file, reason: excerpt.omittedLines ? 'line-budget' : 'empty-source'});
       continue;
@@ -297,13 +363,15 @@ export function buildPrepareContext({ scope, headIR, headSources, unsupportedCha
     : contextPaths.length > 15 ? 'sharded-by-subsystem' : 'single-pass';
   return {
     schemaVersion: '1.0',
+    evidenceMode: fullSource ? 'full-local' : 'bounded',
     ...buildReviewExpansion({ scope, headIR, headSources, production, affected, policy, compilerInputs,
-      request: contextRequest, analysisStatus }),
+      request: contextRequest, analysisStatus, fullSource }),
     recommendedReviewMode,
     changedProductionCodeCount: production.length,
     runtimeBindingChanges: suppliedRuntimeBindingChanges,
     unsupportedCodeFiles, nonCodeChangedFiles, omittedFiles,
     deletedFiles: scope.deletedFiles,
+    ...(deletedContext && { deletedContext }),
     renamedFiles: Object.fromEntries(scope.renameMap.entries()),
     ...(contextPaths.length > 15 ? {subsystems: groupSubsystems(contextPaths)} : {}),
     changedContext,
