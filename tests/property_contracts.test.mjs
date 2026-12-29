@@ -192,3 +192,47 @@ export class AliasedImpl implements Good, Bad {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('L02 handles incompatible setters on aliased interfaces, quoted/computed names, and block suppressions', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-l02-edge-'));
+  try {
+    await fs.writeFile(path.join(root, 'good.ts'), 'export interface Port {\n  val: number;\n}\n');
+    await fs.writeFile(path.join(root, 'bad.ts'), 'export interface Port {\n  val: 1;\n}\n');
+    await fs.writeFile(path.join(root, 'edge.ts'), `
+import { Port as Good } from './good.ts';
+import { Port as Bad } from './bad.ts';
+
+abstract class Base {
+  abstract 'quoted'(x: string): void;
+  abstract ['computed'](x: string): void;
+  abstract blocked(x: string): void;
+}
+
+export class EdgeMethods extends Base {
+  /* @ts-expect-error quoted mismatch */
+  'quoted'(x: number) { void x; }
+  // @ts-expect-error computed mismatch
+  ['computed'](x: number) { void x; }
+  /* @ts-expect-error block comment suppression */
+  blocked(x: number) { void x; }
+}
+
+export class SetterOnly implements Good, Bad {
+  // @ts-expect-error setter type number breaks Bad (val: 1) while matching Good (val: number)
+  set val(_v: number) {}
+}
+`);
+    const report = await checkSolid({ repoRoot: root, scanAll: true });
+    const l02 = report.findings.filter(f => f.ruleId === 'SOLID-L02');
+    assert.deepEqual(l02.map(f => f.symbol).sort(), [
+      'EdgeMethods.blocked',
+      'EdgeMethods.computed',
+      'EdgeMethods.quoted',
+      'SetterOnly.val',
+    ]);
+    const setter = l02.find(f => f.symbol === 'SetterOnly.val');
+    assert.equal(setter.metrics.contractFile, 'bad.ts');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

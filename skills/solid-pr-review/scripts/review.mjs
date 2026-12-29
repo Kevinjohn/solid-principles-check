@@ -1,5 +1,15 @@
 import { assessments, digest, primaryAnchor, record, requireThat, words } from './scope.mjs';
 
+export function checkPrimaryCitation(context, citation) {
+  record(citation, ['file', 'line', 'text'], 'citation');
+  const { file, line, text } = citation;
+  words(file, 'citation path');
+  requireThat(Number.isSafeInteger(line) && line > 0 && typeof text === 'string' && text.trim() &&
+    Object.hasOwn(context.changedContext, file) &&
+    context.changedContext[file].sourceLines.some(row => row.line === line && row.text === text),
+  'Citation must match a supplied source line exactly');
+}
+
 export function checkCitation(context, citation) {
   record(citation, ['file', 'line', 'text'], 'citation');
   const { file, line, text } = citation;
@@ -16,7 +26,8 @@ function checkCandidate(scope, group, item, candidate) {
   words(harm, 'practical harm');
   words(correction, 'minimal correction');
   requireThat(Array.isArray(citations) && citations.length, 'A candidate needs citations');
-  for (const citation of citations) checkCitation(scope.context, citation);
+  checkPrimaryCitation(scope.context, citations[0]);
+  for (const citation of citations.slice(1)) checkCitation(scope.context, citation);
   const { file, line } = citations[0];
   const anchorKind = group.files.includes(file) && primaryAnchor(scope.context.changedContext[file], line);
   requireThat(anchorKind, 'Primary citation must be a supplied change, deletion boundary, affected finding or inventory line in this group');
@@ -44,16 +55,18 @@ function checkItem(scope, group, item) {
   return checked;
 }
 
-function checkFilesRead(scope, group) {
+function checkFilesRead(scope, group, groupCandidates) {
   if (group.filesRead === undefined) return;
   requireThat(Array.isArray(group.filesRead) && group.filesRead.every(file => typeof file === 'string' && file.trim()),
     'filesRead must list supplied file paths');
   const unique = new Set(group.filesRead);
   requireThat(unique.size === group.filesRead.length, 'Duplicate entry in filesRead');
   const allowed = [scope.context.changedContext, scope.context.additionalContext, scope.context.deletedContext];
+  const citedFiles = new Set(groupCandidates.flatMap(candidate => candidate.citations.map(c => c.file)));
   requireThat(group.files.every(file => unique.has(file)) &&
+    [...citedFiles].every(file => unique.has(file)) &&
     group.filesRead.every(file => allowed.some(entries => entries && Object.hasOwn(entries, file))),
-  'filesRead must cover every assigned group file using supplied bundle paths');
+  'filesRead must cover every assigned group file and cited supporting file using supplied bundle paths');
 }
 
 function checkGroup(scope, group, expected) {
@@ -61,11 +74,12 @@ function checkGroup(scope, group, expected) {
   requireThat(group.name === expected.name && digest(group.files) === digest(expected.files),
     'Missing or changed group scope');
   words(group.reviewer, 'reviewer identity');
-  checkFilesRead(scope, group);
   requireThat(Array.isArray(group.items) &&
     digest(group.items.map(item => item.id).sort()) === digest([...assessments].sort()),
   'Each group needs all twelve assessments exactly once');
-  return group.items.flatMap(item => checkItem(scope, group, item));
+  const candidates = group.items.flatMap(item => checkItem(scope, group, item));
+  checkFilesRead(scope, group, candidates);
+  return candidates;
 }
 
 // Withhold Pass 1's proposed correction, reviewer identity, and group label from Pass 2
@@ -112,6 +126,7 @@ export function verifyDecisions({ queue, candidates }, verification, groups) {
     requireThat(digest(decision.candidate) === digest(verifyCandidate(candidate)), 'Verification evidence was changed');
     words(decision.verifier, 'verifier identity');
     words(decision.observed, 'observed code behavior');
+    requireThat(!/[\r\n]/.test(decision.observed), 'Observed code behavior must be a single line');
     words(decision.note, 'verification evidence note');
     requireThat(!reviewers.has(identity(decision.verifier)), 'Verifier must be independent of reviewers');
     requireThat(decision.id === candidate.id && ['verified', 'disproved', 'pending'].includes(decision.verdict),

@@ -3,7 +3,7 @@ import {
   getLineNumber, isMemberPrivate, isThrowingNotImplemented, unwrapTypeExprs,
 } from './ast_utils.mjs';
 import { analyzeMethodBody } from './body_analyzer.mjs';
-import { extractContractEvidence, isCallableProperty } from './contract_evidence.mjs';
+import { extractContractEvidence, isCallableProperty, staticMemberName } from './contract_evidence.mjs';
 
 const PARAM_PROPERTY_MODIFIERS = new Set([
   ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
@@ -46,7 +46,7 @@ export function analyzeClassNode(node, ctx, fallbackName = '<default>') {
       continue;
     }
     if (!member.name) continue;
-    const memberName = member.name.getText(sourceFile);
+    const memberName = staticMemberName(member.name, sourceFile);
     if (ts.isPropertyDeclaration(member)) {
       const initializer = member.initializer;
       if (!isCallableProperty(member, checker)) {

@@ -1,4 +1,4 @@
-import { isTestFilePath } from './ir.mjs';
+import { isGeneratedSource, isMinifiedSource, isTestFilePath } from './ir.mjs';
 import { buildReviewExpansion } from './context_expansion.mjs';
 
 const NON_CODE_FILE_RE =
@@ -21,13 +21,15 @@ export function partitionUnsupportedFiles(unsupportedChangedFiles = []) {
 const MAX_STRUCTURAL_ITEMS = 60;
 const MAX_MEMBER_ITEMS = 32;
 
-function buildFileContextEntry(relPath, fileIR, scope, excerpt, bindingLines = []) {
+function buildFileContextEntry(relPath, fileIR, scope, excerpt, bindingLines = [], fullSource = false) {
   const structuralOmissions = {};
   const visible = new Set(excerpt.sourceLines.map(({ line }) => line));
   const visibleText = excerpt.sourceLines.map(({ text }) => text).join('\n');
+  const structLimit = fullSource ? Infinity : MAX_STRUCTURAL_ITEMS;
+  const memberLimit = fullSource ? Infinity : MAX_MEMBER_ITEMS;
   const identifier = value => typeof value === 'string' &&
     (['<default>', '<module>'].includes(value) ||
-      (/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(value) && value.split('.').every(part => visibleText.includes(part)))) ? value : null;
+      (/^(?:#?[A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)*$/.test(value) && value.split('.').every(part => visibleText.includes(part)))) ? value : null;
   const bounded = (items, limit, key, project) => {
     const values = Array.isArray(items) ? items : [];
     if (values.length > limit) structuralOmissions[key] = (structuralOmissions[key] ?? 0) + values.length - limit;
@@ -40,10 +42,10 @@ function buildFileContextEntry(relPath, fileIR, scope, excerpt, bindingLines = [
     return kept;
   };
   const names = (items, key) => bounded(selected(items, value => identifier(value) && visibleText.includes(value), key),
-    MAX_MEMBER_ITEMS, key, value => value);
+    memberLimit, key, value => value);
   const imports = bounded(selected(fileIR.imports, imp => visible.has(imp.line) &&
     typeof imp.specifier === 'string' && imp.specifier.length <= 512 && visibleText.includes(imp.specifier), 'imports'),
-  MAX_STRUCTURAL_ITEMS, 'imports', imp => ({
+  structLimit, 'imports', imp => ({
     specifier: imp.specifier,
     line: imp.line,
     resolvedPath: imp.resolvedPath?.startsWith(scope.targetPrefix) ? imp.resolvedPath : null,
@@ -71,31 +73,31 @@ function buildFileContextEntry(relPath, fileIR, scope, excerpt, bindingLines = [
   for (const cls of fileIR.classes ?? []) {
     for (const instance of cls.instantiations ?? []) addConstruction(`${cls.name}.${instance.inMethod}`, instance);
   }
-  const classes = bounded(selected(fileIR.classes, c => visible.has(c.line), 'classes'), MAX_STRUCTURAL_ITEMS, 'classes', c => ({
+  const classes = bounded(selected(fileIR.classes, c => visible.has(c.line), 'classes'), structLimit, 'classes', c => ({
     name: identifier(c.name), line: c.line, endLine: c.endLine, extendsName: identifier(c.extendsName),
     implementsNames: names(c.implementsNames, 'classImplements'),
     fields: names(c.fields, 'classFields'),
-    methods: bounded(selected(c.methods, m => visible.has(m.line), 'classMethods'), MAX_MEMBER_ITEMS, 'classMethods',
+    methods: bounded(selected(c.methods, m => visible.has(m.line), 'classMethods'), memberLimit, 'classMethods',
       m => ({ name: identifier(m.name), line: m.line, endLine: m.endLine })),
-    contracts: bounded(c.contractEvidence?.targets, MAX_MEMBER_ITEMS, 'classContracts', target => ({
+    contracts: bounded(c.contractEvidence?.targets, memberLimit, 'classContracts', target => ({
       name: identifier(target.name), resolved: target.resolved,
       file: target.file?.startsWith(scope.targetPrefix) ? target.file : null, line: target.line ?? null,
       members: bounded(selected(target.members, member => member.file === relPath && visible.has(member.line), 'contractMembers'),
-      MAX_MEMBER_ITEMS, 'contractMembers', member => ({
+      memberLimit, 'contractMembers', member => ({
         name: identifier(member.name), optional: member.optional, callable: member.callable,
         file: member.file?.startsWith(scope.targetPrefix) ? member.file : null, line: member.line ?? null,
       })),
     })),
   }));
-  const interfaces = bounded(selected(fileIR.interfaces, i => visible.has(i.line), 'interfaces'), MAX_STRUCTURAL_ITEMS, 'interfaces', i => ({
+  const interfaces = bounded(selected(fileIR.interfaces, i => visible.has(i.line), 'interfaces'), structLimit, 'interfaces', i => ({
     name: identifier(i.name), line: i.line, endLine: i.endLine,
     extendsNames: names(i.extendsNames, 'interfaceExtends'),
     methods: names(i.methods, 'interfaceMethods'), properties: names(i.properties, 'interfaceProperties'),
   }));
-  const functions = bounded(selected(fileIR.functions, fn => visible.has(fn.line), 'functions'), MAX_STRUCTURAL_ITEMS, 'functions', fn => ({
+  const functions = bounded(selected(fileIR.functions, fn => visible.has(fn.line), 'functions'), structLimit, 'functions', fn => ({
     name: identifier(fn.name), line: fn.line, endLine: fn.endLine, isExported: fn.isExported,
     isMethod: fn.isMethod, isConstructor: fn.isConstructor,
-    params: bounded(fn.params, MAX_MEMBER_ITEMS, 'functionParams', p => ({ name: identifier(p.name), typeName: identifier(p.typeName) })),
+    params: bounded(fn.params, memberLimit, 'functionParams', p => ({ name: identifier(p.name), typeName: identifier(p.typeName) })),
     importedUsed: names(fn.importedUsed, 'functionImports'),
   }));
 
@@ -106,7 +108,7 @@ function buildFileContextEntry(relPath, fileIR, scope, excerpt, bindingLines = [
     codeLines: fileIR?.codeLines ?? 0,
     classes, interfaces, functions,
     imports,
-    constructions: bounded(constructions, MAX_STRUCTURAL_ITEMS, 'constructions', value => value),
+    constructions: bounded(constructions, structLimit, 'constructions', value => value),
     structuralOmissions,
     ...(bindingLines.length && { bindingLines: [...new Set(bindingLines)].sort((a, b) => a - b) }),
     ...excerpt,
@@ -229,7 +231,7 @@ function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, f
 const MAX_GROUP_FILES = 15;
 
 function splitBucketByDepth(prefix, bucketFiles, depth, maxGroupSize) {
-  if (bucketFiles.length <= maxGroupSize) return [[prefix, bucketFiles]];
+  if (bucketFiles.length <= maxGroupSize) return [[prefix, bucketFiles, false]];
   let nextDepth = depth;
   while (bucketFiles.some(relPath => relPath.split('/').length > nextDepth + 1)) {
     const deeper = new Map();
@@ -248,10 +250,15 @@ function splitBucketByDepth(prefix, bucketFiles, depth, maxGroupSize) {
     }
     nextDepth++;
   }
-  const chunks = [];
   const totalParts = Math.ceil(bucketFiles.length / maxGroupSize);
+  const baseSize = Math.floor(bucketFiles.length / totalParts);
+  const remainder = bucketFiles.length % totalParts;
+  const chunks = [];
+  let offset = 0;
   for (let i = 0; i < totalParts; i++) {
-    chunks.push([`${prefix}#${i + 1}`, bucketFiles.slice(i * maxGroupSize, (i + 1) * maxGroupSize)]);
+    const size = baseSize + (i < remainder ? 1 : 0);
+    chunks.push([prefix, bucketFiles.slice(offset, offset + size), true]);
+    offset += size;
   }
   return chunks;
 }
@@ -265,34 +272,55 @@ export function groupSubsystems(files, maxGroupSize = MAX_GROUP_FILES) {
     if (!initial.has(bucket)) initial.set(bucket, []);
     initial.get(bucket).push(relPath);
   }
-  const subsystems = Object.create(null);
+  const raw = [];
   for (const [bucket, bucketFiles] of [...initial.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    for (const [name, groupFiles] of splitBucketByDepth(bucket, bucketFiles, 2, maxGroupSize)) {
-      subsystems[name] = groupFiles;
+    raw.push(...splitBucketByDepth(bucket, bucketFiles, 2, maxGroupSize));
+  }
+  const subsystems = Object.create(null);
+  // Reserve non-chunked directory names first so synthetic #N suffixes can never collide with real directories.
+  const reserved = new Set(raw.filter(([, , chunked]) => !chunked).map(([name]) => name));
+  const chunkCounter = new Map();
+  for (const [baseName, groupFiles, chunked] of raw) {
+    if (!chunked) {
+      subsystems[baseName] = groupFiles;
+      continue;
     }
+    let nextNum = (chunkCounter.get(baseName) ?? 0) + 1;
+    while (reserved.has(`${baseName}#${nextNum}`) || Object.hasOwn(subsystems, `${baseName}#${nextNum}`)) nextNum++;
+    chunkCounter.set(baseName, nextNum);
+    subsystems[`${baseName}#${nextNum}`] = groupFiles;
   }
   return subsystems;
 }
 
 function buildDeletedContext(deletedFiles, targetPrefix, baseSources) {
-  if (!baseSources?.size) return undefined;
+  if (!baseSources?.size) return { deletedContext: undefined, skippedEmptyOrGenerated: new Set() };
   const deletedContext = Object.create(null);
+  const skippedEmptyOrGenerated = new Set();
   let count = 0;
   let bytes = 0;
   for (const file of deletedFiles) {
     if (!file.startsWith(targetPrefix) || !SOURCE_FILE_RE.test(file) || isTestFilePath(file)) continue;
     const text = baseSources.get(file);
     if (typeof text !== 'string') continue;
-    const size = Buffer.byteLength(text, 'utf8');
-    if (count >= 50 || bytes + size > 500_000) break;
+    if (isGeneratedSource(text) || isMinifiedSource(text)) {
+      skippedEmptyOrGenerated.add(file);
+      continue;
+    }
     const lines = text.split(/\r?\n/);
     if (lines.at(-1) === '') lines.pop();
-    if (!lines.length) continue;
+    if (!lines.length || !text.trim()) {
+      skippedEmptyOrGenerated.add(file);
+      continue;
+    }
+    if (count >= 50) break;
+    const size = Buffer.byteLength(text, 'utf8');
+    if (bytes + size > 500_000) continue;
     deletedContext[file] = { sourceLines: lines.map((lineText, index) => ({ line: index + 1, text: lineText })) };
     count++;
     bytes += size;
   }
-  return count ? deletedContext : undefined;
+  return { deletedContext: count ? deletedContext : undefined, skippedEmptyOrGenerated };
 }
 
 export function buildPrepareContext({ scope, headIR, headSources, baseSources, unsupportedChangedFiles, findings = [], analysisStatus,
@@ -315,9 +343,12 @@ export function buildPrepareContext({ scope, headIR, headSources, baseSources, u
   const changedContext = Object.create(null);
   const omittedFiles = findings.filter(item => !item.file.startsWith(scope.targetPrefix))
     .map(item => ({file: item.file, reason: 'outside-target'}));
-  const deletedContext = fullSource ? buildDeletedContext(scope.deletedFiles, scope.targetPrefix, baseSources) : undefined;
+  const { deletedContext, skippedEmptyOrGenerated } = fullSource
+    ? buildDeletedContext(scope.deletedFiles, scope.targetPrefix, baseSources)
+    : { deletedContext: undefined, skippedEmptyOrGenerated: new Set() };
   for (const file of scope.deletedFiles) {
-    if (file.startsWith(scope.targetPrefix) && SOURCE_FILE_RE.test(file) && !isTestFilePath(file) && !deletedContext?.[file]) {
+    if (file.startsWith(scope.targetPrefix) && SOURCE_FILE_RE.test(file) && !isTestFilePath(file) &&
+        !deletedContext?.[file] && !skippedEmptyOrGenerated.has(file)) {
       omittedFiles.push({ file, reason: 'deleted-source-unavailable' });
     }
   }
@@ -343,7 +374,7 @@ export function buildPrepareContext({ scope, headIR, headSources, baseSources, u
     }
     const suppliedLines = new Set(excerpt.sourceLines.map(item => item.line));
     const bindingLines = (bindingsByFile.get(file) ?? []).filter(line => suppliedLines.has(line));
-    changedContext[file] = buildFileContextEntry(file, ir, scope, excerpt, bindingLines);
+    changedContext[file] = buildFileContextEntry(file, ir, scope, excerpt, bindingLines, fullSource);
   }
   const contextPaths = Object.keys(changedContext);
   const affected = contextPaths.filter(file => changedContext[file].sourceKind === 'affected');
@@ -358,11 +389,14 @@ export function buildPrepareContext({ scope, headIR, headSources, baseSources, u
       after: item.after?.startsWith(scope.targetPrefix) ? item.after : null,
       beforeOutsideTarget: Boolean(item.before && !item.before.startsWith(scope.targetPrefix)),
       afterOutsideTarget: Boolean(item.after && !item.after.startsWith(scope.targetPrefix)),
+      ...(item.beforeExternal && { beforeExternal: item.beforeExternal }),
+      ...(item.afterExternal && { afterExternal: item.afterExternal }),
     }];
   });
+  const hasDeletedProduction = Boolean(deletedContext && Object.keys(deletedContext).length > 0);
   const recommendedReviewMode = analysisStatus === 'incomplete' ? 'skip-incomplete'
     : analysisStatus === 'unsupported' ? 'skip-unsupported'
-    : !contextPaths.length && omittedFiles.length ? 'skip-no-source'
+    : !contextPaths.length && (omittedFiles.length || hasDeletedProduction) ? 'skip-no-source'
     : !contextPaths.length ? 'skip-clean'
     : contextPaths.length > 15 ? 'sharded-by-subsystem' : 'single-pass';
   return {

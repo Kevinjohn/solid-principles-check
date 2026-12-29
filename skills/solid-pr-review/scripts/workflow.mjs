@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname as pathDirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname as pathDirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { run } from './report.mjs';
@@ -11,7 +11,7 @@ import { checkReview } from './review.mjs';
 import { digest, isCommit, loadScope, requireThat } from './scope.mjs';
 import { previousEntries } from './history.mjs';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
+const root = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 const prepareOptions = ['target', 'diff', 'all', 'config', 'compiler-inputs', 'context', 'fail-on'];
@@ -88,12 +88,18 @@ function existingAncestorRealpath(targetPath) {
   let current = resolve(targetPath);
   const tail = [];
   while (!existsSync(current)) {
+    try {
+      if (lstatSync(current).isSymbolicLink()) throw new Error('Output directory contains a broken symlink.');
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
     const parent = pathDirname(current);
     if (parent === current) throw new Error('Cannot resolve storage directory.');
-    tail.unshift(current.slice(parent.length).replace(/^[/\\]+/, ''));
+    tail.unshift(basename(current));
     current = parent;
   }
-  return { existing: realpathSync(current), full: join(realpathSync(current), ...tail) };
+  const existing = realpathSync(current);
+  return { existing, full: join(existing, ...tail) };
 }
 
 function resolveStorageRoot(values) {
@@ -143,14 +149,18 @@ function start(values) {
   const storage = resolveStorageRoot(values);
   if (input) {
     // A CI bundle can name a different machine's repository. Check the actual
-    // output location independently of any path in that input.
-    const tree = spawnSync('git', ['-C', storage.existing, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' });
-    requireThat(tree.stdout?.trim() !== 'true', 'Set --out or SOLID_REVIEW_DIR outside the local Git working tree.');
-    if (typeof input.repoRoot === 'string' && input.repoRoot.trim() && existsSync(join(input.repoRoot, '.git'))) {
-      const localRepo = realpathSync(input.repoRoot);
-      const rel = relative(localRepo, storage.full);
-      requireThat(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep),
-        'Set --out or SOLID_REVIEW_DIR to a private location outside the target.');
+    // output location independently of any path in that input (including .git/).
+    const gitDir = spawnSync('git', ['-C', storage.existing, 'rev-parse', '--git-dir'], { encoding: 'utf8' });
+    requireThat(gitDir.status !== 0, 'Set --out or SOLID_REVIEW_DIR outside the local Git working tree.');
+    if (typeof input.repoRoot === 'string' && input.repoRoot.trim() && existsSync(input.repoRoot)) {
+      const localRoot = realpathSync(input.repoRoot);
+      const systemTmp = realpathSync(tmpdir());
+      const isSystemRoot = localRoot === systemTmp || pathDirname(localRoot) === localRoot;
+      if (!isSystemRoot) {
+        const rel = relative(localRoot, storage.full);
+        requireThat(isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep),
+          'Set --out or SOLID_REVIEW_DIR to a private location outside the target.');
+      }
     }
   } else {
     const target = targetRoot(values.target ?? '.');
@@ -210,12 +220,13 @@ function advance(directory, initial) {
   const queue = file('verify.json');
   if (!existsSync(queue)) {
     requireThat(!existsSync(ready), 'Verification record missing from completed review.');
-    requireThat(review && typeof review === 'object' && !Array.isArray(review) && Array.isArray(review.groups),
-      'Malformed review.json record.');
+    requireThat(review && typeof review === 'object' && !Array.isArray(review) && Array.isArray(review.groups) &&
+      review.groups.every(group => group && typeof group === 'object' && !Array.isArray(group) &&
+        Array.isArray(group.items) && group.items.every(item => item && typeof item === 'object' && !Array.isArray(item))),
+    'Malformed review.json record.');
     requireThat(review.generation === scope.generation, 'Stale review generation');
     if (scope.groups.length && (initial || review.groups.some(group =>
-      !group || typeof group !== 'object' || group.reviewer === '' ||
-      !Array.isArray(group.items) || group.items.some(item => !item || item.status === '' || item.reason === '')))) {
+      group.reviewer === '' || group.items.some(item => item.status === '' || item.reason === '')))) {
       return reviewing;
     }
     const launcherResolutionHash = session.previousReportHash ? digest(read(file('resolutions.json'))) : undefined;
@@ -226,10 +237,12 @@ function advance(directory, initial) {
   }
   const verification = read(queue);
   requireThat(verification && typeof verification === 'object' && !Array.isArray(verification) &&
-    Array.isArray(verification.decisions), 'Malformed verify.json record.');
+    Array.isArray(verification.decisions) &&
+    verification.decisions.every(item => item && typeof item === 'object' && !Array.isArray(item)),
+  'Malformed verify.json record.');
   checkLauncherResolutions(directory, session, verification);
   if (!existsSync(ready) && verification.decisions.some(item =>
-      !item || typeof item !== 'object' || item.verdict === '' || item.verifier === '' || item.observed === '' || item.note === '')) {
+      item.verdict === '' || item.verifier === '' || item.observed === '' || item.note === '')) {
     const expected = checkReview(scope, review).queue;
     if (verification.resolutionHash !== undefined) expected.resolutionHash = verification.resolutionHash;
     const pending = verification.decisions.map(item => ({ ...item, verifier: '', observed: '', verdict: '', note: '' }));

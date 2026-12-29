@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { checkSolid } from '../src/index.mjs';
 import { groupSubsystems } from '../src/core/prepare.mjs';
 import { assemble, markdown, unclear } from '../skills/solid-pr-review/scripts/result.mjs';
-import { digest, primaryAnchor } from '../skills/solid-pr-review/scripts/scope.mjs';
+import { checkPrimaryCitation } from '../skills/solid-pr-review/scripts/review.mjs';
+import { digest, loadScope, primaryAnchor } from '../skills/solid-pr-review/scripts/scope.mjs';
 
 const workflow = fileURLToPath(new URL('../skills/solid-pr-review/scripts/workflow.mjs', import.meta.url));
 const checker = 'a'.repeat(40);
@@ -42,6 +43,18 @@ test('groupSubsystems splits oversized flat directories and deep monorepo subtre
   assert.deepEqual(Object.keys(monoGroups).sort(), ['packages/api/src/controllers', 'packages/api/src/services']);
   assert.equal(monoGroups['packages/api/src/controllers'].length, 12);
   assert.equal(monoGroups['packages/api/src/services'].length, 12);
+
+  // Truly balanced chunks: 16 -> [8, 8], 18 -> [9, 9].
+  const sixteen = Array.from({ length: 16 }, (_, i) => `src/core/f${i}.ts`);
+  assert.deepEqual(Object.values(groupSubsystems(sixteen)).map(g => g.length), [8, 8]);
+  const eighteen = Array.from({ length: 18 }, (_, i) => `src/core/f${i}.ts`);
+  assert.deepEqual(Object.values(groupSubsystems(eighteen)).map(g => g.length), [9, 9]);
+
+  // Real directory named `src/core#1` must never collide with chunked `src/core` shards.
+  const collisionInput = [...sixteen, 'src/core#1/real.ts'];
+  const collisionGroups = groupSubsystems(collisionInput);
+  assert.deepEqual(collisionGroups['src/core#1'], ['src/core#1/real.ts']);
+  assert.deepEqual(Object.values(collisionGroups).flat().sort(), collisionInput.sort());
 });
 
 test('local full-source workflow supplies >200-line files, snapshot-consistent callers/tests, deleted source, and filesRead', async t => {
@@ -136,6 +149,13 @@ test('local full-source workflow supplies >200-line files, snapshot-consistent c
       correction: 'Keep state local to each invocation.',
     }],
   });
+  // Omitting a cited supporting/deleted file from filesRead must be rejected before queueing.
+  await write(reviewFile, review);
+  const missingRead = invoke('--resume', started.directory);
+  assert.equal(missingRead.status, 2);
+  assert.match(missingRead.stderr, /filesRead must cover every assigned group file and cited supporting file/);
+
+  review.groups[0].filesRead.push('src/old_adapter.ts');
   await write(reviewFile, review);
   const queued = JSON.parse(invoke('--resume', started.directory).stdout);
   assert.equal(queued.stage, 'verify');
@@ -146,10 +166,17 @@ test('local full-source workflow supplies >200-line files, snapshot-consistent c
   assert.equal(verification.decisions[0].candidate.reviewer, undefined);
   Object.assign(verification.decisions[0], {
     verifier: 'independent-verifier',
-    observed: 'runLate writes module-level sharedState before awaiting and reads it after.',
+    observed: 'Line 1\nLine 2',
     verdict: 'disproved',
-    note: 'Disproved in fixture to verify reconciled group status in report.md.',
+    note: 'Disproved in fixture to verify single-line observed enforcement.',
   });
+  await write(verifyFile, verification);
+  const multilineObserved = invoke('--resume', started.directory);
+  assert.equal(multilineObserved.status, 2);
+  assert.match(multilineObserved.stderr, /single line/i);
+
+  verification.decisions[0].observed = 'runLate writes module-level sharedState before awaiting and reads it after.';
+  verification.decisions[0].note = 'Disproved in fixture to verify reconciled group status in report.md.';
   await write(verifyFile, verification);
 
   const completed = JSON.parse(invoke('--resume', started.directory).stdout);
@@ -360,4 +387,175 @@ test('workflow --bundle allows remote ancestor repoRoot and --resume rejects mal
   assert.equal(badVerify.status, 2);
   assert.match(badVerify.stderr, /Malformed verify\.json/);
   assert.doesNotMatch(badVerify.stderr, /TypeError/);
+
+  // Nested malformed review.json (`groups: [null]`) also throws a clean error instead of returning stage: review.
+  await fs.rm(path.join(started.directory, 'verify.json'), { force: true });
+  await write(reviewFile, { generation: validReview.generation, groups: [null] });
+  const nestedBad = invoke('--resume', started.directory);
+  assert.equal(nestedBad.status, 2);
+  assert.match(nestedBad.stderr, /Malformed review\.json/);
+  assert.doesNotMatch(nestedBad.stderr, /TypeError/);
+
+  // Dangling symlink as --out fails cleanly instead of ENOENT crash, and --out inside local non-Git repoRoot or .git is blocked.
+  const danglingOut = path.join(root, 'dangling-out');
+  await fs.symlink(path.join(root, 'nonexistent-target'), danglingOut);
+  const danglingRes = invoke('--bundle', remoteBundle, '--checker', checker, '--out', danglingOut);
+  assert.equal(danglingRes.status, 2);
+  assert.match(danglingRes.stderr, /broken symlink/i);
+
+  const localBundle = path.join(root, 'local-bundle.json');
+  await write(localBundle, prepared);
+  const insideNonGitRepo = invoke('--bundle', localBundle, '--checker', checker, '--out', path.join(project, 'nested-out'));
+  assert.equal(insideNonGitRepo.status, 2);
+  assert.match(insideNonGitRepo.stderr, /outside the target/);
+
+  const gitProject = path.join(root, 'git-project');
+  await fs.mkdir(gitProject);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: gitProject });
+  const insideGitDir = invoke('--bundle', remoteBundle, '--checker', checker, '--out', path.join(gitProject, '.git', 'reviews'));
+  assert.equal(insideGitDir.status, 2);
+  assert.match(insideGitDir.stderr, /outside the/);
+});
+
+test('deletion-only full-source diff reports skip-no-source and skips oversized or generated deleted files cleanly', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-deleted-full-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + path.join(root, 'no-hooks'), ...args,
+  ], { cwd: root, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  await fs.writeFile(path.join(root, 'a_huge.ts'), Array.from({ length: 7000 }, (_, i) => `export const line_${i} = ${i} + "${'x'.repeat(55)}";`).join('\n') + '\n');
+  await fs.writeFile(path.join(root, 'b_generated.ts'), '// @generated\nexport const gen = 1;\n');
+  await fs.writeFile(path.join(root, 'c_empty.ts'), '   \n');
+  await fs.writeFile(path.join(root, 'z_small.ts'), 'export function keepDeletedVisible() { return 1; }\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  await fs.rm(path.join(root, 'a_huge.ts'));
+  await fs.rm(path.join(root, 'b_generated.ts'));
+  await fs.rm(path.join(root, 'c_empty.ts'));
+  await fs.rm(path.join(root, 'z_small.ts'));
+
+  const prepared = await checkSolid({ repoRoot: root, includePrepareContext: true, fullSource: true });
+  assert.equal(prepared.prepareContext.recommendedReviewMode, 'skip-no-source');
+  assert.ok(prepared.prepareContext.deletedContext['z_small.ts'], 'oversized a_huge.ts must not starve smaller z_small.ts');
+  assert.equal(prepared.prepareContext.deletedContext['a_huge.ts'], undefined);
+  assert.equal(prepared.prepareContext.deletedContext['b_generated.ts'], undefined);
+  assert.equal(prepared.prepareContext.deletedContext['c_empty.ts'], undefined);
+  const reasons = prepared.prepareContext.omittedFiles.map(item => `${item.file}:${item.reason}`);
+  assert.ok(reasons.includes('a_huge.ts:deleted-source-unavailable'));
+  assert.ok(!reasons.includes('b_generated.ts:deleted-source-unavailable'));
+  assert.ok(!reasons.includes('c_empty.ts:deleted-source-unavailable'));
+});
+
+test('full-source supporting context includes sibling .d.ts declarations, prioritizes imports over tests, and rejects --context', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-full-support-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'src'), { recursive: true });
+  await fs.mkdir(path.join(root, 'tests'), { recursive: true });
+  await fs.writeFile(path.join(root, 'src/db.js'), 'export function query() { return []; }\n');
+  await fs.writeFile(path.join(root, 'src/db.d.ts'), 'export declare function query(): string[];\n');
+  await fs.writeFile(path.join(root, 'src/service.ts'), "import { query } from './db.js';\nexport const run = () => query();\n");
+  await fs.writeFile(path.join(root, 'src/caller.ts'), "import { run } from './service.js';\nexport const handle = () => run();\n");
+  await fs.writeFile(path.join(root, 'tests/service.test.ts'), "import { run } from '../src/service.js';\nexport const t = () => run();\n");
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + path.join(root, 'no-hooks'), ...args,
+  ], { cwd: root, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  await fs.writeFile(path.join(root, 'src/service.ts'), "import { query } from './db.js';\nexport const run = () => query().slice();\n");
+
+  const prepared = await checkSolid({ repoRoot: root, includePrepareContext: true, fullSource: true });
+  assert.ok(prepared.prepareContext.additionalContext['src/db.js']);
+  assert.ok(prepared.prepareContext.additionalContext['src/db.d.ts'], 'sibling declarationPath must be included');
+  assert.ok(prepared.prepareContext.additionalContext['src/caller.ts']);
+  assert.ok(prepared.prepareContext.additionalContext['tests/service.test.ts']);
+
+  await assert.rejects(
+    checkSolid({
+      repoRoot: root,
+      includePrepareContext: true,
+      fullSource: true,
+      prepareContextRequest: { snapshotId: 'a'.repeat(64), ranges: [] },
+    }),
+    /Cannot combine fullSource with prepareContextRequest/,
+  );
+});
+
+test('result formatting escapes pipes once, reconciles surviving departures, and preserves complete local status', () => {
+  const hash = letter => letter.repeat(64);
+  const sha = letter => letter.repeat(40);
+  const file = 'src/service.ts';
+  const textA = 'const mode = a | b;';
+  const textB = 'const cache = {};';
+  const context = {
+    snapshotId: hash('a'), evidenceMode: 'full-local',
+    changedContext: { [file]: { sourceKind: 'snapshot', changeRanges: [],
+      sourceLines: [{ line: 1, text: textA }, { line: 2, text: textB }],
+      structuralOmissions: {}, omittedLines: 0, omittedChangeRanges: 0 } },
+    renamedFiles: {}, omittedFiles: [], recommendedReviewMode: 'single-pass',
+  };
+  const group = {
+    name: 'all', files: [file], reviewer: 'reviewer',
+    items: [{ id: 'SOLID-D06', status: 'fail', reason: 'A | B check.' }],
+  };
+  const bundle = {
+    repoRoot: '/project', targetPrefix: '', diff: null,
+    coverage: {
+      omissions: [{ file: 'tests/a.test.mjs', side: 'head', stage: 'selection', reason: 'ignored-by-policy', required: false }],
+      unsupportedCodeFiles: [],
+    },
+    analysisStatus: 'complete', findings: [], suppressed: [], resolved: [], disabledRuleIds: [],
+    reviewPolicy: { hasLayerPolicy: false }, shouldFail: false, exitCode: 0, summary: {},
+    policyImpacts: [], failOn: 'none', expiredDepartures: [],
+  };
+  const scope = {
+    bundle, context, groups: [group], checkerCommit: sha('c'), generation: hash('a'),
+    departures: [{ id: 7, ruleId: 'SOLID-D06', file, line: 1, reason: 'Approved' }],
+  };
+  const decisions = [
+    { id: 'c1', ruleId: 'SOLID-D06', group: 'all', verdict: 'verified', departureId: 7,
+      citations: [{ file, line: 1, text: textA }], harm: 'Uses a | b', correction: 'Fix a | b',
+      verifier: 'v', observed: 'Reads a | b', note: 'Confirmed' },
+    { id: 'c2', ruleId: 'SOLID-D06', group: 'all', verdict: 'disproved',
+      citations: [{ file, line: 2, text: textB }], harm: 'Unused cache', correction: 'Remove',
+      verifier: 'v', observed: 'Local constant', note: 'False positive' },
+  ];
+  const result = assemble(scope, { groups: [group] }, hash('d'), decisions);
+  assert.equal(result.status, 'reviewed complete local snapshot');
+  const md = markdown(result);
+  assert.match(md, /\| SOLID-D06 \| fail \| departure \(1 verified, 1 disproved\) \|/);
+  assert.match(md, /Uses a \\\| b/);
+  assert.doesNotMatch(md, /\\\\\|/);
+});
+
+test('scope validates malformed bundle context shapes and primary citations reject deletedContext lines', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-bundle-validate-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  await fs.writeFile(path.join(project, 'a.ts'), 'export const a = 1;\n');
+  const base = await checkSolid({ repoRoot: project, scanAll: true, includePrepareContext: true, fullSource: true });
+  const checkRejected = async (mutator, pattern) => {
+    const mutated = structuredClone(base);
+    mutator(mutated);
+    const file = path.join(root, 'bad.json');
+    await write(file, mutated);
+    assert.throws(() => loadScope(file, checker), pattern);
+  };
+  await checkRejected(b => { b.prepareContext.evidenceMode = 'bogus'; }, /Expected a compatible preparation bundle/);
+  await checkRejected(b => { b.prepareContext.changedContext['a.ts'].sourceLines = []; }, /changedContext/);
+  await checkRejected(b => { b.prepareContext.additionalContext = { 'b.ts': { sourceLines: [{ line: 1, text: 'x' }] } }; }, /additionalContext/);
+  await checkRejected(b => { b.prepareContext.deletedContext = { 'd.ts': { sourceLines: 'nope' } }; }, /deletedContext/);
+
+  const ctx = {
+    changedContext: { 'a.ts': { sourceLines: [{ line: 1, text: 'export const a = 1;' }] } },
+    deletedContext: { 'a.ts': { sourceLines: [{ line: 1, text: 'export const old = 0;' }] } },
+  };
+  assert.throws(
+    () => checkPrimaryCitation(ctx, { file: 'a.ts', line: 1, text: 'export const old = 0;' }),
+    /Citation must match/,
+  );
 });

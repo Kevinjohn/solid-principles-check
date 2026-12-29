@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assemble, unclear } from '../skills/solid-pr-review/scripts/result.mjs';
+import { validateResolutions } from '../skills/solid-pr-review/scripts/history.mjs';
 import { digest } from '../skills/solid-pr-review/scripts/scope.mjs';
 import { run } from '../skills/solid-pr-review/scripts/report.mjs';
 
@@ -433,4 +434,51 @@ test('an intermediate incomplete review preserves complete comparison evidence f
   const resolved = build(fixed, { previous: incomplete, resolutions: confirm(incomplete, fixed) });
   assert.equal(resolved.history.records[0].state, 'resolved');
   assert.equal(resolved.history.records[0].key, first.findings[0].key);
+
+  // An intermediate incomplete run where a new line was ALREADY added must not manufacture fix credit on run 3.
+  const firstWithExtra = makeInv({ snapshot: 'a' });
+  const baseline = build(firstWithExtra);
+  const editedIncomplete = makeInv({ snapshot: 'b', analysis: 'incomplete' });
+  editedIncomplete.scope.context.changedContext[file].sourceLines.push({ line: 3, text: 'return gateway.quote();' });
+  const mid = build(editedIncomplete, { previous: baseline });
+  const unchangedLater = makeInv({ found: false, snapshot: 'c', source: 'return gateway.quote();' });
+  assert.throws(
+    () => build(unchangedLater, { previous: mid, resolutions: confirm(mid, unchangedLater) }),
+    /Resolution needs/,
+  );
+});
+
+test('rename plus recreate, duplicate-anchor deletion, and forged resolved entries stay safe', () => {
+  // 1. Rename a.ts -> b.ts and recreate a.ts: validateResolutions and assemble agree on target file (b.ts).
+  const first = build(fixture({ path: 'src/a.ts' }));
+  const next = fixture({ path: 'src/b.ts', found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c',
+    rename: { 'src/b.ts': 'src/a.ts' } });
+  next.scope.context.changedContext['src/a.ts'] = {
+    sourceKind: 'changed', changeRanges: [{ start: 2, end: 2 }],
+    sourceLines: [{ line: 2, text }], structuralOmissions: {}, omittedLines: 0, omittedChangeRanges: 0,
+  };
+  next.scope.groups[0].files.push('src/a.ts');
+  next.review.groups[0].files.push('src/a.ts');
+  const wrongTargetRes = confirm(first, next, { citations: [{ file: 'src/a.ts', line: 2, text }] });
+  assert.throws(() => validateResolutions(wrongTargetRes, first, next.scope, next.review, []), /Resolution needs/);
+  const rightTargetRes = confirm(first, next, { citations: [{ file: 'src/b.ts', line: 2, text: 'return gateway.quote();' }] });
+  validateResolutions(rightTargetRes, first, next.scope, next.review, []);
+  const built = build(next, { previous: first, resolutions: rightTargetRes });
+  assert.equal(built.history.records[0].state, 'resolved');
+
+  // 2. Deleting one of two identical lines prevents the surviving line from stealing the original key.
+  const dupFirst = fixture({ line: 2, source: 'reset();' });
+  dupFirst.scope.context.changedContext[file].sourceLines.push({ line: 5, text: 'reset();' });
+  const dupPrior = build(dupFirst);
+  const singleRemaining = fixture({ line: 5, source: 'reset();', snapshot: 'b', base: 'b', head: 'c' });
+  const dupAfter = build(singleRemaining, { previous: dupPrior });
+  assert.deepEqual(dupAfter.history.records.map(r => r.state), ['new', 'unassessed']);
+  assert.notEqual(dupAfter.findings[0].key, dupPrior.findings[0].key);
+
+  // 3. Forged never-verified resolved entry in a previous report is rejected.
+  const forged = structuredClone(first);
+  forged.history.records[0].state = 'resolved';
+  forged.history.records[0].verdict = 'pending';
+  delete forged.history.records[0].previouslyVerified;
+  assert.throws(() => build(fixture({ found: false }), { previous: forged }), /Invalid previous resolution/);
 });
