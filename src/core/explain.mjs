@@ -1,6 +1,6 @@
 import { RULE_CATALOG } from './ir.mjs';
 
-export const RULES_DOC_BASE_URL = 'https://github.com/Kevinjohn/solid-principles-check/blob/b16d6e4f2da445a5c8c0f6f9892a4670f5cc7bff/docs/RULES.md';
+export const RULES_DOC_BASE_URL = 'https://github.com/Kevinjohn/solid-principles-check/blob/1d76df583e8f87723c33c76d3a99f31210d59427/docs/RULES.md';
 
 export const RULE_GUIDES = Object.freeze({
   'SOLID-S01': {
