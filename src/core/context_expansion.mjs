@@ -37,8 +37,8 @@ function splitSourceLines(text) {
 }
 
 function availableFiles(scope, headIR, headSources, production, affected, { fullSource = false } = {}) {
-  const eligible = file => {
-    if (!file?.startsWith(scope.targetPrefix) || !headSources.has(file) || isTestFilePath(file)) return false;
+  const eligibleSupport = file => {
+    if (!file || (!fullSource && !file.startsWith(scope.targetPrefix)) || !headSources.has(file) || isTestFilePath(file)) return false;
     if (/\.d\.[cm]?ts$/i.test(file) && isTestFilePath(file.replace(/\.d\.[cm]?ts$/i, '.ts'))) return false;
     const ir = headIR.byPath.get(file);
     if (ir) return !ir.isTest && !ir.isGenerated && !ir.isMinified;
@@ -47,22 +47,23 @@ function availableFiles(scope, headIR, headSources, production, affected, { full
     const source = headSources.get(file);
     return /\.d\.[cm]?ts$/i.test(file) && !isGeneratedSource(source) && !isMinifiedSource(source);
   };
+  const eligibleRoot = file => Boolean(file?.startsWith(scope.targetPrefix)) && eligibleSupport(file);
   const eligibleTest = file => {
-    if (!fullSource || !file?.startsWith(scope.targetPrefix) || !headSources.has(file)) return false;
+    if (!fullSource || !file || !headSources.has(file)) return false;
     const ir = headIR.byPath.get(file);
     return Boolean(ir?.isTest && !ir.isGenerated && !ir.isMinified);
   };
-  const changed = new Set(production.filter(eligible));
+  const changed = new Set(production.filter(eligibleRoot));
   const entries = new Map([...changed].sort().map(file => [file, { file, relation: 'changed' }]));
-  for (const file of [...affected].filter(eligible).sort()) {
+  for (const file of [...affected].filter(eligibleRoot).sort()) {
     if (!entries.has(file)) entries.set(file, { file, relation: 'affected' });
   }
   const roots = new Set(entries.keys());
   const candidates = [];
   for (const file of roots) {
     for (const imp of headIR.byPath.get(file)?.imports ?? []) {
-      if (imp.resolvedPath && eligible(imp.resolvedPath)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
-      if (imp.declarationPath && eligible(imp.declarationPath)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
+      if (imp.resolvedPath && eligibleSupport(imp.resolvedPath)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
+      if (imp.declarationPath && eligibleSupport(imp.declarationPath)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
     }
   }
   const importers = new Map();
@@ -73,7 +74,7 @@ function availableFiles(scope, headIR, headSources, production, affected, { full
     map.get(target).push(value);
   };
   for (const [file, ir] of headIR.byPath) {
-    if (eligible(file)) {
+    if (eligibleSupport(file)) {
       for (const imp of ir.imports ?? []) addImporter(importers, imp.resolvedPath, { file, isPureReExport: imp.isPureReExport });
     } else if (eligibleTest(file)) {
       for (const imp of ir.imports ?? []) addImporter(testImporters, imp.resolvedPath, file);

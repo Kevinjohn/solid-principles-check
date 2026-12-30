@@ -209,6 +209,93 @@ function createRunParent(storageRoot) {
   throw new Error('Could not create a unique review directory.');
 }
 
+function renderAnchorTag(entry, line) {
+  if (entry.sourceKind === 'snapshot') return '';
+  const tags = [];
+  if ((entry.changeRanges ?? []).some(r => r.start <= line && line <= r.end)) tags.push('CHG');
+  if ((entry.deletionRanges ?? []).some(r => r.start === line || r.end === line)) tags.push('DEL');
+  if ((entry.affectedLines ?? []).includes(line) || (entry.bindingLines ?? []).includes(line)) tags.push('AFF');
+  return tags.length ? ` [${tags.join('/')}]` : '';
+}
+
+function writeReadableContext(directory, scope) {
+  const { bundle, context, groups } = scope;
+  const lines = [
+    '# SOLID Review Context (read-only view of bundle.json)',
+    '',
+    `- Evidence mode: ${context.evidenceMode ?? 'bounded'} | Recommended mode: ${context.recommendedReviewMode}`,
+    `- Mechanical status: ${bundle.analysisStatus} (exit ${bundle.exitCode})`,
+    `- Groups (${groups.length}): ${groups.map(g => `${g.name} (${g.files.length} files)`).join(', ') || 'none'}`,
+    '',
+  ];
+  const mech = bundle.findings ?? [];
+  if (mech.length) {
+    lines.push('## Mechanical findings', '');
+    for (const f of mech) {
+      lines.push(`- ${f.ruleId} (${f.tier}) \`${f.file}:${f.line}\` ${f.symbol ?? ''}: ${f.message}`);
+    }
+    lines.push('');
+  }
+  const reqOmissions = (bundle.coverage?.omissions ?? []).filter(o => o.required);
+  if (reqOmissions.length) {
+    lines.push(`## Required coverage omissions (${reqOmissions.length})`, '');
+    for (const o of reqOmissions) {
+      const parts = [o.side, o.file ? `\`${o.file}${o.line ? ':' + o.line : ''}\`` : null, o.reason,
+        o.specifier ? `\`${o.specifier}\`` : null, o.excludedByIgnorePolicy ? `(excluded by ignore policy: \`${o.excludedByIgnorePolicy}\`)` : null,
+        o.message].filter(Boolean);
+      lines.push(`- ${parts.join(' / ')}`);
+    }
+    lines.push('');
+  }
+  for (const group of groups) {
+    lines.push(`## Group: ${group.name}`, '');
+    for (const file of group.files) {
+      const entry = context.changedContext[file];
+      if (!entry) continue;
+      lines.push(`### ${file} (${entry.sourceKind}, omittedLines=${entry.omittedLines})`, '');
+      for (const row of entry.sourceLines) {
+        lines.push(`${row.line}${renderAnchorTag(entry, row.line)}: ${row.text}`);
+      }
+      lines.push('');
+    }
+  }
+  const deleted = context.deletedContext ?? {};
+  const deletedFiles = Object.keys(deleted).sort();
+  if (deletedFiles.length) {
+    lines.push(`## Deleted base files (${deletedFiles.length})`, '');
+    for (const file of deletedFiles) {
+      lines.push(`### ${file} (deleted)`, '');
+      for (const row of deleted[file].sourceLines) lines.push(`${row.line}: ${row.text}`);
+      lines.push('');
+    }
+  }
+  const additional = context.additionalContext ?? {};
+  const addFiles = Object.keys(additional).sort();
+  if (addFiles.length) {
+    const totalSupportLines = addFiles.reduce((sum, f) => sum + additional[f].sourceLines.length, 0);
+    lines.push(`## Supporting context (${addFiles.length} files, ${totalSupportLines} lines)`, '');
+    if (totalSupportLines <= 1500) {
+      for (const file of addFiles) {
+        lines.push(`### ${file} (supporting)`, '');
+        for (const row of additional[file].sourceLines) lines.push(`${row.line}: ${row.text}`);
+        lines.push('');
+      }
+    } else {
+      const supportLines = ['# Supporting Context (read-only view of prepareContext.additionalContext)', ''];
+      lines.push('Full numbered supporting files are in `supporting.md` (and `bundle.json` under `prepareContext.additionalContext`):', '');
+      for (const file of addFiles) {
+        lines.push(`- \`${file}\` (${additional[file].sourceLines.length} lines)`);
+        supportLines.push(`## ${file}`, '');
+        for (const row of additional[file].sourceLines) supportLines.push(`${row.line}: ${row.text}`);
+        supportLines.push('');
+      }
+      lines.push('');
+      writeFileSync(join(directory, 'supporting.md'), supportLines.join('\n'), { flag: 'wx', mode: 0o600 });
+    }
+  }
+  writeFileSync(join(directory, 'context.md'), lines.join('\n'), { flag: 'wx', mode: 0o600 });
+}
+
 function checkLauncherResolutions(directory, session, verification) {
   if (!session.previousReportHash) return;
   const file = join(directory, 'resolutions.json');
@@ -276,6 +363,7 @@ async function start(values) {
       write(join(directory, 'resolutions.json'), { generation, previousReportHash, resolutions: [] });
     }
     write(join(directory, 'session.json'), { pin, generation, previousReportHash, departures: Boolean(departures.length) });
+    writeReadableContext(directory, loadScope(join(directory, 'bundle.json'), pin, ...departures.map(() => join(directory, 'departures.json'))));
     return directory;
   } catch (error) {
     rmSync(parent, { recursive: true, force: true });
@@ -299,7 +387,11 @@ function advance(directory, initial) {
   const args = [bundle, session.pin, directory, ...departures];
   const review = read(file('review.json'));
   const ready = file('result');
-  const reviewing = { ...state, stage: 'review', record: file('review.json') };
+  const contextFile = file('context.md');
+  const supportingFile = file('supporting.md');
+  const reviewing = { ...state, stage: 'review', record: file('review.json'),
+    ...(existsSync(contextFile) && { context: contextFile }),
+    ...(existsSync(supportingFile) && { supporting: supportingFile }) };
   const queue = file('verify.json');
   if (!existsSync(queue)) {
     requireThat(!existsSync(ready), 'Verification record missing from completed review.');

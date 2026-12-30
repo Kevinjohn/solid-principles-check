@@ -594,6 +594,43 @@ test('unresolved relative import targeting an ignored path reports excludedByIgn
   assert.equal(omission?.excludedByIgnorePolicy, 'scripts/build/budget.mjs');
 });
 
+test('full-source --target src keeps cross-file contractMembers intact, includes outer callers/tests, and writes context.md', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-full-target-src-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const outDir = path.join(root, 'reviews');
+  await fs.mkdir(path.join(project, 'src'), { recursive: true });
+  await fs.mkdir(path.join(project, 'tests'), { recursive: true });
+  await fs.writeFile(path.join(project, 'src/types.ts'), 'export interface Store { insert(id: string, trx?: object): Promise<void>; }\n');
+  await fs.writeFile(path.join(project, 'src/memory.ts'), "import type { Store } from './types.js';\nexport class MemoryStore implements Store { async insert(_id: string) {} }\n");
+  await fs.writeFile(path.join(project, 'index.ts'), "export { MemoryStore } from './src/memory.js';\n");
+  await fs.writeFile(path.join(project, 'tests/memory.spec.ts'), "import { MemoryStore } from '../src/memory.js';\nexport const s = new MemoryStore();\n");
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: project });
+
+  const env = { ...process.env };
+  delete env.SOLID_CHECKER_SHA;
+  delete env.SOLID_REVIEW_DIR;
+  const startedRes = spawnSync(process.execPath, [
+    workflow, '--all', '--target', path.join(project, 'src'), '--checker', checker, '--out', outDir,
+  ], { cwd: project, env, encoding: 'utf8' });
+  assert.equal(startedRes.status, 0, startedRes.stderr);
+  const started = JSON.parse(startedRes.stdout);
+  assert.equal(started.stage, 'review');
+  assert.ok(started.context && started.context.endsWith('context.md'));
+
+  const bundle = await read(path.join(started.directory, 'bundle.json'));
+  const mem = bundle.prepareContext.changedContext['src/memory.ts'];
+  assert.deepEqual(mem.structuralOmissions, {}, 'cross-file contract members must not produce structuralOmissions in full-local');
+  assert.equal(mem.diffExcerpt, undefined, 'snapshot full-local should not duplicate full source into diffExcerpt');
+  assert.ok(bundle.prepareContext.additionalContext['index.ts'], 'outer caller index.ts included when --target src');
+  assert.ok(bundle.prepareContext.additionalContext['tests/memory.spec.ts'], 'outer test included when --target src');
+
+  const ctxMd = await fs.readFile(started.context, 'utf8');
+  assert.match(ctxMd, /### src\/memory\.ts/);
+  assert.match(ctxMd, /### index\.ts \(supporting\)/);
+  assert.match(ctxMd, /### tests\/memory\.spec\.ts \(supporting\)/);
+});
+
 test('scope validates malformed bundle context shapes and primary citations reject deletedContext lines', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-bundle-validate-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

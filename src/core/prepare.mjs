@@ -81,12 +81,20 @@ function buildFileContextEntry(relPath, fileIR, scope, excerpt, bindingLines = [
       m => ({ name: identifier(m.name), line: m.line, endLine: m.endLine })),
     contracts: bounded(c.contractEvidence?.targets, memberLimit, 'classContracts', target => ({
       name: identifier(target.name), resolved: target.resolved,
-      file: target.file?.startsWith(scope.targetPrefix) ? target.file : null, line: target.line ?? null,
-      members: bounded(selected(target.members, member => member.file === relPath && visible.has(member.line), 'contractMembers'),
-      memberLimit, 'contractMembers', member => ({
-        name: identifier(member.name), optional: member.optional, callable: member.callable,
-        file: member.file?.startsWith(scope.targetPrefix) ? member.file : null, line: member.line ?? null,
-      })),
+      file: (fullSource || target.file?.startsWith(scope.targetPrefix)) ? (target.file ?? null) : null, line: target.line ?? null,
+      members: bounded(
+        selected(target.members, member => fullSource
+          ? (member.file === relPath ? visible.has(member.line) : Boolean(member.file))
+          : (member.file === relPath && visible.has(member.line)), 'contractMembers'),
+        memberLimit, 'contractMembers', member => ({
+          name: fullSource && member.file !== relPath
+            ? (typeof member.name === 'string' && /^(?:#?[A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)*$/.test(member.name) ? member.name : null)
+            : identifier(member.name),
+          optional: member.optional, callable: member.callable,
+          file: (fullSource || member.file?.startsWith(scope.targetPrefix)) ? (member.file ?? null) : null,
+          line: member.line ?? null,
+        }),
+      ),
     })),
   }));
   const interfaces = bounded(selected(fileIR.interfaces, i => visible.has(i.line), 'interfaces'), structLimit, 'interfaces', i => ({
@@ -216,7 +224,8 @@ function excerptFor(text, sourceKind, hunks, deletionBoundaries, replacements, f
     ? hunks.slice(0, rangeLimit).map(({ start, end }) => ({ start, end })) : [];
   const visibleDeletionRanges = deletionRanges.slice(0, rangeLimit);
   return {
-    sourceKind, side: 'head', sourceLines, omittedRanges: omittedRanges.slice(0, 120), diffExcerpt: excerpt.join('\n'),
+    sourceKind, side: 'head', sourceLines, omittedRanges: omittedRanges.slice(0, 120),
+    ...(fullSource && sourceKind === 'snapshot' ? {} : { diffExcerpt: excerpt.join('\n') }),
     omittedRangeCount: Math.max(0, omittedRanges.length - 120),
     changeRanges: visibleChangeRanges,
     deletionRanges: visibleDeletionRanges,
