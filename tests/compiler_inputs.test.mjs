@@ -229,3 +229,79 @@ test('a broken shared preset affects only targets that use its project', async (
     assert.equal(server.analysisStatus, 'complete');
   });
 });
+
+test('local --all and working-tree scans resolve installed node_modules tsconfig presets safely', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-worktree-presets-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-outside-secret-'));
+  t.after(() => fs.rm(outside, { recursive: true, force: true }));
+  await fs.writeFile(path.join(outside, 'secret.json'), '{"compilerOptions":{"strict":true}}');
+
+  const repo = path.join(root, 'repo');
+  await fs.mkdir(repo);
+  git(repo, ['init', '-b', 'main']);
+  git(repo, ['config', 'user.email', 'test@example.com']);
+  git(repo, ['config', 'user.name', 'Test User']);
+
+  // Create a pnpm-style symlinked preset with transitive relative extends and non-hoisted bare extends.
+  await writeFiles(repo, {
+    'package.json': '{"name":"demo","type":"module"}\n',
+    'tsconfig.json': JSON.stringify({ extends: './configs/local-base.json', include: ['src/**/*.ts'] }),
+    'configs/local-base.json': JSON.stringify({ extends: '@adonisjs/tsconfig/tsconfig.package.json' }),
+    'examples/app/tsconfig.json': JSON.stringify({ extends: '@adonisjs/tsconfig/tsconfig.package.json' }),
+    'examples/app/main.ts': 'export const app = 1;\n',
+    'src/a.ts': "import { Mode } from './b.js'; export const a = Mode.On;\n",
+    'src/b.ts': "import { a } from './a.js'; export const b = a; export const enum Mode { On }\n",
+    'node_modules/.pnpm/@adonisjs+tsconfig@2.0.0/node_modules/@adonisjs/tsconfig/package.json': JSON.stringify({
+      name: '@adonisjs/tsconfig',
+      exports: { './tsconfig.package.json': './tsconfig.package.json' },
+    }),
+    'node_modules/.pnpm/@adonisjs+tsconfig@2.0.0/node_modules/@adonisjs/tsconfig/tsconfig.package.json': JSON.stringify({
+      extends: ['./tsconfig.base.json', '@transitive/base/tsconfig.json'],
+      compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' },
+    }),
+    'node_modules/.pnpm/@adonisjs+tsconfig@2.0.0/node_modules/@adonisjs/tsconfig/tsconfig.base.json': JSON.stringify({
+      compilerOptions: { isolatedModules: true },
+    }),
+    'node_modules/.pnpm/@adonisjs+tsconfig@2.0.0/node_modules/@transitive/base/package.json': '{"name":"@transitive/base"}',
+    'node_modules/.pnpm/@adonisjs+tsconfig@2.0.0/node_modules/@transitive/base/tsconfig.json': '{"compilerOptions":{"strict":true}}',
+  });
+  await fs.mkdir(path.join(repo, 'node_modules/@adonisjs'), { recursive: true });
+  await fs.symlink(
+    '../.pnpm/@adonisjs+tsconfig@2.0.0/node_modules/@adonisjs/tsconfig',
+    path.join(repo, 'node_modules/@adonisjs/tsconfig'),
+  );
+  git(repo, ['add', 'package.json', 'tsconfig.json', 'configs', 'examples', 'src']);
+  git(repo, ['commit', '-m', 'base']);
+
+  // 1. Full scan (--all) resolves local-base -> @adonisjs/tsconfig -> ./tsconfig.base.json + non-hoisted @transitive/base
+  //    and deduplicates hoisted presets across root + examples/app.
+  const full = await checkSolid({ repoRoot: repo, scanAll: true });
+  assert.equal(full.analysisStatus, 'complete');
+  assert.equal(full.exitCode, 0);
+  assert.ok(full.findings.some(f => f.ruleId === 'SOLID-D01'), 'isolatedModules from transitive preset exposes const-enum cycle');
+  const presetPaths = full.coverage.head.compilerInputs?.paths ?? [];
+  assert.ok(presetPaths.includes('node_modules/@adonisjs/tsconfig/tsconfig.package.json'));
+  assert.ok(presetPaths.includes('node_modules/@adonisjs/tsconfig/tsconfig.base.json'));
+  assert.ok(!presetPaths.some(p => p.startsWith('examples/')), 'hoisted presets should mount once at root node_modules');
+
+  // 2. Working-tree diff with unchanged package.json resolves presets on BOTH head and base.
+  await fs.writeFile(path.join(repo, 'src/c.ts'), 'export const c = 1;\n');
+  const worktreeCleanManifest = await checkSolid({ repoRoot: repo });
+  assert.equal(worktreeCleanManifest.analysisStatus, 'complete');
+  assert.equal(worktreeCleanManifest.coverage.head.compilerInputs?.sha256, worktreeCleanManifest.coverage.base.compilerInputs?.sha256);
+
+  // 3. Working-tree diff with modified package.json must NOT borrow worktree node_modules for base (HEAD).
+  await fs.writeFile(path.join(repo, 'package.json'), '{"name":"demo","type":"module","version":"1.0.1"}\n');
+  const worktreeDirtyManifest = await checkSolid({ repoRoot: repo });
+  assert.equal(worktreeDirtyManifest.analysisStatus, 'incomplete');
+  assert.deepEqual([...new Set(worktreeDirtyManifest.coverage.omissions.filter(o => o.required).map(o => o.side))], ['base']);
+
+  // 4. Symlink inside node_modules pointing OUTSIDE repoRoot must be rejected (never read).
+  await fs.mkdir(path.join(repo, 'node_modules/evil'), { recursive: true });
+  await fs.symlink(path.join(outside, 'secret.json'), path.join(repo, 'node_modules/evil/tsconfig.json'));
+  await fs.writeFile(path.join(repo, 'tsconfig.json'), JSON.stringify({ extends: 'evil/tsconfig.json', include: ['src/**/*.ts'] }));
+  const escaped = await checkSolid({ repoRoot: repo, scanAll: true });
+  assert.equal(escaped.analysisStatus, 'incomplete');
+  assert.ok(!(escaped.coverage.head.compilerInputs?.paths ?? []).some(p => p.includes('evil')));
+});
