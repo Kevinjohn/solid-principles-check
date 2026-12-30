@@ -52,9 +52,32 @@ function requiredSources(snapshot, prefix) {
   return relevant;
 }
 
+const REL_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const JS_SWAPS = [['.js', ['.ts', '.tsx', '.js', '.jsx']], ['.mjs', ['.mts', '.mjs']], ['.cjs', ['.cts', '.cjs']], ['.jsx', ['.tsx', '.jsx']]];
+
+function findIgnoredTarget(fromFile, specifier, ignoredSet) {
+  if (!ignoredSet.size || !specifier?.startsWith('.')) return null;
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier)).replace(/^\.\//, '');
+  if (!base || base.startsWith('..')) return null;
+  if (ignoredSet.has(base)) return base;
+  for (const [ext, replacements] of JS_SWAPS) {
+    if (!base.endsWith(ext)) continue;
+    const stem = base.slice(0, -ext.length);
+    for (const replacement of replacements) {
+      if (ignoredSet.has(stem + replacement)) return stem + replacement;
+    }
+  }
+  for (const ext of REL_EXTENSIONS) {
+    if (ignoredSet.has(base + ext)) return base + ext;
+    if (ignoredSet.has(`${base}/index${ext}`)) return `${base}/index${ext}`;
+  }
+  return null;
+}
+
 function coverageFor(snapshot, side, prefix) {
   if (!snapshot) return [];
   const relevant = requiredSources(snapshot, prefix);
+  const ignoredSet = new Set(snapshot.omissions.filter(item => item.reason === 'ignored-by-policy').map(item => item.file));
   const projectApplies = item => {
     if (!prefix) return true;
     const directory = path.posix.dirname(item.projectConfig ?? item.file);
@@ -91,7 +114,12 @@ function coverageFor(snapshot, side, prefix) {
       if (imp.isTypeOnly && !typePolicy && !contract) continue;
       const extension = path.posix.extname(imp.specifier);
       if (/^\.(?:css|s[ac]ss|less|svg|json|wasm|png|jpe?g|gif|webp|html|txt|md|woff2?)$/i.test(extension)) continue;
-      add('unresolved-local-import', 'resolution', true, { line: imp.line, specifier: imp.specifier });
+      const excludedByIgnorePolicy = findIgnoredTarget(file.path, imp.specifier, ignoredSet);
+      add('unresolved-local-import', 'resolution', true, {
+        line: imp.line,
+        specifier: imp.specifier,
+        ...(excludedByIgnorePolicy && { excludedByIgnorePolicy }),
+      });
     }
   }
   return omissions;

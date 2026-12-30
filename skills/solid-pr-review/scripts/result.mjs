@@ -200,12 +200,27 @@ export function markdown(report) {
   }
   if (!report.history.records.length) lines.push('No open advisory findings or new resolutions.');
   lines.push('');
-  lines.push('## Coverage', '', report.omissions.length + ' omissions or limits. See [full records](findings.json).', '');
-  for (const omission of report.omissions) {
+  const limiting = report.omissions.filter(item => item.required !== false);
+  const informational = report.omissions.filter(item => item.required === false);
+  lines.push('## Coverage', '', report.omissions.length + ' omissions or limits (' + limiting.length +
+    ' limiting, ' + informational.length + ' informational). See [full records](findings.json).', '');
+  for (const omission of limiting) {
     const filePart = omission.file ? codeSpan(omission.file) : null;
+    const ignoredHint = omission.excludedByIgnorePolicy
+      ? 'excluded by ignore policy: ' + codeSpan(omission.excludedByIgnorePolicy) : null;
     const parts = [omission.side, filePart, omission.reason ? literal(omission.reason) : null,
-      omission.specifier ? codeSpan(omission.specifier) : null].filter(Boolean);
+      omission.specifier ? codeSpan(omission.specifier) : null, ignoredHint].filter(Boolean);
     lines.push('- ' + parts.join(' / '));
+  }
+  if (informational.length) {
+    const grouped = new Map();
+    for (const omission of informational) {
+      const key = `${omission.side ?? 'review'} / ${omission.reason ?? 'excluded'}`;
+      grouped.set(key, (grouped.get(key) ?? 0) + 1);
+    }
+    for (const [label, count] of [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      lines.push(`- ${label} (${count} ${count === 1 ? 'entry' : 'entries'}; see findings.json)`);
+    }
   }
   return lines.join('\n') + '\n';
 }

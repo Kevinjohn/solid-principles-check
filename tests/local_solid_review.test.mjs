@@ -529,6 +529,69 @@ test('result formatting escapes pipes once, reconciles surviving departures, and
   assert.match(md, /\| SOLID-D06 \| fail \| departure \(1 verified, 1 disproved\) \|/);
   assert.match(md, /Uses a \\\| b/);
   assert.doesNotMatch(md, /\\\\\|/);
+  assert.match(md, /head \/ ignored-by-policy \(1 entry; see findings\.json\)/);
+  assert.doesNotMatch(md, /tests\/a\.test\.mjs/);
+});
+
+test('workflow --branch supplies matching workspace node_modules presets and skips when manifests changed', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-branch-presets-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project');
+  const outDir = path.join(root, 'reviews');
+  await fs.mkdir(project);
+  const env = { ...process.env };
+  delete env.SOLID_CHECKER_SHA;
+  delete env.SOLID_REVIEW_DIR;
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + path.join(root, 'no-hooks'), ...args,
+  ], { cwd: project, env, encoding: 'utf8' }).trim();
+  const put = async (rel, text) => {
+    const dest = path.join(project, rel);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.writeFile(dest, text);
+  };
+  git('init', '-q', '-b', 'main');
+  await put('.gitignore', 'node_modules/\n');
+  await put('package.json', '{"name":"mono","private":true}\n');
+  await put('apps/api/package.json', '{"name":"api","type":"module"}\n');
+  await put('apps/api/tsconfig.json', '{"extends":"@adonisjs/tsconfig/tsconfig.app.json"}\n');
+  await put('apps/api/src/a.ts', 'export const a = 1;\n');
+  await put('apps/api/node_modules/@adonisjs/tsconfig/package.json', '{"name":"@adonisjs/tsconfig"}\n');
+  await put('apps/api/node_modules/@adonisjs/tsconfig/tsconfig.app.json', '{"compilerOptions":{"module":"NodeNext"}}\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  git('switch', '-qc', 'feat');
+  await put('apps/api/src/a.ts', 'export const a = 2;\n');
+  git('add', '.');
+  git('commit', '-qm', 'feature edit');
+
+  const invoke = (...args) => spawnSync(process.execPath, [workflow, ...args], { cwd: project, env, encoding: 'utf8' });
+  const clean = invoke('--branch', '--target', project, '--checker', checker, '--out', outDir);
+  assert.equal(clean.status, 0, clean.stderr);
+  const cleanState = JSON.parse(clean.stdout);
+  assert.equal(cleanState.analysisStatus, 'complete');
+
+  // If package.json changed on the branch, auto-presets must NOT be borrowed.
+  await put('apps/api/package.json', '{"name":"api","type":"module","version":"1.0.1"}\n');
+  git('add', '.');
+  git('commit', '-qm', 'bump manifest');
+  const dirty = invoke('--branch', '--target', project, '--checker', checker, '--out', outDir);
+  assert.equal(dirty.status, 2);
+  const dirtyState = JSON.parse(dirty.stdout);
+  assert.equal(dirtyState.analysisStatus, 'incomplete');
+});
+
+test('unresolved relative import targeting an ignored path reports excludedByIgnorePolicy guidance', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-ignored-target-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'scripts/build'), { recursive: true });
+  await fs.writeFile(path.join(root, 'scripts/build/budget.mjs'), 'export const budget = 1;\n');
+  await fs.writeFile(path.join(root, 'vite.config.ts'), "import { budget } from './scripts/build/budget.mjs';\nexport default budget;\n");
+  const report = await checkSolid({ repoRoot: root, scanAll: true });
+  assert.equal(report.analysisStatus, 'incomplete');
+  const omission = report.coverage.omissions.find(item => item.reason === 'unresolved-local-import');
+  assert.equal(omission?.excludedByIgnorePolicy, 'scripts/build/budget.mjs');
 });
 
 test('scope validates malformed bundle context shapes and primary citations reject deletedContext lines', async t => {

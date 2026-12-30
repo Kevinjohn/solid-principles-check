@@ -34,7 +34,7 @@ What the skill does:
 ```sh
 skill=/path/to/solid-principles-check/skills/solid-pr-review
 node "$skill/scripts/workflow.mjs" --branch      # committed branch diff vs default base
-node "$skill/scripts/workflow.mjs" --all         # full repository inventory (or add --target DIR)
+node "$skill/scripts/workflow.mjs" --all         # full repository inventory (use --target src to skip docs/examples)
 node "$skill/scripts/workflow.mjs"               # uncommitted local edits
 node "$skill/scripts/workflow.mjs" --resume "$directory"
 ```
