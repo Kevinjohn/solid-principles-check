@@ -73,17 +73,111 @@ function sanitizeCompilerPaths(options) {
   return { options: { ...options, paths: Object.fromEntries(sanitized) }, diagnostics };
 }
 
+const parsedProjectCache = new WeakMap();
+
+function parseCachedConfig(sources, configPath) {
+  let cache = parsedProjectCache.get(sources);
+  if (!cache) {
+    cache = new Map();
+    parsedProjectCache.set(sources, cache);
+  }
+  if (cache.has(configPath)) return cache.get(configPath);
+  const text = sources.get(configPath);
+  const parsed = typeof text === 'string' ? ts.parseConfigFileTextToJson(configPath, text)?.config ?? null : null;
+  const result = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  cache.set(configPath, result);
+  return result;
+}
+
+function isSolutionConfig(config) {
+  return Boolean(
+    config && Array.isArray(config.references) && config.references.length > 0 &&
+    Array.isArray(config.files) && config.files.length === 0 &&
+    (!Array.isArray(config.include) || config.include.length === 0),
+  );
+}
+
+function matchesConfigPattern(relToConfig, pattern) {
+  if (typeof pattern !== 'string' || !pattern.trim()) return false;
+  const cleaned = pattern.replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!cleaned) return true;
+  const hasWildcard = /[*?]/.test(cleaned);
+  if (!hasWildcard) {
+    return relToConfig === cleaned || relToConfig.startsWith(`${cleaned}/`);
+  }
+  const escaped = cleaned
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '§/')
+    .replace(/\*\*/g, '§')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/§\//g, '(?:.*/)?')
+    .replace(/§/g, '.*');
+  return new RegExp(`^${escaped}(?:/.*)?$`).test(relToConfig);
+}
+
+function resolveReferenceConfigPath(baseConfigPath, refPath, sources) {
+  if (typeof refPath !== 'string' || !refPath.trim()) return null;
+  const baseDir = path.posix.dirname(baseConfigPath);
+  const joined = path.posix.normalize(path.posix.join(baseDir === '.' ? '' : baseDir, refPath)).replace(/^\.\//, '');
+  if (joined.startsWith('..')) return null;
+  for (const candidate of [joined, `${joined}.json`, path.posix.join(joined, 'tsconfig.json')]) {
+    if (candidate.endsWith('.json') && sources.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+function configIncludesFile(configPath, config, relative) {
+  const configDir = path.posix.dirname(configPath);
+  const relToConfig = configDir === '.' ? relative : path.posix.relative(configDir, relative);
+  if (!relToConfig || relToConfig.startsWith('..')) return false;
+  if (Array.isArray(config.files) && config.files.some((entry) => typeof entry === 'string' &&
+    path.posix.normalize(entry).replace(/^\.\//, '') === relToConfig)) {
+    return true;
+  }
+  if (Array.isArray(config.exclude) && config.exclude.some((pat) => matchesConfigPattern(relToConfig, pat))) {
+    return false;
+  }
+  if (Array.isArray(config.include)) {
+    return config.include.some((pat) => matchesConfigPattern(relToConfig, pat));
+  }
+  return !Array.isArray(config.files);
+}
+
+function resolveReferencedProjectFile(candidate, relative, sources, visited = new Set()) {
+  if (visited.has(candidate)) return null;
+  visited.add(candidate);
+  const config = parseCachedConfig(sources, candidate);
+  if (!isSolutionConfig(config)) return null;
+  for (const ref of config.references) {
+    const refConfigPath = resolveReferenceConfigPath(candidate, ref?.path, sources);
+    if (!refConfigPath) continue;
+    const refConfig = parseCachedConfig(sources, refConfigPath);
+    if (!refConfig) continue;
+    if (isSolutionConfig(refConfig)) {
+      const nested = resolveReferencedProjectFile(refConfigPath, relative, sources, visited);
+      if (nested) return nested;
+      continue;
+    }
+    if (configIncludesFile(refConfigPath, refConfig, relative)) return refConfigPath;
+  }
+  return null;
+}
+
 export function selectSnapshotProjectFile(fileName, sources, currentDirectory = '/snapshot') {
   const relative = normalizedRelative(fileName, currentDirectory);
   let directory = path.posix.dirname(relative);
   while (directory !== '.' && directory !== '..') {
     for (const baseName of ['tsconfig.json', 'jsconfig.json']) {
       const candidate = path.posix.join(directory, baseName);
-      if (sources.has(candidate)) return candidate;
+      if (sources.has(candidate)) {
+        return resolveReferencedProjectFile(candidate, relative, sources) ?? candidate;
+      }
     }
     directory = path.posix.dirname(directory);
   }
-  return ['tsconfig.json', 'jsconfig.json'].find((name) => sources.has(name)) ?? null;
+  const rootCandidate = ['tsconfig.json', 'jsconfig.json'].find((name) => sources.has(name)) ?? null;
+  return rootCandidate ? (resolveReferencedProjectFile(rootCandidate, relative, sources) ?? rootCandidate) : null;
 }
 
 /**
