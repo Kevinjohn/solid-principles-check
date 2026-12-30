@@ -78,7 +78,7 @@
     "criterion": "An implementation ignores a meaningful contract input and can return a result outside the promised scope.",
     "appliesWhen": "A shared contract and implementation are visible.",
     "evidence": "Cite the contract, ignored input and affected caller path.",
-    "exclusions": "Optional inputs and intentional forwarding can be valid."
+    "exclusions": "Optional hint inputs and intentional forwarding can be valid; silently dropping a caller-supplied transaction, client, signal or scope parameter that callers rely on is not."
   },
   {
     "id": "SOLID-L04",
