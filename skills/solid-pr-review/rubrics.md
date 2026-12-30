@@ -37,7 +37,7 @@ In a **full-repository inventory** (`--all`), there is no diff history: evaluate
 - **Criterion**. An implementation ignores a meaningful contract input and can return a result outside the promised scope.
 - **Applies when**. A shared contract and implementation are visible.
 - **Evidence**. Cite the contract, ignored input and affected caller path.
-- **Limits**. Optional inputs and intentional forwarding can be valid.
+- **Limits**. Optional hint inputs and intentional forwarding can be valid; silently dropping a caller-supplied transaction, client, signal or scope parameter that callers rely on is not.
 
 ### L04: Caller-side capability sniffing
 
