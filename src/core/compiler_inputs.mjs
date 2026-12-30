@@ -10,10 +10,13 @@ const CONFIG_NAME = /^(?:ts|js)config(?:\.[^/]+)?\.json$/i;
 const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
 function isPackageJsonPath(file) {
+  if (!file.endsWith('.json')) return false;
   const parts = file.split('/');
-  if (parts.shift() !== 'node_modules' || !file.endsWith('.json')) return false;
-  if (parts.length < (parts[0].startsWith('@') ? 3 : 2)) return false;
-  return parts.every(part => part && part !== '.' && part !== '..' && !/[\\:\0]/.test(part));
+  if (!parts.every(part => part && part !== '.' && part !== '..' && !/[\\:\0]/.test(part))) return false;
+  const nmIndex = parts.indexOf('node_modules');
+  if (nmIndex === -1) return false;
+  const rest = parts.slice(nmIndex + 1);
+  return rest.length >= (rest[0]?.startsWith('@') ? 3 : 2);
 }
 
 function hasNodeModulesSegment(relPath) {

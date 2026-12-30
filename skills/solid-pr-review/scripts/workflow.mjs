@@ -53,23 +53,106 @@ function branchRange(target) {
   throw new Error('Cannot identify the branch base. Supply --diff BASE...HEAD.');
 }
 
-function prepare(values, destination, input) {
+const MANIFEST_OR_LOCKFILE = /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/i;
+const PROJECT_CONFIG_RE = /(?:^|\/)(?:ts|js)config(?:\.[^/]+)?\.json$/i;
+
+function readCommitConfigs(repoRoot, commit) {
+  const listed = spawnSync('git', ['-C', repoRoot, 'ls-tree', '-r', '-z', '--name-only', commit], { encoding: 'utf8' });
+  if (listed.status !== 0) return new Map();
+  const sources = new Map();
+  const allFiles = new Set(listed.stdout.split('\0').filter(Boolean));
+  const queue = [...allFiles].filter(file => !file.split('/').includes('node_modules') && PROJECT_CONFIG_RE.test(file));
+  const visited = new Set(queue);
+  while (queue.length) {
+    const file = queue.shift();
+    const shown = spawnSync('git', ['-C', repoRoot, 'show', `${commit}:${file}`], { encoding: 'utf8' });
+    if (shown.status !== 0) continue;
+    sources.set(file, shown.stdout);
+    const matches = shown.stdout.matchAll(/"extends"\s*:\s*(\[[\s\S]*?\]|"[^"]+")/g);
+    for (const match of matches) {
+      for (const spec of [...match[1].matchAll(/"([^"]+)"/g)].map(m => m[1])) {
+        if (!/^\.\.?\//.test(spec)) continue;
+        const dir = pathDirname(file);
+        const rel = (dir === '.' ? spec : `${dir}/${spec}`).replace(/\\/g, '/');
+        const normalized = relative('/', resolve('/', rel));
+        for (const cand of [normalized, `${normalized}.json`]) {
+          if (allFiles.has(cand) && !visited.has(cand)) {
+            visited.add(cand);
+            queue.push(cand);
+          }
+        }
+      }
+    }
+  }
+  return sources;
+}
+
+function touchedManifestOrLockfile(repoRoot, baseCommit, headCommit) {
+  const git = (...args) => spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8' });
+  const diffNames = git('diff', '-z', '--name-only', baseCommit, headCommit);
+  const worktreeStatus = git('status', '--porcelain', '-z');
+  if (diffNames.status !== 0 || worktreeStatus.status !== 0) return true;
+  const touched = diffNames.stdout.split('\0').filter(Boolean);
+  const entries = worktreeStatus.stdout.split('\0').filter(Boolean);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const code = entry.slice(0, 2);
+    touched.push(entry.slice(3));
+    if (code.includes('R') || code.includes('C')) {
+      if (i + 1 < entries.length) touched.push(entries[++i]);
+    }
+  }
+  return touched.some(file => !file.split('/').includes('node_modules') && MANIFEST_OR_LOCKFILE.test(file));
+}
+
+async function maybeBuildBranchCompilerInputs(values, destination) {
+  if (!values.branch || values['compiler-inputs'] !== undefined || values.bundle !== undefined) return null;
+  const helperPath = join(root, 'src/core/compiler_inputs.mjs');
+  if (!existsSync(helperPath)) return null;
+  const repoRoot = targetRoot(values.target ?? '.');
+  const git = (...args) => spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8' });
+  const [baseRef] = String(values.diff ?? '').split('...');
+  if (!baseRef) return null;
+  const mergeBaseRes = git('merge-base', baseRef, 'HEAD');
+  const headRes = git('rev-parse', 'HEAD');
+  if (mergeBaseRes.status !== 0 || headRes.status !== 0) return null;
+  const baseCommit = mergeBaseRes.stdout.trim();
+  const headCommit = headRes.stdout.trim();
+  if (touchedManifestOrLockfile(repoRoot, baseCommit, headCommit)) return null;
+  const { collectWorktreeCompilerPresets } = await import(new URL('../../../src/core/compiler_inputs.mjs', import.meta.url));
+  const basePresets = await collectWorktreeCompilerPresets(repoRoot, readCommitConfigs(repoRoot, baseCommit));
+  const headPresets = await collectWorktreeCompilerPresets(repoRoot, readCommitConfigs(repoRoot, headCommit));
+  if (!basePresets && !headPresets) return null;
+  write(destination, {
+    schemaVersion: 1,
+    snapshots: { [baseCommit]: basePresets ?? {}, [headCommit]: headPresets ?? {} },
+  });
+  return destination;
+}
+
+async function prepare(values, destination, input) {
   if (values.bundle !== undefined) {
     requireThat(!prepareOptions.some(key => Object.hasOwn(values, key)) && !values.bounded,
       'Cannot combine --bundle with preparation options.');
     write(destination, input);
     return;
   }
-  const args = [join(root, 'bin/solid-principles-check.mjs'), 'prepare', '--out', destination];
-  if (!values.bounded && values.context === undefined) args.push('--full-source');
-  for (const key of prepareOptions) {
-    if (values[key] === true) args.push('--' + key);
-    else if (values[key] !== undefined) args.push('--' + key + '=' + values[key]);
+  const autoInputs = await maybeBuildBranchCompilerInputs(values, destination + '.compiler-inputs.json');
+  try {
+    const args = [join(root, 'bin/solid-principles-check.mjs'), 'prepare', '--out', destination];
+    if (!values.bounded && values.context === undefined) args.push('--full-source');
+    if (autoInputs) args.push('--compiler-inputs=' + autoInputs);
+    for (const key of prepareOptions) {
+      if (values[key] === true) args.push('--' + key);
+      else if (values[key] !== undefined) args.push('--' + key + '=' + values[key]);
+    }
+    const result = spawnSync(process.execPath, args, { stdio: ['ignore', 'ignore', 'inherit'] });
+    if (result.error) throw result.error;
+    requireThat(result.status === 0 || (result.status === 2 && existsSync(destination) &&
+      read(destination).exitCode === 2), 'Preparation failed. No review was started.');
+  } finally {
+    if (autoInputs) rmSync(autoInputs, { force: true });
   }
-  const result = spawnSync(process.execPath, args, { stdio: ['ignore', 'ignore', 'inherit'] });
-  if (result.error) throw result.error;
-  requireThat(result.status === 0 || (result.status === 2 && existsSync(destination) &&
-    read(destination).exitCode === 2), 'Preparation failed. No review was started.');
 }
 
 function targetRoot(target) {
@@ -133,7 +216,7 @@ function checkLauncherResolutions(directory, session, verification) {
     'Launcher resolution record changed or is missing. Restore the original resolutions.json or start a fresh run.');
 }
 
-function start(values) {
+async function start(values) {
   const pin = checkerPin(values.checker);
   if (values.branch) {
     requireThat(!values.all && values.diff === undefined && values.bundle === undefined,
@@ -176,7 +259,7 @@ function start(values) {
   const directory = join(parent, 'run');
   const bundle = join(parent, 'bundle.json');
   try {
-    prepare(values, bundle, input);
+    await prepare(values, bundle, input);
     chmodSync(bundle, 0o600);
     const departures = [];
     if (values.departures !== undefined) {
@@ -264,7 +347,7 @@ try {
   else {
     const resume = values.resume !== undefined;
     requireThat(!resume || (values.resume && Object.keys(values).length === 1), 'Use --resume DIRECTORY alone.');
-    const directory = resume ? resolve(values.resume) : start(values);
+    const directory = resume ? resolve(values.resume) : await start(values);
     let state;
     try {
       state = advance(directory, !resume);

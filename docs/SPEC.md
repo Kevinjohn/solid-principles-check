@@ -84,7 +84,7 @@ JS
 pnpm exec solid-principles-check check --diff "$base..$head" --compiler-inputs compiler-inputs.json --format json
 ```
 
-The input must be a regular JSON file up to 16 MiB. Keys under `snapshots` are full lowercase commit IDs. File names use forward slashes and start at `node_modules/`. Only `.json` text is accepted. Presets are visible during compiler configuration parsing. They cannot provide application source, change the selected project files or execute a build. A missing required preset on either side keeps the comparison incomplete. Check `coverage.base.compilerInputs` and `coverage.head.compilerInputs` for supplied paths and the SHA-256 digest of `JSON.stringify` on the path-sorted `[path, text]` pairs. These fields describe supplied inputs, including unused files. Diagnostic messages can include rejected option names and values.
+The input must be a regular JSON file up to 16 MiB. Keys under `snapshots` are full lowercase commit IDs. File names use forward slashes and must point to a `.json` file under a `node_modules/` segment (either root `node_modules/` or a workspace `node_modules/`). Only `.json` text is accepted. Presets are visible during compiler configuration parsing. They cannot provide application source, change the selected project files or execute a build. A missing required preset on either side keeps the comparison incomplete. Check `coverage.base.compilerInputs` and `coverage.head.compilerInputs` for supplied paths and the SHA-256 digest of `JSON.stringify` on the path-sorted `[path, text]` pairs. These fields describe supplied inputs, including unused files. Diagnostic messages can include rejected option names and values.
 
 ### Package boundaries
 
