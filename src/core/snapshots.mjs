@@ -1,4 +1,4 @@
-import { compilerInputMetadata, readCompilerInputs } from './compiler_inputs.mjs';
+import { collectWorktreeCompilerPresets, compilerInputMetadata, readCompilerInputs } from './compiler_inputs.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_CONFIG, loadConfig, mergeConfig, parseConfigJson } from './config.mjs';
@@ -8,6 +8,13 @@ import { matchesAnyGlob, normalizePath } from './glob.mjs';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const META_FILE = /^(?:solid\.config\.json|package\.json|(?:ts|js)config(?:\.[^/]+)?\.json)$/i;
+const MANIFEST_OR_LOCKFILE = /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/i;
+
+function canReuseWorktreePresetsForBase(scope, inputs) {
+  if (inputs || scope.mode !== 'diff' || scope.headCommit || !scope.baseCommit) return false;
+  return ![...scope.changedFiles, ...scope.deletedFiles].some((file) =>
+    !file.split('/').includes('node_modules') && MANIFEST_OR_LOCKFILE.test(file));
+}
 
 function prefixedConfig(config, root) {
   const prefix = root ? `${root.replace(/\/$/, '')}/` : '';
@@ -228,8 +235,18 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   for (const file of sourceCandidates) {
     if (!sources.has(file) && !omissions.some((item) => item.file === file)) omissions.push({ file, reason: 'snapshot-source-missing', stage: 'read', required: true });
   }
-  const metadata = compilerInputMetadata(inputs?.[commit]);
+  let metadata = compilerInputMetadata(inputs?.[commit]);
   await readExtendedConfigs(scope, commit, includedFiles, sources, omissions, treeBlobs, metadata.compilerPresets);
+  if (!inputs && (!commit || canReuseWorktreePresetsForBase(scope, inputs))) {
+    const worktreePresets = await collectWorktreeCompilerPresets(scope.rootForFiles, sources);
+    if (worktreePresets) {
+      metadata = compilerInputMetadata(worktreePresets);
+      omissions = omissions.filter((item) => !(
+        item.reason === 'extended-config-missing' &&
+        (metadata.compilerPresets?.has(item.file) || metadata.compilerPresets?.has(item.file.replace(/\.json$/, '/tsconfig.json')))
+      ));
+    }
+  }
   omissions = uniqueOmissions(omissions);
   return {
     snapshot: {

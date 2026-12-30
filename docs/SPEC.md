@@ -62,7 +62,9 @@ Start with the side, path, reason and any line number in `coverage.omissions`. I
 
 ### Supply compiler presets
 
-The checker uses TypeScript 6.0.3. For a comparison of two commits, `check` and `prepare` accept `--compiler-inputs <file>`. The library option is `compilerInputsPath` and the Action input is `compiler-inputs`. Relative file names start at the process working directory. Worktree comparisons and full scans reject this option.
+The checker uses TypeScript 6.0.3. For local full scans (`--all`) and local working-tree diffs (when `package.json` and lockfiles have not changed since `HEAD`), the checker automatically reads `.json` compiler presets under the checkout's `node_modules/` that are transitively referenced by `extends` (including pnpm symlinks staying inside the repository root). These files are visible only during compiler configuration parsing and are recorded in `coverage.head.compilerInputs` (and `coverage.base.compilerInputs` when shared with `HEAD`).
+
+For a comparison of two commits (`--diff A..B` or `A...B`), the checker never borrows live checkout `node_modules/` files; `check` and `prepare` accept `--compiler-inputs <file>` instead. The library option is `compilerInputsPath` and the Action input is `compiler-inputs`. Relative file names start at the process working directory. Worktree comparisons and full scans reject `--compiler-inputs`.
 
 For each selected commit, verify the package version and integrity against that commit's lockfile. Obtain the preset's JSON files, including its package manifest and transitive bases. Preserve their original text and package-relative names. Use the merge base for `A...B`. Do not copy today's installation to both snapshots. The checker trusts these files and cannot verify that an earlier build used them. Keep unpinned reconstructions separate from release evidence.
 
