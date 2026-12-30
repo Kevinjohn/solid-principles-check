@@ -281,9 +281,16 @@ function writeReadableContext(directory, scope) {
         lines.push('');
       }
     } else {
-      lines.push('Inspect individual supporting files in `bundle.json` under `prepareContext.additionalContext`:', '');
-      for (const file of addFiles) lines.push(`- \`${file}\` (${additional[file].sourceLines.length} lines)`);
+      const supportLines = ['# Supporting Context (read-only view of prepareContext.additionalContext)', ''];
+      lines.push('Full numbered supporting files are in `supporting.md` (and `bundle.json` under `prepareContext.additionalContext`):', '');
+      for (const file of addFiles) {
+        lines.push(`- \`${file}\` (${additional[file].sourceLines.length} lines)`);
+        supportLines.push(`## ${file}`, '');
+        for (const row of additional[file].sourceLines) supportLines.push(`${row.line}: ${row.text}`);
+        supportLines.push('');
+      }
       lines.push('');
+      writeFileSync(join(directory, 'supporting.md'), supportLines.join('\n'), { flag: 'wx', mode: 0o600 });
     }
   }
   writeFileSync(join(directory, 'context.md'), lines.join('\n'), { flag: 'wx', mode: 0o600 });
@@ -381,8 +388,10 @@ function advance(directory, initial) {
   const review = read(file('review.json'));
   const ready = file('result');
   const contextFile = file('context.md');
+  const supportingFile = file('supporting.md');
   const reviewing = { ...state, stage: 'review', record: file('review.json'),
-    ...(existsSync(contextFile) && { context: contextFile }) };
+    ...(existsSync(contextFile) && { context: contextFile }),
+    ...(existsSync(supportingFile) && { supporting: supportingFile }) };
   const queue = file('verify.json');
   if (!existsSync(queue)) {
     requireThat(!existsSync(ready), 'Verification record missing from completed review.');
