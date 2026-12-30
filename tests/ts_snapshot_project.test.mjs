@@ -222,3 +222,37 @@ export class Adapter implements Port {
   assert.ok(included.byPath.has('esm-port.d.mts'));
   assert.ok(included.byPath.has('cjs-port.d.cts'));
 });
+
+test('solution-style tsconfig.json routes files to the matching referenced project config', async () => {
+  const sources = new Map([
+    ['tsconfig.json', JSON.stringify({ files: [], references: [{ path: './apps/web/tsconfig.json' }] })],
+    ['apps/web/tsconfig.json', JSON.stringify({
+      files: [],
+      include: [],
+      references: [{ path: './tsconfig.app.json' }, { path: './tsconfig.node.json' }],
+    })],
+    ['apps/web/tsconfig.app.json', JSON.stringify({
+      compilerOptions: { module: 'ESNext', moduleResolution: 'bundler', paths: { '@/*': ['./src/*'] } },
+      include: ['src'],
+    })],
+    ['apps/web/tsconfig.node.json', JSON.stringify({
+      compilerOptions: { module: 'NodeNext', moduleResolution: 'NodeNext' },
+      include: ['vite.config.ts'],
+    })],
+    ['apps/web/src/app.ts', "import { helper } from './helper'; import { util } from '@/util'; export const run = () => helper + util;"],
+    ['apps/web/src/helper.ts', 'export const helper = 1;'],
+    ['apps/web/src/util.ts', 'export const util = 2;'],
+    ['apps/web/vite.config.ts', "import { helper } from './src/helper.js'; export default helper;"],
+  ]);
+  const files = ['apps/web/src/app.ts', 'apps/web/src/helper.ts', 'apps/web/src/util.ts', 'apps/web/vite.config.ts'];
+  const { byPath, projectDiagnostics } = await tsJsAdapter.analyze({ files, allRepoFiles: [...sources.keys()], sourceMap: sources });
+  assert.deepEqual(projectDiagnostics, []);
+  assert.deepEqual(
+    byPath.get('apps/web/src/app.ts').imports.map(i => i.resolvedPath),
+    ['apps/web/src/helper.ts', 'apps/web/src/util.ts'],
+  );
+  assert.deepEqual(
+    byPath.get('apps/web/vite.config.ts').imports.map(i => i.resolvedPath),
+    ['apps/web/src/helper.ts'],
+  );
+});
