@@ -25,7 +25,19 @@ function completedReview(path) {
   return report;
 }
 
-function revisionIssue(report, target) {
+function expectedComparisonIssue(root, diff, expected) {
+  requireThat(runGit(root, ['rev-parse', '--is-shallow-repository']).trim() === 'false', 'Fetch full history before validating the expected PR comparison.');
+  if (expected.head !== diff.headCommit) return 'unexpected-head';
+  requireThat(verifyCommitRef(root, expected.base) === expected.base, 'Expected a full base commit ID.');
+  const bases = runGit(root, ['merge-base', '--all', expected.base, expected.head]).trim().split('\n');
+  requireThat(bases.length === 1 && isCommit(bases[0]), 'Expected a unique PR merge base.');
+  return bases[0] === diff.baseCommit ? null : 'unexpected-base';
+}
+
+function revisionIssue(report, target, expected) {
+  const pinned = expected.base !== undefined || expected.head !== undefined;
+  requireThat(!pinned || (isCommit(expected.base) && isCommit(expected.head)),
+    'Supply --expected-base and --expected-head together as full lowercase commit IDs.');
   const root = getGitRoot(target);
   const { diff } = report;
   if (!root) return 'not-a-git-repo';
@@ -38,7 +50,8 @@ function revisionIssue(report, target) {
   const base = verifyCommitRef(root, diff.baseRef);
   const effectiveBase = diff.comparison === 'merge-base'
     ? runGit(root, ['merge-base', base, head]).trim() : base;
-  return effectiveBase === diff.baseCommit ? null : 'base-changed';
+  if (effectiveBase !== diff.baseCommit) return 'base-changed';
+  return pinned ? expectedComparisonIssue(root, diff, expected) : null;
 }
 
 export function readiness(report, currentRevision) {
@@ -64,10 +77,11 @@ export function readiness(report, currentRevision) {
   };
 }
 
-export function gate(path, target) {
+export function gate(path, target, expected = {}) {
   try {
+    requireThat(!expected.duplicate, 'Supply each expected option only once.');
     const report = completedReview(path);
-    const issue = revisionIssue(report, target);
+    const issue = revisionIssue(report, target, expected);
     return { ...readiness(report, !issue), revisionIssue: issue,
       ...comparisonDetails(report.diff, report.mode),
       previousReportSupplied: Boolean(report.history.previousReportHash) };

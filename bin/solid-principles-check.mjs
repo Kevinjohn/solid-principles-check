@@ -28,7 +28,7 @@ Usage:
   solid-principles-check explain <RULE-ID>
   solid-principles-check rules
   solid-principles-check init [--target <dir>] [--force]
-  solid-principles-check gate --review <run/result/findings.json> [--target <repo>]
+  solid-principles-check gate --review <run/result/findings.json> [--target <repo>] [--expected-base <SHA> --expected-head <SHA>]
 
 Options:
   --target <dir>          Repository root or subdirectory to analyze (default: cwd)
@@ -140,7 +140,7 @@ const COMMAND_OPTIONS = {
   init: new Set(['target', 'force', 'help']),
   explain: new Set(['help']),
   rules: new Set(['help']),
-  gate: new Set(['review', 'target', 'help']),
+  gate: new Set(['review', 'target', 'expected-base', 'expected-head', 'help']),
 };
 
 function validateCommandOptions(command, explicitOptions) {
@@ -166,6 +166,8 @@ function parseCliArgs() {
       target: { type: 'string', default: process.cwd() },
       diff: { type: 'string' },
       review: { type: 'string' },
+      'expected-base': { type: 'string' },
+      'expected-head': { type: 'string' },
       all: { type: 'boolean', default: false },
       'compiler-inputs': { type: 'string' },
       config: { type: 'string' },
@@ -274,7 +276,7 @@ async function runAnalysisCommand(command, values) {
 }
 
 async function main() {
-  const { positionals, values, explicitOptions } = parseCliArgs();
+  const { positionals, values, explicitOptions, tokens } = parseCliArgs();
   const command = positionals[0] ?? 'check';
   const maxPositionals = command === 'explain' ? 2 : 1;
 
@@ -294,7 +296,11 @@ async function main() {
   }
   if (command === 'gate') {
     const { gate } = await import('./gate.mjs');
-    const result = gate(values.review, values.target);
+    const result = gate(values.review, values.target, {
+      duplicate: [...explicitOptions].some(name => name.startsWith('expected-') &&
+        tokens.filter(token => token.kind === 'option' && token.name === name).length > 1),
+      base: values['expected-base'], head: values['expected-head'],
+    });
     process.stdout.write(JSON.stringify(result) + '\n');
     process.exitCode = result.exitCode;
     return;

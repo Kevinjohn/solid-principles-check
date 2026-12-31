@@ -144,3 +144,4 @@ All run files can contain private source. Share only with authorized recipients.
 ## 7. Check branch readiness
 
 When asked to check a PR before it leaves draft, complete the branch review first. From the same checkout run `solid-principles-check gate --review "$directory/result/findings.json"` using the trusted checker. With a source checkout use `node "$skill/../../bin/solid-principles-check.mjs"` as the command. Only exit 0 clears the reviewed commit. Report any blockers or validation errors. If the head or effective base has changed, start a fresh branch review with `--previous` and check again. Never treat a completed report alone as clearance.
+When the caller supplies trusted PR commit IDs, pass both to the gate as `--expected-base BASE_SHA --expected-head HEAD_SHA`. Never infer these from the review itself.
