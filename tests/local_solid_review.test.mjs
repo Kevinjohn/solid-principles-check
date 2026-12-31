@@ -584,19 +584,31 @@ test('workflow --branch supplies matching workspace node_modules presets and ski
   assert.equal(equivalent.analysisStatus, 'complete');
   const bundle = state => read(path.join(state.directory, 'bundle.json'));
   assert.deepEqual((await bundle(equivalent)).coverage, (await bundle(cleanState)).coverage);
-  for (const diff of ['main..HEAD', 'main...feat', 'HEAD...main']) {
+  const pinnedRange = cleanState.base + '...' + cleanState.head;
+  const pinned = compare(pinnedRange);
+  assert.equal(pinned.compilerInputSource, 'checkout');
+  assert.equal(pinned.requestedHead, cleanState.head);
+  assert.equal(pinned.requestedBase, cleanState.base);
+  assert.equal(pinned.analysisStatus, 'complete');
+  assert.deepEqual((await bundle(pinned)).coverage, (await bundle(cleanState)).coverage);
+  for (const diff of ['main..HEAD', 'main...feat', 'HEAD...main', 'main...' + cleanState.head.slice(0, 12),
+    'main..' + cleanState.head, 'HEAD...' + cleanState.base]) {
     assert.equal(compare(diff).compilerInputSource, 'none');
   }
   for (const alias of ['HEAD', 'WORKTREE']) assert.equal(compare(alias).compilerInputSource, 'local');
   const empty = path.join(root, 'explicit.json');
   await write(empty, { schemaVersion: 1, snapshots: { [cleanState.base]: {}, [cleanState.head]: {} } });
+  assert.equal(compare(pinnedRange, '--compiler-inputs', empty).compilerInputSource, 'explicit');
   const explicit = compare('main...HEAD', '--compiler-inputs', empty);
   assert.equal(explicit.compilerInputSource, 'explicit');
   assert.equal(explicit.analysisStatus, 'incomplete');
 
   const { branchCompilerInputs } = await import('../src/adapters/ts-js/branch_inputs.mjs');
   const reuse = () => branchCompilerInputs(project, 'main...HEAD');
+  const upper = cleanState.head.toUpperCase();
+  if (upper !== cleanState.head) assert.equal(await branchCompilerInputs(project, 'main...' + upper), null);
   await put('nested/package.json', '{}');
+  assert.equal(await branchCompilerInputs(project, pinnedRange), null);
   assert.equal(await reuse(), null);
   await fs.unlink(path.join(project, 'nested/package.json'));
   assert.ok(await reuse());
@@ -617,6 +629,7 @@ test('workflow --branch supplies matching workspace node_modules presets and ski
   git('commit', '-qm', 'bump manifest');
   const dirty = invoke('--branch', '--target', project, '--checker', checker, '--out', outDir);
   assert.equal(dirty.status, 2);
+  assert.equal(compare('main...' + git('rev-parse', 'HEAD')).compilerInputSource, 'none');
   const dirtyState = JSON.parse(dirty.stdout);
   assert.equal(dirtyState.analysisStatus, 'incomplete');
 });

@@ -56,11 +56,13 @@ function touchedManifestOrLockfile(repoRoot, baseCommit, headCommit) {
 export async function branchCompilerInputs(repoRoot, diff) {
   const git = (...args) => spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8' });
   const parts = String(diff ?? '').split('...');
-  if (parts.length !== 2 || parts[1] !== 'HEAD' || !parts[0] || parts[0].startsWith('-')) return null;
+  if (parts.length !== 2 || !parts[0] || parts[0].startsWith('-')) return null;
   const base = git('rev-parse', '--verify', '--end-of-options', parts[0] + '^{commit}');
   const head = git('rev-parse', '--verify', 'HEAD^{commit}');
   if (base.status !== 0 || head.status !== 0) return null;
   const headCommit = head.stdout.trim();
+  // Git returns the complete canonical object ID. Do not resolve aliases or abbreviations.
+  if (parts[1] !== 'HEAD' && parts[1] !== headCommit) return null;
   const merge = git('merge-base', '--all', base.stdout.trim(), headCommit);
   if (merge.status !== 0 || merge.stdout.trim().includes('\n')) return null;
   const baseCommit = merge.stdout.trim();

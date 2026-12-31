@@ -4,7 +4,7 @@ Use this guide in both passes for `ts-js` files. The [checklist](../checklist.js
 
 ## Snapshot inputs
 
-For `--branch` and `--diff BASE...HEAD` with a literal HEAD, the local launcher can supply installed JSON compiler presets when there are no Git-visible changes to project `package.json` files or recognised lockfiles between the merge base, HEAD and the working tree. The launcher reports `compilerInputSource: checkout` when it uses this shortcut. Unchanged dependency files cannot prove installed versions. Supply trusted commit-specific `--compiler-inputs` for reproducible automation or historical comparisons.
+For `--branch` and `--diff BASE...HEAD` with either literal `HEAD` or its full lowercase commit ID as the right endpoint, the local launcher can supply installed JSON compiler presets when there are no Git-visible changes to project `package.json` files or recognised lockfiles between the merge base, HEAD and the working tree. The launcher reports `compilerInputSource: checkout` when it uses this shortcut. Unchanged dependency files cannot prove installed versions. Supply trusted commit-specific `--compiler-inputs` for reproducible automation or historical comparisons.
 
 A missing `tsconfig` preset or generated `dist/` export may cause `skip-incomplete`. Keep the gap visible and assess the available evidence as described in the [scope instructions](../SKILL.md#2-establish-scope-before-judging).
 
