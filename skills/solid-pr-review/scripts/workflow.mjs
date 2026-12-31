@@ -10,6 +10,7 @@ import { run } from './report.mjs';
 import { checkReview } from './review.mjs';
 import { digest, isCommit, loadScope, requireThat } from './scope.mjs';
 import { comparisonDetails, blankFields, missingReviewFields } from './diagnostics.mjs';
+import { reviewIdentity, checkContinuity } from './continuity.mjs';
 import { previousEntries } from './history.mjs';
 
 const root = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -23,6 +24,7 @@ node workflow.mjs --resume DIRECTORY
 Start from a trusted checker checkout, or supply --checker SHA or SOLID_CHECKER_SHA.
 Local reviews supply full snapshot-consistent source by default; pass --bounded for 120-line excerpts.
 Runs are saved in a durable private directory outside the target (override with --out or SOLID_REVIEW_DIR).
+For portable branch history supply --repository-id ID --review-id ID.
 Preparation also accepts --config, --compiler-inputs, --context and --fail-on.
 Pass approved advisory exceptions with --departures FILE at start.
 Fill the named record privately, then resume until stage is complete.`;
@@ -244,6 +246,7 @@ function checkLauncherResolutions(directory, session, verification) {
 
 async function start(values) {
   const pin = checkerPin(values.checker);
+  const identity = reviewIdentity(values['repository-id'], values['review-id']);
   if (values.branch) {
     requireThat(!values.all && values.diff === undefined && values.bundle === undefined,
       'Use --branch, --diff, --all or --bundle separately.');
@@ -287,6 +290,15 @@ async function start(values) {
   try {
     const compilerInputSource = await prepare(values, bundle, input);
     chmodSync(bundle, 0o600);
+    if (identity !== undefined || input?.reviewIdentity !== undefined || previous?.reviewIdentity !== undefined) {
+      const prepared = read(bundle);
+      requireThat(prepared.reviewIdentity === undefined || prepared.reviewIdentity === identity,
+        'Supplied bundle has a different review identity.');
+      prepared.reviewIdentity = identity;
+      checkContinuity(prepared, previous);
+      write(bundle + '.bound', prepared);
+      renameSync(bundle + '.bound', bundle);
+    }
     const departures = [];
     if (values.departures !== undefined) {
       departures.push(join(parent, 'departures.json'));
@@ -370,11 +382,14 @@ function advance(directory, initial) {
 }
 
 try {
-  const strings = ['resume', 'bundle', 'checker', 'departures', 'previous', 'out', ...prepareOptions.filter(k => k !== 'all')];
-  const { values } = parseArgs({ options: {
+  const strings = ['resume', 'bundle', 'repository-id', 'review-id', 'checker', 'departures', 'previous', 'out', ...prepareOptions.filter(k => k !== 'all')];
+  const { values, tokens } = parseArgs({ tokens: true, options: {
     ...Object.fromEntries(strings.map(key => [key, { type: 'string' }])),
     branch: { type: 'boolean' }, all: { type: 'boolean' }, bounded: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } });
+  for (const key of ['repository-id', 'review-id', 'previous']) {
+    requireThat(tokens.filter(t => t.kind === 'option' && t.name === key).length <= 1, 'Duplicate --' + key);
+  }
   if (values.help) console.log(usage);
   else {
     const resume = values.resume !== undefined;

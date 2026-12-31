@@ -556,3 +556,61 @@ test('a disproved departure cannot dismiss a pending claim through a rename', ()
   const same = build(approved(fixture({ verdict: 'disproved' })), { previous: first });
   assert.equal(readiness(same, true).ready, true);
 });
+
+test('portable rechecks survive a different checkout and rebase, but require new evidence to resolve', () => {
+  const scoped = options => {
+    const f = fixture(options);
+    f.scope.bundle.reviewIdentity = hash('d');
+    f.scope.context.evidenceMode = 'full-local';
+    return f;
+  };
+  const previous = build(scoped({}));
+  const moved = { project: '/different/checkout', base: 'c', head: 'd', snapshot: 'e' };
+  const persisting = build(scoped(moved), { previous });
+  assert.equal(persisting.findings[0].key, previous.findings[0].key);
+  const gap = build(scoped({ ...moved, found: false }), { previous });
+  assert.equal(gap.summary.carriedVerified, 1);
+  const noFix = scoped({ ...moved, found: false });
+  assert.throws(() => build(noFix, { previous, resolutions: confirm(previous, noFix) }), /Resolution needs/);
+  const corrected = scoped({ ...moved, found: false, source: 'return gateway.quote();' });
+  const fixed = build(corrected, { previous, resolutions: confirm(previous, corrected) });
+  assert.equal(fixed.history.records[0].state, 'resolved');
+  const standalone = build(fixture({ found: false }));
+  assert.throws(() => build(corrected, { previous: standalone }), /identity differs/);
+  assert.throws(() => build(fixture({ found: false }), { previous }), /identity differs/);
+});
+
+test('a deletion introduced only by rebasing cannot credit an unchanged surviving line', () => {
+  const before = fixture();
+  const after = fixture({ found: false, snapshot: 'c', base: 'd', head: 'e', source: 'return gateway.quote();' });
+  before.scope.bundle.reviewIdentity = after.scope.bundle.reviewIdentity = hash('d');
+  before.scope.context.evidenceMode = after.scope.context.evidenceMode = 'full-local';
+  before.scope.context.changedContext[file].sourceLines.push(
+    { line: 3, text: 'return gateway.quote();' }, { line: 4, text: '}' });
+  const current = after.scope.context.changedContext[file];
+  current.sourceLines.push({ line: 3, text: '}' }, { line: 4, text: '// unrelated' });
+  current.changeRanges = [{ start: 4, end: 4 }];
+  current.deletionRanges = [{ start: 2, end: 3 }];
+  const previous = build(before);
+  assert.throws(() => build(after, { previous, resolutions: confirm(previous, after) }), /Resolution needs/);
+  after.scope.bundle.diff.baseCommit = previous.diff.headCommit;
+  assert.equal(build(after, { previous, resolutions: confirm(previous, after) }).history.records[0].state, 'resolved');
+});
+
+test('rebase credit requires complete files on both sides even for untruncated bounded hunks', () => {
+  for (const side of ['before', 'after']) {
+    const before = fixture();
+    const after = fixture({ found: false, snapshot: 'c', base: 'd', head: 'e', source: 'return gateway.quote();' });
+    before.scope.bundle.reviewIdentity = after.scope.bundle.reviewIdentity = hash('d');
+    before.scope.context.evidenceMode = side === 'before' ? 'bounded' : 'full-local';
+    after.scope.context.evidenceMode = side === 'after' ? 'bounded' : 'full-local';
+    const previous = build(before);
+    assert.throws(() => build(after, { previous, resolutions: confirm(previous, after) }), /Resolution needs/);
+    const gap = build(after, { previous });
+    assert.equal(gap.summary.carriedVerified, 1);
+    if (side === 'before') {
+      // The intermediate full review did not re-establish the original finding.
+      assert.throws(() => build(after, { previous: gap, resolutions: confirm(gap, after) }), /Resolution needs/);
+    }
+  }
+});

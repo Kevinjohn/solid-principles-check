@@ -91,6 +91,7 @@ test('gate requires a complete, unchanged review of the current branch and effec
     assert.ok((await read(findings)).omissions.some(o => o.reason === 'ignored-by-policy'));
     const result = gate(project, findings, 0);
     assert.equal(result.previousReportSupplied, false);
+    gate(project, findings, 2, '--expected-previous-hash', 'none');
     assert.equal(result.revisionIssue, null);
     assert.equal(result.effectiveBase, git('rev-parse', 'main'));
     const md = await fs.readFile(complete.report, 'utf8');
@@ -513,5 +514,82 @@ test('expected PR comparison needs complete history and one merge base', async (
     await fs.writeFile(path.join(project, '.git/shallow'), b + '\n');
     gate(project, findings, 2, '--expected-base', a, '--expected-head', head);
     gate(project, findings, 0);
+  });
+});
+
+test('portable history checks the exact predecessor, PR, repository and local checkout even for clean reports', async () => {
+  await fixture(async ({ project, git, put, stage, invoke }) => {
+    const base = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'feature');
+    await put('price.ts', source);
+    git('add', '.');
+    git('commit', '-qm', 'production');
+    const identity = ['--repository-id', 'example/42', '--review-id', 'pr-7'];
+    const expected = ['--expected-base', base, '--expected-head', git('rev-parse', 'HEAD')];
+    const first = [...identity, ...expected, '--expected-previous-hash', 'none'];
+    const start = ['--branch', '--checker', checker];
+    const approve = async state => {
+      const review = await read(state.record);
+      completeReview(review);
+      await write(state.record, review);
+      return stage('--resume', state.directory).findings;
+    };
+    const initial = stage(...start, ...identity);
+    const a = await approve(initial);
+    const resultA = gate(project, a, 0, ...first);
+    assert.equal(resultA.historyEligible, true);
+    assert.match(resultA.reportHash, /^[0-9a-f]{64}$/);
+    gate(project, a, 2);
+    gate(project, a, 2, ...identity, ...expected);
+    gate(project, a, 2, ...first, '--review-id', 'pr-7');
+    for (const index of [1, 3]) {
+      const wrong = [...first];
+      wrong[index] = 'another';
+      assert.equal(gate(project, a, 1, ...wrong).historyIssue, 'review-identity-mismatch');
+      assert.match(invoke(...start, ...wrong.slice(0, 4), '--previous', a).stderr, /identity differs/);
+    }
+    const bundle = path.join(initial.directory, 'bundle.json');
+    const invalidBundle = path.join(path.dirname(project), 'invalid.json');
+    await write(invalidBundle, { ...await read(bundle), exitCode: 2 });
+    assert.equal(invoke('--bundle', invalidBundle, '--checker', checker, ...identity).status, 2);
+    assert.equal(invoke('--bundle', bundle, '--checker', checker).status, 2);
+    assert.equal(stage('--bundle', bundle, '--checker', checker, ...identity).stage, 'review');
+    const clone = path.join(path.dirname(project), 'second');
+    git('clone', '-q', project, clone);
+    assert.equal(gate(clone, a, 1, ...first).revisionIssue, 'checkout-mismatch');
+    const run = (...args) => stage('--diff', base + '...HEAD', '--target', clone, '--checker', checker, ...identity, ...args);
+    const b = run('--previous', a);
+    const review = await read(b.record);
+    completeReview(review);
+    Object.assign(review.groups[0].items.find(item => item.id === 'SOLID-D03'), {
+      status: 'fail', reason: 'Concrete construction.',
+      candidates: [{ citations: [{ file: 'price.ts', line: 2, text: '  const gateway = new Gateway();' }],
+        harm: 'No substitution.', correction: 'Inject it.' }],
+    });
+    await write(b.record, review);
+    const queued = stage('--resume', b.directory);
+    const verification = await read(queued.record);
+    Object.assign(verification.decisions[0], {
+      verifier: 'independent', observed: 'quote constructs Gateway.', verdict: 'verified', note: 'No injection.',
+    });
+    await write(queued.record, verification);
+    const verified = stage('--resume', b.directory).findings;
+    const prior = hash => [...identity, ...expected, '--expected-previous-hash', hash];
+    const resultB = gate(clone, verified, 1, ...prior(resultA.reportHash));
+    assert.equal(resultB.historyEligible, true);
+    assert.deepEqual(resultB.reasons, ['verified-violations']);
+    const current = prior(resultB.reportHash);
+    for (const args of [[], ['--previous', a]]) {
+      const stale = await approve(run(...args));
+      const rejected = gate(clone, stale, 1, ...current);
+      assert.deepEqual(rejected.reasons, ['unexpected-previous-report']);
+      assert.equal(rejected.historyEligible, false);
+      assert.equal(rejected.reportHash, null);
+    }
+    const carried = await approve(stage(...start, ...identity, '--previous', verified));
+    assert.deepEqual(gate(project, carried, 1, ...current).reasons, ['unassessed-violations']);
+    assert.equal(invoke(...start, '--previous', verified).status, 2);
+    assert.equal(invoke(...start, '--repository-id', 'example').status, 2);
+    assert.equal(invoke('--all', '--checker', checker, ...identity).status, 2);
   });
 });

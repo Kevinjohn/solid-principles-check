@@ -1,3 +1,4 @@
+import { continuityIssue } from '../skills/solid-pr-review/scripts/continuity.mjs';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { getGitRoot, runGit, verifyCommitRef } from '../src/core/git.mjs';
@@ -54,7 +55,7 @@ function revisionIssue(report, target, expected) {
   return pinned ? expectedComparisonIssue(root, diff, expected) : null;
 }
 
-export function readiness(report, currentRevision) {
+export function readiness(report, currentRevision, historyIssue = null) {
   const { mechanical, findings, summary, omissions } = report;
   const coverageComplete = mechanical.analysisStatus === 'complete' &&
     report.mode !== 'skip-no-source' && !omissions.some(limitsCoverage);
@@ -62,6 +63,7 @@ export function readiness(report, currentRevision) {
   const pending = summary.pending + summary.carriedPending;
   const reasons = [];
   if (!currentRevision) reasons.push('stale-or-out-of-scope');
+  if (historyIssue) reasons.push(historyIssue);
   if (!coverageComplete) reasons.push('incomplete-coverage');
   if (mechanical.shouldFail || mechanical.exitCode === 1) reasons.push('mechanical-threshold');
   if (verifiedViolations) reasons.push('verified-violations');
@@ -82,7 +84,12 @@ export function gate(path, target, expected = {}) {
     requireThat(!expected.duplicate, 'Supply each expected option only once.');
     const report = completedReview(path);
     const issue = revisionIssue(report, target, expected);
-    return { ...readiness(report, !issue), revisionIssue: issue,
+    const historyIssue = continuityIssue(report, expected);
+    const decision = readiness(report, !issue, historyIssue);
+    const historyEligible = Boolean(report.reviewIdentity && !issue && !historyIssue &&
+      report.mechanical.analysisStatus === 'complete' && report.mechanical.exitCode !== 2);
+    return { ...decision, revisionIssue: issue, historyIssue, historyEligible,
+      reportHash: historyEligible ? digest(report) : null,
       ...comparisonDetails(report.diff, report.mode),
       previousReportSupplied: Boolean(report.history.previousReportHash) };
   } catch (error) {

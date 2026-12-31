@@ -31,6 +31,9 @@ Usage:
   solid-principles-check gate --review <run/result/findings.json> [--target <repo>] [--expected-base <SHA> --expected-head <SHA>]
 
 Options:
+  --repository-id <ID>    Trusted repository identity for portable review history
+  --review-id <ID>        Trusted PR identity paired with --repository-id
+  --expected-previous-hash <SHA256|none>  Require this predecessor, or a first review
   --target <dir>          Repository root or subdirectory to analyze (default: cwd)
   --diff <range>          Git diff range (e.g. origin/main...HEAD, A..B, or "auto")
   --all                   Scan all analyzable files instead of diff scope (cannot combine with --diff)
@@ -140,7 +143,7 @@ const COMMAND_OPTIONS = {
   init: new Set(['target', 'force', 'help']),
   explain: new Set(['help']),
   rules: new Set(['help']),
-  gate: new Set(['review', 'target', 'expected-base', 'expected-head', 'help']),
+  gate: new Set(['review', 'target', 'expected-base', 'expected-head', 'repository-id', 'review-id', 'expected-previous-hash', 'help']),
 };
 
 function validateCommandOptions(command, explicitOptions) {
@@ -168,6 +171,9 @@ function parseCliArgs() {
       review: { type: 'string' },
       'expected-base': { type: 'string' },
       'expected-head': { type: 'string' },
+      'repository-id': { type: 'string' },
+      'review-id': { type: 'string' },
+      'expected-previous-hash': { type: 'string' },
       all: { type: 'boolean', default: false },
       'compiler-inputs': { type: 'string' },
       config: { type: 'string' },
@@ -297,8 +303,9 @@ async function main() {
   if (command === 'gate') {
     const { gate } = await import('./gate.mjs');
     const result = gate(values.review, values.target, {
-      duplicate: [...explicitOptions].some(name => name.startsWith('expected-') &&
+      duplicate: [...explicitOptions].some(name => (name.startsWith('expected-') || name.endsWith('-id')) &&
         tokens.filter(token => token.kind === 'option' && token.name === name).length > 1),
+      repositoryId: values['repository-id'], reviewId: values['review-id'], previousHash: values['expected-previous-hash'],
       base: values['expected-base'], head: values['expected-head'],
     });
     process.stdout.write(JSON.stringify(result) + '\n');

@@ -178,3 +178,22 @@ Keep the run directory private and outside the project. Its digests detect chang
 The launcher and gate include `requestedBase`, `requestedHead`, `comparison`, `effectiveBase` and `warnings`. The gate also returns `reviewedHead`, `previousReportSupplied` and a nullable `revisionIssue` explaining `stale-or-out-of-scope`. History supplied says nothing about whether that history was expected. An `empty-commit-range` has identical effective endpoints. `no-worktree-source-selected` describes selection after filtering, which can exclude files. Neither warning changes readiness. A skipped review can cover a non-empty tests-only change.
 
 Policy exclusions at selection are informational, including in older bundles. Missing required imports remain limiting. Resume and validate completed runs with their original pinned checker because regenerated report text must match exactly. A new review can import a compatible older bundle.
+
+### Portable PR history
+
+Use this opt-in workflow when reviewing the same PR in fresh checkouts. The trusted caller owns the repository ID (including the host), PR ID, latest PR commits and private predecessor store. Use distinct repository IDs for forks. Never take these values from reviewed code, the review report or a reviewer's recollection.
+
+1. Look up the current predecessor for the repository and PR. For a genuine first run use `none` as the expected hash and omit `--previous`. A missing artifact for an existing predecessor is an error. Recover it before continuing.
+2. Add `--repository-id ID --review-id PR` to the launcher at start. For rechecks add `--previous /private/previous/findings.json`. The launcher binds a digest of both IDs into its private preparation, including when importing a bundle. Existing bound bundles require matching IDs. Only full-repository commit comparisons qualify. Each run still needs the gate in the checkout that prepared its bundle.
+3. Use fresh PR metadata and the independently stored predecessor digest for the gate. Supply all five expectations together.
+
+```sh
+solid-principles-check gate --review "$directory/result/findings.json" \
+  --repository-id "$REPOSITORY_ID" --review-id "$PR_ID" \
+  --expected-base "$BASE_SHA" --expected-head "$HEAD_SHA" \
+  --expected-previous-hash "$PREVIOUS_HASH"
+```
+
+4. Keep private audit records separately. Only an explicit `historyEligible: true` provides a `reportHash` to store with this run's findings. This is the canonical report digest used by `--previous`, independent of JSON formatting. Store eligible reviews even when findings, uncertainties or excerpt limits block promotion. Stale comparisons, identity mismatches, incorrect predecessors, invalid runs and incomplete mechanical analyses cannot advance history. Recheck the PR tips and atomically replace the predecessor only if its digest still equals the expected one. Discard a late result if either check fails. Serialize promotion with this update and require a ready gate for the same head. Storage, concurrency control and PR promotion belong to the caller.
+
+For the same trusted PR, changed checkout paths and rebased comparisons can continue history. IDs alone give no resolution credit. A rebase onto a different base that is not the previous head needs a changed head, full-local file evidence on both sides and a new changed line for a correction. A deletion boundary alone cannot demonstrate that the reviewed code changed. If proof is unavailable, keep the finding open and review again with complete evidence. Earlier unlabelled reports remain usable in path-based mode. Finish existing chains in that mode before opting in on new PRs. Mixing labelled and unlabelled history is rejected even with zero findings.

@@ -1,3 +1,4 @@
+import { checkContinuity } from './continuity.mjs';
 import { limitsCoverage } from './diagnostics.mjs';
 import { checkCitation } from './review.mjs';
 import { assessments, digest, isCommit, primaryAnchor, record, requireThat, words } from './scope.mjs';
@@ -28,21 +29,24 @@ const makeKey = (item, projectId, disambiguator = null) =>
   item.ruleId + '-' + digest([projectId, fingerprint(item), disambiguator]).slice(0, 24);
 
 function originOf(report) {
-  return { projectId: report.projectId ?? null, targetPrefix: report.targetPrefix,
+  return { ...(report.reviewIdentity && { reviewIdentity: report.reviewIdentity }),
+    projectId: report.projectId ?? null, targetPrefix: report.targetPrefix,
     snapshotId: report.snapshotId, mode: report.diff ? 'diff' : 'all',
     headCommit: report.diff?.headCommit ?? null, baseCommit: report.diff?.baseCommit ?? null };
 }
 
 function originOfScope(scope) {
   const { bundle, context } = scope;
-  return { projectId: bundle.repoRoot ? digest(bundle.repoRoot) : null, targetPrefix: bundle.targetPrefix,
+  return { ...(bundle.reviewIdentity && { reviewIdentity: bundle.reviewIdentity }),
+    projectId: bundle.repoRoot ? digest(bundle.repoRoot) : null, targetPrefix: bundle.targetPrefix,
     snapshotId: context.snapshotId, mode: bundle.diff ? 'diff' : 'all',
     headCommit: bundle.diff?.headCommit ?? null, baseCommit: bundle.diff?.baseCommit ?? null };
 }
 
 function checkOrigin(origin) {
-  record(origin, ['projectId', 'targetPrefix', 'snapshotId', 'mode', 'headCommit', 'baseCommit'], 'history origin');
-  requireThat((origin.projectId === null || hex(origin.projectId)) &&
+  record(origin, ['reviewIdentity', 'projectId', 'targetPrefix', 'snapshotId', 'mode', 'headCommit', 'baseCommit'], 'history origin');
+  requireThat((origin.reviewIdentity === undefined || hex(origin.reviewIdentity)) &&
+    (origin.projectId === null || hex(origin.projectId)) &&
     typeof origin.targetPrefix === 'string' && hex(origin.snapshotId) &&
     ['diff', 'all'].includes(origin.mode) &&
     (origin.headCommit === null || isCommit(origin.headCommit)) &&
@@ -83,6 +87,7 @@ export function previousEntries(previous) {
     words(entry.harm, 'history harm');
     words(entry.correction, 'history correction');
     checkOrigin(entry.origin);
+    requireThat(entry.origin.reviewIdentity === oldOrigin.reviewIdentity, 'History belongs to a different review.');
     if (entry.state === 'resolved') {
       requireThat(entry.verdict === 'verified' || entry.previouslyVerified === true, 'Invalid previous resolution');
       record(entry.resolution, ['reviewer', 'reason', 'citations'], 'resolution evidence');
@@ -111,6 +116,10 @@ export function previousEntries(previous) {
 
 function lineage(from, to) {
   if (from.targetPrefix !== to.targetPrefix || from.mode !== to.mode) return false;
+  // A pinned PR may be rebased onto a different base in a different checkout.
+  // This allows comparison only. Resolution still needs new correction evidence.
+  if (from.reviewIdentity || to.reviewIdentity) return Boolean(from.reviewIdentity &&
+    from.reviewIdentity === to.reviewIdentity && from.headCommit && to.headCommit);
   if (from.projectId && to.projectId && from.projectId !== to.projectId) return false;
   if (from.snapshotId === to.snapshotId) return true;
   if (from.headCommit && from.headCommit === to.baseCommit) return true;
@@ -149,9 +158,16 @@ function changedAgainstIndex(prior, expectedHash, source, primary, anchor, isDir
     (start === primary.line || end === primary.line) && !prior.boundaries.includes(current.boundaries[i]));
 }
 
-function changedSinceReview(previous, entry, origin, source, primary, anchor) {
+function changedSinceReview(previous, entry, origin, source, primary, anchor, evidenceMode) {
+  if (origin.reviewIdentity && entry.origin.headCommit === origin.headCommit) return false;
   const isDirectSuccessor = Boolean(entry.origin.headCommit && entry.origin.headCommit === origin.baseCommit);
+  // A rebase can create a deletion boundary solely because upstream changed.
+  // The surviving adjacent lines need not have changed between reviewed heads.
   const prior = previous.history?.sources?.[entry.evidenceHash];
+  const rebased = origin.reviewIdentity && !isDirectSuccessor && entry.origin.baseCommit !== origin.baseCommit;
+  // Bounded excerpts can omit unchanged lines even with no truncated hunks.
+  if (rebased && (anchor !== 'changed' || evidenceMode !== 'full-local' ||
+      !prior?.fullFile || entry.latestEvidenceHash)) return false;
   if (!changedAgainstIndex(prior, entry.evidenceHash, source, primary, anchor, isDirectSuccessor)) return false;
   if (entry.latestEvidenceHash) {
     const latest = previous.history?.sources?.[entry.latestEvidenceHash];
@@ -208,7 +224,7 @@ function confirmations(value, previous, scope, review, origin, entries, omission
       group && reviewGroup.reviewer === row.reviewer && passesFile(assessment, file) &&
       primary.file === file && primary.text.trim() &&
       source.sourceLines.some(line => line.line === primary.line && line.text === primary.text) &&
-      changedSinceReview(previous, entry, origin, source, primary, anchor),
+      changedSinceReview(previous, entry, origin, source, primary, anchor, scope.context.evidenceMode),
     'Resolution needs complete in-scope review, a passing assessment and exact same-file evidence on a changed line');
     result.set(row.key, row);
   }
@@ -276,12 +292,25 @@ function uniquePriorMatch(matches, possible, candidate, origin, context) {
   return priorUnique && anchorOccurrences(context, candidate.file, candidate.anchor) === 1 ? uniqueMatch : null;
 }
 
+function fileEvidenceFor(scope, file, omissions, sources) {
+  const source = scope.context.changedContext[file];
+  const idx = sourceIndex(source);
+  const complete = !limited(omissions, file) && scope.bundle.analysisStatus === 'complete' &&
+    source.sourceKind !== 'affected';
+  if (scope.bundle.reviewIdentity && complete && scope.context.evidenceMode === 'full-local') idx.fullFile = true;
+  const idxHash = digest(idx);
+  if (complete) sources[idxHash] = idx;
+  return { hash: complete ? idxHash : idx.excerpt, idxHash, idx, complete };
+}
+
 export function reconcile(report, scope, { previous = null, resolutions = null }, omissions) {
+  checkContinuity(report, previous);
   const entries = previousEntries(previous);
   const origin = originOf(report);
   const candidates = report.findings.map(location);
   const matched = new Set();
   const usedKeys = new Set(entries.map(entry => entry.key));
+  const keyScope = origin.reviewIdentity ?? origin.projectId;
   const records = [];
   const sources = {};
   const evidenceByFile = new Map();
@@ -293,21 +322,14 @@ export function reconcile(report, scope, { previous = null, resolutions = null }
     const matches = possible[index];
     const prior = uniquePriorMatch(matches, possible, candidate, origin, scope.context);
     if (prior) matched.add(prior.key);
-    let key = prior?.key ?? makeKey(candidate, origin.projectId);
+    let key = prior?.key ?? makeKey(candidate, keyScope);
     let occurrence = 0;
     while (!prior && usedKeys.has(key)) {
-      key = makeKey(candidate, origin.projectId, [report.generation, candidate.line, index, occurrence++]);
+      key = makeKey(candidate, keyScope, [report.generation, candidate.line, index, occurrence++]);
     }
     usedKeys.add(key);
-    const source = scope.context.changedContext[candidate.file];
     if (!evidenceByFile.has(candidate.file)) {
-      const idx = sourceIndex(source);
-      const complete = !limited(omissions, candidate.file) && scope.bundle.analysisStatus === 'complete' &&
-        source.sourceKind !== 'affected';
-      const idxHash = digest(idx);
-      const hash = complete ? idxHash : idx.excerpt;
-      if (complete) sources[hash] = idx;
-      evidenceByFile.set(candidate.file, { hash, idxHash, idx, complete });
+      evidenceByFile.set(candidate.file, fileEvidenceFor(scope, candidate.file, omissions, sources));
     }
     const fileEvidence = evidenceByFile.get(candidate.file);
     const priorSource = prior?.evidenceHash ? previous?.history?.sources?.[prior.evidenceHash] : null;
