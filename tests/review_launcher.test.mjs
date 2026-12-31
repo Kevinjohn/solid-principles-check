@@ -89,6 +89,8 @@ test('gate requires a complete, unchanged review of the current branch and effec
     const complete = stage('--resume', started.directory);
     assert.equal(complete.stage, 'complete');
     assert.ok((await read(findings)).omissions.some(o => o.reason === 'ignored-by-policy'));
+    assert.equal(complete.historyMode, 'checkout');
+    assert.equal(complete.readiness, 'not-checked');
     const result = gate(project, findings, 0);
     assert.equal(result.previousReportSupplied, false);
     gate(project, findings, 2, '--expected-previous-hash', 'none');
@@ -377,6 +379,7 @@ test('snapshot-only deleted target launches and dangling origin default falls ba
     assert.equal(deleted.base, base);
     assert.equal(deleted.exitCode, 0);
     const deletedBranch = stage('--branch', '--target', path.join(project, 'src'), '--checker', checker);
+    assert.equal(deletedBranch.readiness, 'not-applicable');
     assert.equal(deletedBranch.stage, 'complete');
 
     await put('counter.js', 'export const changed = true;\n');
@@ -535,6 +538,8 @@ test('portable history checks the exact predecessor, PR, repository and local ch
       return stage('--resume', state.directory).findings;
     };
     const initial = stage(...start, ...identity);
+    assert.equal(initial.historyMode, 'portable');
+    assert.equal(initial.readiness, 'not-checked');
     const a = await approve(initial);
     const resultA = gate(project, a, 0, ...first);
     assert.equal(resultA.historyEligible, true);
@@ -591,5 +596,37 @@ test('portable history checks the exact predecessor, PR, repository and local ch
     assert.equal(invoke(...start, '--previous', verified).status, 2);
     assert.equal(invoke(...start, '--repository-id', 'example').status, 2);
     assert.equal(invoke('--all', '--checker', checker, ...identity).status, 2);
+  });
+});
+
+test('documented gate commands resolve a linked skill for both history modes', { skip: process.platform === 'win32' }, async () => {
+  await fixture(async ({ project, git, put, stage }) => {
+    const skill = path.join(path.dirname(project), 'linked skill');
+    await fs.symlink(path.dirname(path.dirname(workflow)), skill);
+    const doc = await fs.readFile(path.join(skill, 'SKILL.md'), 'utf8');
+    const commands = doc.split('## 7.')[1].split('```sh\n')[1].split('\n```')[0];
+    const [setup, local, portable] = commands.split(/^# .*\n/gm);
+    const missing = spawnSync('sh', ['-c', setup], { cwd: project, encoding: 'utf8', env: { ...process.env, skill: '' } });
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /trusted skill directory/);
+    git('switch', '-qc', 'feature');
+    await put('entry.js', 'export const version = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'change');
+    const base = git('rev-parse', 'main');
+    const head = git('rev-parse', 'HEAD');
+    assert.equal(stage('--all', '--checker', checker).readiness, 'not-applicable');
+    for (const [command, ids] of [[local, []], [portable, ['--repository-id', 'org/repo', '--review-id', '42']]]) {
+      const { directory, record } = stage('--branch', '--checker', checker, ...ids);
+      const review = await read(record);
+      completeReview(review);
+      await write(record, review);
+      const complete = stage('--resume', directory);
+      assert.equal(complete.historyMode, ids.length ? 'portable' : 'checkout');
+      const result = spawnSync('sh', ['-c', setup + command], { cwd: project, encoding: 'utf8',
+        env: { ...process.env, skill, directory, repository: 'org/repo', pr: '42', base, head, previousHash: 'none' } });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).ready, true);
+    }
   });
 });
