@@ -66,8 +66,8 @@ In a **full-repository inventory** (`--all`), there is no diff history: evaluate
 
 - **Criterion**. A narrow operation requires callers to construct unrelated capabilities.
 - **Applies when**. The parameter contract and actual reads or forwarding are supplied.
-- **Evidence**. Identify unused capabilities and the burden on real callers.
-- **Limits**. Whole-value use, fixed boundary signatures and forwarding can be appropriate.
+- **Evidence**. Cite required members the operation neither reads nor forwards. Show the burden on an existing caller or give an otherwise valid minimal call rejected by the declared type. A focused test that must invent an unrelated value is sufficient, even if existing callers already have the full object.
+- **Limits**. Exclude fixed boundary signatures, intentional forwarding and requirements justified by whole-value invariants.
 
 ### I03: Client role divergence
 
