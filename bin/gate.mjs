@@ -40,8 +40,10 @@ function currentRevision(report, target) {
 
 export function readiness(report, currentRevision) {
   const { mechanical, findings, summary, omissions } = report;
+  // Selection records for policy exclusions lack a required flag. A missing
+  // import from an excluded path still has its own required omission.
   const coverageComplete = mechanical.analysisStatus === 'complete' &&
-    report.mode !== 'skip-no-source' && !omissions.some(item => item.required !== false);
+    report.mode !== 'skip-no-source' && !omissions.some(item => item.required ?? item.reason !== 'ignored-by-policy');
   const verifiedViolations = findings.filter(f => f.verdict === 'verified' && f.departureId === undefined).length;
   const pending = summary.pending + summary.carriedPending;
   const reasons = [];

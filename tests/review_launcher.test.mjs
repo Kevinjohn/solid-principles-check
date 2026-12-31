@@ -75,6 +75,8 @@ test('gate requires a complete, unchanged review of the current branch and effec
   await fixture(async ({ project, git, put, stage }) => {
     git('switch', '-qc', 'feature');
     await put('entry.js', 'export const version = 1;\n');
+    await put('solid.config.json', '{"ignore":["generated/**"]}');
+    await put('generated/version.js', 'export const build = 2;\n');
     git('add', '.');
     git('commit', '-qm', 'change');
     const started = stage('--branch', '--checker', checker);
@@ -86,6 +88,7 @@ test('gate requires a complete, unchanged review of the current branch and effec
     await write(started.record, review);
     const complete = stage('--resume', started.directory);
     assert.equal(complete.stage, 'complete');
+    assert.ok((await read(findings)).omissions.some(o => o.reason === 'ignored-by-policy'));
     const result = gate(project, findings, 0);
     assert.equal(result.reviewedHead, git('rev-parse', 'HEAD'));
     assert.deepEqual(result.reasons, []);
