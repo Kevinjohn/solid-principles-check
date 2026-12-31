@@ -778,11 +778,24 @@ test('imported base hunks use valid head coordinates and enforce the local UTF-8
     };
     await submit(0);
     const hunks = entries['a.ts'].baseHunks.hunks;
+    const entry = entries['a.ts'];
+    const boundaries = entry.deletionRanges;
+    entry.deletionRanges = [];
+    await submit(2, /Invalid base hunks/);
+    entry.deletionRanges = boundaries;
+    entry.changeRanges = [{ start: 1, end: 1 }];
+    await submit(2, /Invalid base hunks/);
+    entry.changeRanges = [];
+    boundaries.push({ start: 1, end: 1 });
     hunks.push({ ...hunk, baseStart: 3, headStart: 1 });
     await submit(0);
+    hunks[1].baseStart = 2;
+    await submit(2, /Invalid base hunks/);
+    hunks[1].baseStart = 3;
     hunks[1].headStart = 0;
     await submit(2, /Invalid base hunks/);
     hunks.pop();
+    boundaries.pop();
     for (const [headStart, headCount] of [[0, 1], [1, 1], [1, 2], [2, 0], [4, 3]]) {
       Object.assign(hunk, { headStart, headCount });
       await submit(2, /Invalid base hunks/);

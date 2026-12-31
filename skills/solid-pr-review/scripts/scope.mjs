@@ -72,12 +72,13 @@ function validateBaseHunks(context) {
       isPlainObject(value) && Number.isSafeInteger(value.omitted) && value.omitted >= 0 && Array.isArray(value.hunks) &&
       entry.sourceLines.every((row, i) => row.line === i + 1), invalid);
     let bytes = 0;
-    let lastBase = 0;
+    let lastBase = -1;
     let lastHead = -1;
-    requireThat(Array.isArray(entry.changeRanges), invalid);
-    const changes = new Map(entry.changeRanges.map(range => [range?.start, range?.end]));
+    requireThat(Array.isArray(entry.changeRanges) && Array.isArray(entry.deletionRanges), invalid);
+    let nextChange = 0;
+    let deletions = 0;
     for (const h of value.hunks) {
-      requireThat(isPlainObject(h) && Number.isSafeInteger(h.baseStart) && h.baseStart > lastBase &&
+      requireThat(isPlainObject(h) && Number.isSafeInteger(h.baseStart) && h.baseStart - 1 > lastBase &&
         Number.isSafeInteger(h.headStart) && Number.isSafeInteger(h.headCount) && h.headCount >= 0 &&
         Array.isArray(h.lines) && h.lines.length && h.lines.every(line => typeof line === 'string' && !line.includes('\n')), invalid);
       // For deletions Git gives the number of surviving lines before the gap, possibly zero.
@@ -86,12 +87,21 @@ function validateBaseHunks(context) {
       // Distinct zero-context hunks have at least one surviving line between them.
       requireThat(Number.isSafeInteger(lastBase) && before > lastHead && before + h.headCount <= entry.sourceLines.length, invalid);
       lastHead = before + h.headCount;
-      if (h.headCount) requireThat(changes.get(h.headStart) === lastHead, invalid);
+      // A deletion gap cannot touch a replacement or addition in the same diff.
+      while (entry.changeRanges[nextChange]?.end < before) nextChange++;
+      const change = entry.changeRanges[nextChange];
+      if (h.headCount) requireThat(change?.start === h.headStart && change.end === lastHead, invalid);
+      else {
+        requireThat(!change || change.start > before + 1, invalid);
+        deletions++;
+      }
       const size = Buffer.byteLength(JSON.stringify(h));
       bytes += size;
       total += size;
       requireThat(bytes <= 50_000 && total <= 250_000, invalid + ' — comparison byte limit exceeded');
     }
+    // A whitespace-only file has no citable surviving deletion boundaries.
+    requireThat(deletions <= entry.deletionRanges.length || entry.sourceLines.every(row => !row.text.trim()), invalid);
   }
 }
 
