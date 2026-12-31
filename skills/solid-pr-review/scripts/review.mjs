@@ -56,7 +56,6 @@ function checkItem(scope, group, item) {
 }
 
 function checkFilesRead(scope, group, groupCandidates) {
-  if (group.filesRead === undefined) return;
   requireThat(Array.isArray(group.filesRead) && group.filesRead.every(file => typeof file === 'string' && file.trim()),
     'filesRead must list supplied file paths');
   const unique = new Set(group.filesRead);

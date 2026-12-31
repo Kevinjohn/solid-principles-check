@@ -4,6 +4,7 @@ import { assemble, unclear } from '../skills/solid-pr-review/scripts/result.mjs'
 import { validateResolutions } from '../skills/solid-pr-review/scripts/history.mjs';
 import { digest } from '../skills/solid-pr-review/scripts/scope.mjs';
 import { run } from '../skills/solid-pr-review/scripts/report.mjs';
+import { readiness } from '../bin/gate.mjs';
 
 const hash = letter => letter.repeat(64);
 const sha = letter => letter.repeat(40);
@@ -64,6 +65,7 @@ test('missing, partial and unconfirmed reviews carry open findings across repeat
     { previous: partial });
   assert.equal(again.history.records[0].key, first.findings[0].key);
   assert.equal(again.history.records[0].state, 'unassessed');
+  assert.deepEqual(readiness(again, true).reasons, ['unassessed-violations']);
   assert.match(again.history.records[0].reason, /missing|outside/);
 });
 
@@ -73,6 +75,7 @@ test('only explicit current, passing same-file evidence can resolve a verified f
   const resolutions = confirm(first, current);
   const resolved = build(current, { previous: first, resolutions });
   assert.equal(resolved.history.records[0].state, 'resolved');
+  assert.equal(readiness(resolved, true).ready, true);
   assert.match(resolved.history.records[0].reason, /injected/);
   assert.equal(resolved.history.records[0].resolution.reviewer, 'reviewer');
   assert.equal(resolved.history.records[0].resolution.citations[0].text, 'return gateway.quote();');
@@ -235,6 +238,9 @@ test('approved caller evidence can support a resolution but cannot serve as its 
   const resolutions = confirm(prior, current);
   const citations = resolutions.resolutions[0].citations;
   citations.push(caller);
+  current.review.groups[0].filesRead = [file];
+  assert.throws(() => build(current, { previous: prior, resolutions }), /filesRead/);
+  current.review.groups[0].filesRead.push(caller.file);
   assert.deepEqual(build(current, { previous: prior, resolutions }).history.records[0].resolution.citations, citations);
   caller.text = 'invented';
   assert.throws(() => build(current, { previous: prior, resolutions }), /Citation must match/);

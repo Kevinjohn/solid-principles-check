@@ -190,7 +190,10 @@ function confirmations(value, previous, scope, review, origin, entries, omission
     const source = scope.context.changedContext[file];
     const covered = source && !limited(omissions, file);
     requireThat(Array.isArray(row.citations) && row.citations.length, 'Resolution needs citations');
-    for (const citation of row.citations.slice(1)) checkCitation(scope.context, citation);
+    for (const citation of row.citations.slice(1)) {
+      checkCitation(scope.context, citation);
+      requireThat(reviewGroup?.filesRead?.includes(citation.file), 'filesRead must include cited resolution evidence');
+    }
     const primary = row.citations[0];
     record(primary, ['file', 'line', 'text'], 'resolution citation');
     const anchor = primaryAnchor(source, primary.line);

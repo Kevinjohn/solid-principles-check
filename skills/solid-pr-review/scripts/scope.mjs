@@ -36,7 +36,7 @@ function partition(context) {
   requireThat(Object.values(groups).every(paths => Array.isArray(paths) && paths.length) &&
     digest(assigned.sort()) === digest(files.sort()), 'Shards must cover each supplied file exactly once');
   return Object.keys(groups).sort().map(name => ({
-    name, files: groups[name], reviewer: '',
+    name, files: groups[name], reviewer: '', filesRead: [],
     items: assessments.map(id => ({ id, status: '', reason: '', candidates: [] })),
   }));
 }

@@ -16,10 +16,10 @@ const checker = 'a'.repeat(40);
 const read = async file => JSON.parse(await fs.readFile(file, 'utf8'));
 const write = async (file, value) => fs.writeFile(file, JSON.stringify(value));
 
-function completeReview(review, { recordFilesRead = false } = {}) {
+function completeReview(review) {
   for (const group of review.groups) {
     group.reviewer = 'reviewer';
-    if (recordFilesRead) group.filesRead = [...group.files];
+    group.filesRead = [...group.files];
     for (const item of group.items) {
       item.status = 'pass';
       item.reason = 'Reviewed the complete supplied source and supporting context.';
@@ -133,7 +133,7 @@ test('local full-source workflow supplies >200-line files, snapshot-consistent c
 
   const reviewFile = path.join(started.directory, 'review.json');
   const review = await read(reviewFile);
-  completeReview(review, { recordFilesRead: true });
+  completeReview(review);
   review.groups[0].filesRead.push('src/caller.ts', 'tests/long_service.test.ts');
   const d06 = review.groups[0].items.find(i => i.id === 'SOLID-D06');
   Object.assign(d06, {

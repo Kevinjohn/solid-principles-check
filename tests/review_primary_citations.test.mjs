@@ -60,6 +60,7 @@ async function exercise({ root, project }, { file, line, rule, kind, unrelated, 
   const review = await read(reviewFile);
   for (const group of review.groups) {
     group.reviewer = 'reviewer';
+    group.filesRead = [...group.files];
     for (const item of group.items) Object.assign(item, { status: 'pass', reason: 'Reviewed the supplied evidence.' });
   }
   const group = review.groups.find(item => item.files.includes(file));
@@ -222,6 +223,7 @@ test('moved import with a changed runtime binding is reviewable and same-binding
   const review = await read(path.join(directory, 'review.json'));
   for (const group of review.groups) {
     group.reviewer = 'reviewer';
+    group.filesRead = [...group.files];
     for (const item of group.items) Object.assign(item, { status: 'pass', reason: 'Reviewed the supplied evidence.' });
   }
   const group = review.groups.find(item => item.files.includes('second/app.ts'));

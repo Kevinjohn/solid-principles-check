@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkSolid } from '../src/index.mjs';
+import { readiness } from '../bin/gate.mjs';
 
 const script = new URL('../skills/solid-pr-review/scripts/report.mjs', import.meta.url);
 const sha = 'a'.repeat(40);
@@ -54,6 +55,7 @@ async function fixture(files, run) {
 function completeReview(review) {
   for (const group of review.groups) {
     group.reviewer = 'reviewer';
+    group.filesRead = [...group.files];
     for (const item of group.items) {
       item.status = 'pass';
       item.reason = 'Reviewed the supplied source and its contracts.';
@@ -62,6 +64,29 @@ function completeReview(review) {
 }
 
 const riskSource = 'export function quote(amount: number) {\n  const gateway = new Gateway();\n  return gateway.quote(amount);\n}\n';
+
+test('filesRead is required even when the reviewer reports no findings', async () => {
+  await fixture({ 'a.js': 'export const a = 1;', 'b.js': 'export const b = 2;' }, async ({ directory, ok, rejected }) => {
+    ok('init');
+    const file = path.join(directory, 'review.json');
+    const review = await read(file);
+    const [group] = review.groups;
+    assert.deepEqual(group.filesRead, []);
+    completeReview(review);
+    assert.deepEqual(group.files, ['a.js', 'b.js']);
+    for (const paths of [undefined, [], ['a.js'], ['a.js', 'b.js', 'a.js'], ['a.js', 'b.js', 'other.js']]) {
+      group.filesRead = paths;
+      await write(file, review);
+      rejected('queue', /filesRead/);
+    }
+    group.filesRead = [...group.files];
+    await write(file, review);
+    ok('queue');
+    delete group.filesRead;
+    await write(file, review);
+    rejected('build', /filesRead/);
+  });
+});
 
 test('a mechanically clean production change reaches review and a benign assessment can finish', async () => {
   await fixture({ 'price.ts': riskSource }, async ({ bundle, directory, ok, rejected }) => {
@@ -220,6 +245,7 @@ test('departures must match an operator-approved assessment and location', async
     ok('build', departures);
     const result = await read(path.join(directory, 'result', 'findings.json'));
     assert.equal(result.findings[0].departureId, 1);
+    assert.equal(readiness(result, true).ready, true);
   });
 });
 
@@ -320,6 +346,7 @@ test('dismissals and pending candidates keep the mechanical threshold and active
     assert.deepEqual(result.mechanical.findings, prepared.findings);
     assert.equal(result.mechanical.checks.find(c => c.id === 'SOLID-D01').active, 1);
     assert.deepEqual(result.findings.map(item => item.verdict), ['pending']);
+    assert.deepEqual(readiness(result, true).reasons, ['mechanical-threshold', 'pending']);
     assert.equal(result.dismissed.length, 1);
     assert.match(await fs.readFile(path.join(directory, 'result/unclear.md'), 'utf8'), /construction cost/);
   });

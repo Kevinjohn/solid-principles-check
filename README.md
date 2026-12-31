@@ -43,6 +43,16 @@ Pass `--diff BASE...HEAD` for an explicit base, `--previous FILE` to compare aga
 
 See [real project reviews](docs/REVIEW-EVIDENCE.md) for what the workflow caught, what it missed, and how to reproduce those comparisons.
 
+### Check readiness before requesting review
+
+After completing a whole-repository branch review, run this from the same checkout immediately before marking the PR ready.
+
+```sh
+solid-principles-check gate --review "$directory/result/findings.json"
+```
+
+Use the JSON `ready` field or exit code. Only exit 0 clears the reviewed commit. Exit 1 means blocked and exit 2 means the review or Git comparison could not be validated. Keep the private run directory intact. A new commit needs a fresh review. The [readiness policy](docs/SPEC.md#branch-readiness) leaves the existing `check` command and GitHub Action unchanged.
+
 ---
 
 ## Deterministic Mechanical CLI

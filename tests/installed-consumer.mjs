@@ -217,6 +217,7 @@ try {
       const review = json('review.json');
       const [group] = review.groups;
       group.reviewer = 'concurrency-reviewer';
+      group.filesRead = [...group.files];
       for (const item of group.items) {
         item.status = 'n/a';
         item.reason = 'Single function with no variation, dependency construction or client contract.';
@@ -246,6 +247,9 @@ try {
       assert.equal(output.mechanical.checks.length, 5);
       assert.equal(output.mechanical.exitCode, 0);
       assert.equal(output.summary.assessments, 12);
+      const gate = cli('gate', '--review', path.join(folder, 'result/findings.json'));
+      assert.equal(gate.status, 1, gate.stderr);
+      assert.deepEqual(reportFrom(gate).reasons, ['verified-violations']);
       assert.match(readFileSync(path.join(folder, 'result/report.md'), 'utf8'), /SOLID-D06/);
     } finally {
       await fs.rm(work, { recursive: true, force: true });

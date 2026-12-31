@@ -11,7 +11,7 @@ const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, value) => writeFileSync(file,
   typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 
-export function run([command, bundle, pin, directory, ...options], { resume = false, requireResolutions = false,
+export function run([command, bundle, pin, directory, ...options], { resume = false, validateOnly = false, requireResolutions = false,
   launcherResolutionHash, previousFile: launcherPreviousFile } = {}) {
   const usage = 'Usage: node report.mjs init|queue|build BUNDLE CHECKER_SHA RUN_DIRECTORY [DEPARTURES] [--previous FILE (build only)]';
   requireThat(['init', 'queue', 'build'].includes(command) && bundle && pin && directory, usage);
@@ -59,12 +59,12 @@ export function run([command, bundle, pin, directory, ...options], { resume = fa
   const verified = verifyDecisions(checked, decisionRecord, review.groups);
   const report = assemble(scope, review, checked.queue.reviewHash, verified, { previous, resolutions });
   const result = join(directory, 'result');
-  if (resume && existsSync(result)) {
+  if (validateOnly || (resume && existsSync(result))) {
     requireThat(digest(read(join(result, 'findings.json'))) === digest(report) &&
       readFileSync(join(result, 'report.md'), 'utf8') === markdown(report) &&
       readFileSync(join(result, 'unclear.md'), 'utf8') === unclear(report),
     'Completed review changed. Use a fresh run directory.');
-    return;
+    return report;
   }
   requireThat(!existsSync(result), 'This review is already built. Use a fresh run directory.');
   const staged = mkdtempSync(join(directory, '.building-'));
