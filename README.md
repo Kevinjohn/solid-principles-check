@@ -103,6 +103,8 @@ Add `"disallowTypes": ["infra"]` to forbid type-only edges too. Use `"rules": { 
 
 Use the [pinned workflow template](docs/ACTION.md) pinned to the full reviewed checker SHA with `fetch-depth: 0`. Start with `fail-on: 'none'` and `comment: 'false'`, then enable comments or SARIF upload separately if needed.
 
+For automatic updates, use `Kevinjohn/solid-principles-check@v0`. The [Update v0 workflow](.github/workflows/update-v0.yml) tracks the highest stable `v0.x.y` release published on GitHub. Maintainers can also run it manually from the Actions tab.
+
 ---
 
 ## Development
