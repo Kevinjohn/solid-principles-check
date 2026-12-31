@@ -55,7 +55,7 @@ function branchRange(target) {
 }
 
 async function maybeBuildBranchCompilerInputs(values, destination) {
-  if (!values.branch || values['compiler-inputs'] !== undefined || values.bundle !== undefined) return null;
+  if (!values.diff?.endsWith('...HEAD') || values['compiler-inputs'] !== undefined || values.bundle !== undefined) return null;
   // Keep the analyser out of the launcher. The child CLI loads it separately.
   const helper = new URL('../../../src/adapters/ts-js/branch_inputs.mjs', import.meta.url);
   if (!existsSync(helper)) return null;
@@ -71,7 +71,7 @@ async function prepare(values, destination, input) {
     requireThat(!prepareOptions.some(key => Object.hasOwn(values, key)) && !values.bounded,
       'Cannot combine --bundle with preparation options.');
     write(destination, input);
-    return;
+    return 'bundle';
   }
   const autoInputs = await maybeBuildBranchCompilerInputs(values, destination + '.compiler-inputs.json');
   try {
@@ -86,6 +86,9 @@ async function prepare(values, destination, input) {
     if (result.error) throw result.error;
     requireThat(result.status === 0 || (result.status === 2 && existsSync(destination) &&
       read(destination).exitCode === 2), 'Preparation failed. No review was started.');
+    if (autoInputs) return 'checkout';
+    if (values['compiler-inputs'] !== undefined) return 'explicit';
+    return read(destination).diff?.headCommit ? 'none' : 'local';
   } finally {
     if (autoInputs) rmSync(autoInputs, { force: true });
   }
@@ -282,7 +285,7 @@ async function start(values) {
   const directory = join(parent, 'run');
   const bundle = join(parent, 'bundle.json');
   try {
-    await prepare(values, bundle, input);
+    const compilerInputSource = await prepare(values, bundle, input);
     chmodSync(bundle, 0o600);
     const departures = [];
     if (values.departures !== undefined) {
@@ -298,7 +301,7 @@ async function start(values) {
       write(join(directory, 'previous.json'), previous);
       write(join(directory, 'resolutions.json'), { generation, previousReportHash, resolutions: [] });
     }
-    write(join(directory, 'session.json'), { pin, generation, previousReportHash, departures: Boolean(departures.length) });
+    write(join(directory, 'session.json'), { pin, generation, compilerInputSource, previousReportHash, departures: Boolean(departures.length) });
     writeReadableContext(directory, loadScope(join(directory, 'bundle.json'), pin, ...departures.map(() => join(directory, 'departures.json'))));
     return directory;
   } catch (error) {
@@ -317,7 +320,8 @@ function advance(directory, initial) {
   const previous = session.previousReportHash ? ['--previous', file('previous.json')] : [];
   if (previous.length) requireThat(digest(read(previous[1])) === session.previousReportHash, 'Previous report changed.');
   const { analysisStatus, exitCode } = scope.bundle;
-  const state = { directory, analysisStatus, exitCode, mode: scope.context.recommendedReviewMode,
+  const state = { directory, analysisStatus, exitCode, compilerInputSource: session.compilerInputSource,
+    mode: scope.context.recommendedReviewMode,
     evidenceMode: scope.context.evidenceMode ?? 'bounded',
     ...comparisonDetails(scope.bundle.diff, scope.context.recommendedReviewMode),
     base: scope.bundle.diff?.baseCommit, head: scope.bundle.diff?.headCommit };
