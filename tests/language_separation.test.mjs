@@ -191,3 +191,74 @@ export class ReadOnly implements Writer {
   ]);
   assert.deepEqual([result.analysisStatus, result.exitCode], ['complete', 1]);
 });
+
+async function smallProject(t, files) {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-capabilities-'));
+  t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
+  for (const [name, source] of Object.entries(files)) await fs.writeFile(path.join(repoRoot, name), source);
+  return { repoRoot, scanAll: true, failOn: 'error' };
+}
+
+test('unrelated and empty registries never collect JS/TS inputs', async t => {
+  const options = await smallProject(t, {
+    'tsconfig.json': '{"extends":"./missing.json"}',
+    'types.d.ts': 'export interface Writer {}',
+    'sample.fixture': 'sample',
+  });
+  const registry = new AdapterRegistry();
+  const empty = await checkSolid({ ...options, registry });
+  assert.equal(empty.analysisStatus, 'unsupported');
+  assert.deepEqual(empty.coverage.supportedRules, []);
+  assert.ok(!empty.coverage.omissions.some(item => item.required));
+  registry.register({
+    id: 'fixture', extensions: ['.fixture'], mechanicalRuleIds: ['SOLID-S04'],
+    async analyze({ sourceMap }) {
+      assert.deepEqual([...sourceMap.keys()], ['sample.fixture']);
+      return { files: [] };
+    },
+  });
+  for (const project of [undefined, { isMetadata: () => false }]) {
+    const result = await checkSolid({ ...options, registry: {
+      project,
+      canAnalyzeFile: file => registry.canAnalyzeFile(file),
+      resolveForFile: file => registry.resolveForFile(file),
+    } });
+    assert.deepEqual([result.analysisStatus, result.exitCode], ['complete', 0]);
+    assert.deepEqual(result.coverage.supportedRules, ['SOLID-S04']);
+  }
+});
+
+test('an empty source selection preserves declared capabilities and cannot invent review coverage', async t => {
+  const options = await smallProject(t, { 'README.md': 'Docs only' });
+  for (const ids of [[], ['SOLID-S04']]) {
+    const registry = new AdapterRegistry();
+    if (ids.length) registry.register({ ...tsJsAdapter, mechanicalRuleIds: ids });
+    const report = await checkSolid({ ...options, registry });
+    assert.deepEqual(report.coverage.supportedRules, ids);
+    await assert.rejects(checkSolid({ ...options, registry, includePrepareContext: true }), /full mechanical rule set/);
+  }
+  const standard = await checkSolid({ ...options, includePrepareContext: true });
+  assert.deepEqual(standard.coverage.supportedRules, tsJsAdapter.mechanicalRuleIds);
+  assert.equal(standard.prepareContext.recommendedReviewMode, 'skip-clean');
+});
+
+test('JS-only selection still supplies declarations referenced from JS', async t => {
+  const options = await smallProject(t, {
+    'caller.js': "import { write } from './writer.js';\nwrite('ok');",
+    'writer.d.ts': 'export declare function write(value: string): void;',
+  });
+  const registry = new AdapterRegistry().register({ ...tsJsAdapter, extensions: ['.js'] });
+  const result = await checkSolid({ ...options, registry, includePrepareContext: true, fullSource: true });
+  assert.ok(result.prepareContext.availableContext.some(entry => entry.file === 'writer.d.ts' && entry.relation === 'import'));
+});
+
+test('the shared procedure contains the four workflow records and keeps proposed fixes out of the language guide', async () => {
+  const instructions = await read('SKILL.md');
+  const examples = [...instructions.matchAll(/^```json\n([\s\S]*?)\n```/gm)].map(match => JSON.parse(match[1]));
+  const [departures, context, candidate, resolution] = examples;
+  assert.deepEqual(Object.keys(departures[0]).sort(), ['file', 'id', 'line', 'reason', 'ruleId']);
+  assert.ok(context.snapshotId && context.ranges[0].file);
+  assert.ok(candidate.harm && candidate.correction && candidate.citations[0].text);
+  assert.ok(resolution.key && resolution.reviewer && resolution.reason && resolution.citations[0].text);
+  assert.doesNotMatch(await read('languages/ts-js.md'), /"correction"|"snapshotId"|"reviewer"/);
+});

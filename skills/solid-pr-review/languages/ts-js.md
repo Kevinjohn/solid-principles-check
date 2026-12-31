@@ -4,15 +4,11 @@ Use this guide in both passes for `ts-js` files. The [checklist](../checklist.js
 
 ## Snapshot inputs
 
-When manifests and lockfiles are unchanged between the merge base, `HEAD` and the working tree, `--branch` also supplies matching installed `node_modules/` JSON compiler presets to `prepare` automatically.
+When manifests and lockfiles are unchanged between the merge base, `HEAD` and the working tree, `--branch` also supplies matching installed `node_modules/` JSON compiler presets to `prepare` automatically. For an explicit `--diff`, supply matching presets with `--compiler-inputs` if required.
 
 A missing `tsconfig` preset or generated `dist/` export may cause `skip-incomplete`. Keep the gap visible and assess the available evidence as described in the [scope instructions](../SKILL.md#2-establish-scope-before-judging).
 
 ## Evidence and exceptions
-
-### SOLID-S04
-
-A function with 95 code lines and complexity 15 exceeds the default thresholds. A long table of values with little branching does not meet both thresholds.
 
 ### SOLID-L01
 
@@ -42,49 +38,22 @@ A pricing function reads `process.env.RATE` without receiving configuration, so 
 
 For an optional control parameter such as `trx?`, `client?`, `signal?` or a scope, check the declared semantics and follow the supplied value into the implementation. Optionality permits omission by the caller. It says nothing on its own about what happens when a caller supplies a value.
 
-## Workflow examples
+### SOLID-S01
 
-Use the actual paths, identifiers and verbatim source lines from the supplied snapshot.
+A getter or an exported selector may schedule work through a promise. Trace what happens when a caller only reads the value. Maintaining a local cache can belong to the read. Sending an independently configured notification needs a closer look.
 
-### Approved departure
+### SOLID-O02
 
-Pass the following array with `--departures`.
+A `switch` over a discriminated union can deliberately cover a closed protocol. Look for the same behaviour duplicated across consumers and evidence that adding a variant forces coordinated edits.
 
-`[{"id":7,"ruleId":"SOLID-D06","file":"src/cache.ts","line":9,"reason":"Accepted for this migration"}]`.
+### SOLID-I02
 
-### Context request
+TypeScript checks the required fields structurally. If a formatter reads only `locale`, ask whether a value with just that property satisfies the signature. A `Pick` type can help test that question. Check for a framework callback signature, forwarding or an invariant that needs the whole value.
 
-```json
-{
-  "snapshotId": "<digest from prepareContext>",
-  "ranges": [
-    {"file":"src/caller.ts","start":4,"end":9,"reason":"Do two calls share the same state across an await?"}
-  ]
-}
-```
+### SOLID-D03
 
-### Candidate
+Trace a concrete import from policy code to an external effect. A test that must replace an ESM module to avoid a real connection is useful evidence. An import of a pure helper or a test's choice to mock a dependency is insufficient.
 
-```json
-{
-  "citations": [
-    {"file":"src/total.ts","line":3,"text":"  total = n;"},
-    {"file":"src/total.ts","line":1,"text":"let total = 0;"},
-    {"file":"src/total.ts","line":4,"text":"  await wait;"},
-    {"file":"src/total.ts","line":5,"text":"  return total;"}
-  ],
-  "harm":"A second request can replace the first request's total while it waits.",
-  "correction":"Keep the value local to each invocation and test overlapping calls."
-}
-```
+### SOLID-D06
 
-### Resolution
-
-```json
-{
-  "key": "SOLID-D06-0123456789abcdef01234567",
-  "reviewer": "reviewer-one",
-  "reason": "Each request now retains its own argument across the wait.",
-  "citations": [{"file":"src/total.ts","line":4,"text":"  return n;"}]
-}
-```
+Trace two invocations across an `await`. Identify the write, the suspension and the later read. Module variables may be shared across requests. Per-invocation bindings can still point to the same mutable object, so check identity and lifetime.

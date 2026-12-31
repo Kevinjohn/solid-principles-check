@@ -16,11 +16,18 @@ export function createDefaultRegistry() {
 // adapter fields. Keep the JS/TS project and file evidence they used to get.
 function registryForCheck(registry) {
   if (!registry) return createDefaultRegistry();
-  const adapters = registry.listAdapters?.() ?? [];
-  const project = registry.project ?? adapters.find(adapter => adapter.project)?.project ?? tsJsAdapter.project;
+  // A forwarding registry may expose only the two file lookup methods.
+  // Probe recognised extensions only when it cannot enumerate adapters.
+  const adapters = registry.listAdapters?.() ?? tsJsAdapter.extensions
+    .map(ext => 'source' + ext)
+    .filter(file => registry.canAnalyzeFile(file))
+    .map(file => registry.resolveForFile(file));
+  const project = registry.project ?? adapters.find(adapter => adapter.project)?.project ??
+    (adapters.some(adapter => adapter.id === tsJsAdapter.id) ? tsJsAdapter.project : undefined);
   const legacy = new Map();
   return {
     project,
+    listAdapters: () => adapters,
     canAnalyzeFile: file => registry.canAnalyzeFile(file),
     resolveForFile(file) {
       const adapter = registry.resolveForFile(file);

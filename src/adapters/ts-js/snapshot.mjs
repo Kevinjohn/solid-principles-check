@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { matchesAnyGlob } from '../../core/glob.mjs';
-import { branchCompilerInputs } from './branch_inputs.mjs';
 import { collectWorktreeCompilerPresets, compilerInputMetadata, isDependencyInput, readCompilerInputs } from './compiler_inputs.mjs';
 
 function canReuseWorktreePresetsForBase(scope, inputs) {
@@ -76,5 +75,4 @@ export const project = Object.freeze({
   supportFiles,
   prepareSnapshot,
   readCompilerInputs,
-  branchCompilerInputs,
 });

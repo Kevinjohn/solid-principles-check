@@ -1,6 +1,8 @@
+import { missingFileDiagnostic } from '../profiles/default.mjs';
+
 export function coverageGuidance(omissions = []) {
   const hints = [];
-  if (omissions.some(item => item.reason === 'invalid-compiler-config' && item.code === 6053)) {
+  if (omissions.some(item => item.reason === 'invalid-compiler-config' && item.code === missingFileDiagnostic)) {
     hints.push('Check the missing file in each affected snapshot. For an external preset, use a version-matched local config and a relative extends path.');
   }
   if (omissions.some(item => item.reason === 'unresolved-local-import')) {

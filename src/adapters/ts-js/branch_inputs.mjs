@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { dirname as pathDirname, relative, resolve } from 'node:path';
+import { posix } from 'node:path';
 import { collectWorktreeCompilerPresets, isDependencyInput } from './compiler_inputs.mjs';
 
 const PROJECT_CONFIG_RE = /(?:^|\/)(?:ts|js)config(?:\.[^/]+)?\.json$/i;
@@ -20,9 +20,9 @@ function readCommitConfigs(repoRoot, commit) {
     for (const match of matches) {
       for (const spec of [...match[1].matchAll(/"([^"]+)"/g)].map(m => m[1])) {
         if (!/^\.\.?\//.test(spec)) continue;
-        const dir = pathDirname(file);
+        const dir = posix.dirname(file);
         const rel = (dir === '.' ? spec : `${dir}/${spec}`).replace(/\\/g, '/');
-        const normalized = relative('/', resolve('/', rel));
+        const normalized = posix.relative('/', posix.resolve('/', rel));
         for (const cand of [normalized, `${normalized}.json`]) {
           if (allFiles.has(cand) && !visited.has(cand)) {
             visited.add(cand);

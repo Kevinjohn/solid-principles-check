@@ -153,7 +153,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   const metadataFiles = files.filter(file => {
     const name = path.posix.basename(file);
     if (configPath && name === 'solid.config.json') return false;
-    const selected = /^solid\.config\.json$/i.test(name) || project?.isMetadata(name);
+    const selected = /^solid\.config\.json$/i.test(name) || project?.isMetadata?.(name);
     return selected && file !== 'solid.config.json' && !matchesAnyGlob(file, rootConfig.ignore);
   });
   if (commit && metadataFiles.length) {
@@ -177,7 +177,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   const includedFiles = new Set(ownScope.allFiles);
   const sources = new Map([...rawSources].filter(([file]) => includedFiles.has(file)));
   const sourceCandidates = ownScope.allFiles.filter(file => registry.canAnalyzeFile(file) && !sources.has(file));
-  if (project) sourceCandidates.push(...project.supportFiles(ignoredFiles, loadedConfig.config.ignore, DEFAULT_CONFIG.ignore.length));
+  if (project?.supportFiles) sourceCandidates.push(...project.supportFiles(ignoredFiles, loadedConfig.config.ignore, DEFAULT_CONFIG.ignore.length));
   const loadedSources = await readSelectedPaths(scope, commit, sourceCandidates, treeBlobs);
   for (const [file, source] of loadedSources.sources) sources.set(file, source);
   for (const file of loadedSources.skippedLargeFiles ?? []) omissions.push({ file, reason: 'large-file', stage: 'read', required: true });
@@ -187,7 +187,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
     if (!sources.has(file) && !omissions.some((item) => item.file === file)) omissions.push({ file, reason: 'snapshot-source-missing', stage: 'read', required: true });
   }
   let metadata = {};
-  if (project) {
+  if (project?.prepareSnapshot) {
     ({ metadata, omissions } = await project.prepareSnapshot({
       scope, commit, includedFiles, sources, omissions, inputs,
       readFiles: paths => readSelectedPaths(scope, commit, paths, treeBlobs),
@@ -242,7 +242,7 @@ export async function loadSnapshots({ resolvedRoot, diffSpec, scanAll, configPat
     throw new Error('Compiler inputs require a committed Git comparison with --diff.');
   }
   const { project } = registry;
-  if (compilerInputsPath != null && !project) throw new Error('No adapter supports compiler inputs.');
+  if (compilerInputsPath != null && !project?.readCompilerInputs) throw new Error('No adapter supports compiler inputs.');
   const inputs = compilerInputsPath == null ? null : await project.readCompilerInputs(compilerInputsPath);
   const shared = { scope, registry, project, configPath, failOnOverride, inputs };
   const headResult = await loadOne({ ...shared, side: 'head' });

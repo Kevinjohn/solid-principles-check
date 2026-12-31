@@ -219,14 +219,17 @@ function reusableInputsMatch(base, head, scope, registry) {
 
 // Reports have one rule set for the entire comparison. Only adapters that
 // analysed files can constrain it, including on the base side of a deletion.
-function rulesForComparison(requested, head, base, preparing) {
-  const adapters = new Set([...head.adapters, ...(base?.adapters ?? []), ...(base?.reference?.adapters ?? [])]);
+function rulesForComparison(requested, head, base, preparing, registry) {
+  const active = [...head.adapters, ...(base?.adapters ?? []), ...(base?.reference?.adapters ?? [])];
+  // A documentation-only snapshot has no active adapter. Claim only checks
+  // guaranteed by every registered adapter, and none for an empty registry.
+  const adapters = active.length ? active : registry.listAdapters?.() ?? [];
   const rules = requested.filter(rule => {
-    const support = [...adapters].map(adapter => adapter.mechanicalRuleIds?.includes(rule.id) ?? true);
-    if (support.includes(true) && support.includes(false)) {
+    const support = adapters.map(adapter => adapter.mechanicalRuleIds?.includes(rule.id) ?? true);
+    if (active.length && support.includes(true) && support.includes(false)) {
       throw new Error('Cannot compare adapters with different mechanical rule sets in one report.');
     }
-    return !support.includes(false);
+    return support.length > 0 && !support.includes(false);
   });
   if (preparing) {
     const required = Object.keys(RULE_CATALOG);
@@ -322,7 +325,7 @@ export async function runSolidCheck({
   const headTime = evaluatedAt ?? new Date();
   policyAt(head, headTime);
   const reusedBaseAnalysis = await analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots });
-  const rules = rulesForComparison(requestedRules, head, base, includePrepareContext);
+  const rules = rulesForComparison(requestedRules, head, base, includePrepareContext, registry);
   const { coverage, analysisStatus, unsupported } = coverageStatus({ head, base, scope, registry, rules });
   const { items, resolved, policyImpacts } = compareSnapshots({
     head, base, scope, rules, registry, complete: analysisStatus === 'complete',

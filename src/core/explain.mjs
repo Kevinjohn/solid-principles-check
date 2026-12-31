@@ -1,4 +1,4 @@
-import { overrideReason, ruleExamples } from '../profiles/default.mjs';
+import { exampleLanguage, overrideReason, ruleExamples } from '../profiles/default.mjs';
 import { RULE_CATALOG } from './ir.mjs';
 
 export const RULES_DOC_BASE_URL = 'https://github.com/Kevinjohn/solid-principles-check/blob/main/docs/RULES.md';
@@ -104,7 +104,7 @@ export function renderRulesMarkdown() {
         `- **Review question:** ${guide.fix}`,
         `- **Limits:** ${guide.exceptions}`,
         '',
-        '```ts',
+        '```' + exampleLanguage,
         '// Illustration A',
         guide.badExample,
         '',

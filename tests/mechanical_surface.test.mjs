@@ -39,7 +39,7 @@ test('one check can write a private skill bundle without exposing its source or 
   const project = path.join(dir, 'consumer');
   await fs.mkdir(project);
   const policy = JSON.parse(await fs.readFile(path.join(root, 'solid.config.json'), 'utf8'));
-  assert.deepEqual(policy.layers.map(layer => layer.name), ['core', 'adapters', 'rules', 'reporters']);
+  assert.deepEqual(policy.layers.map(layer => layer.name), ['core', 'adapters', 'rules', 'reporters', 'profile-defaults', 'profiles']);
   await fs.writeFile(path.join(project, 'solid.config.json'), JSON.stringify(policy));
   // These files have no matching layer. The self-check must still evaluate their runtime cycle.
   await fs.writeFile(path.join(project, 'a.js'), "import './b.js';\n// private context marker\n");
@@ -65,4 +65,37 @@ test('one check can write a private skill bundle without exposing its source or 
     assert.deepEqual(prepared.prepareContext.changedContext['a.js'].sourceLines[1],
       { line: 2, text: '// private context marker' });
   }
+});
+
+test('profiles and branch input discovery can load without initialising TypeScript', () => {
+  const probe = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { createRequire } from 'node:module';
+    const require = createRequire(import.meta.url);
+    await import('./src/profiles/default.mjs');
+    await import('./src/adapters/ts-js/branch_inputs.mjs');
+    if (require.cache[require.resolve('typescript')]) throw new Error('Compiler was loaded eagerly');
+  `], { cwd: root, encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+});
+
+test('the repository policy protects the profile boundary in both directions', async t => {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-profile-policy-'));
+  t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
+  await fs.copyFile(path.join(root, 'solid.config.json'), path.join(repoRoot, 'solid.config.json'));
+  for (const [file, source] of Object.entries({
+    'core/shared.mjs': "import '../profiles/default.mjs';",
+    'rules/bypass.mjs': "import '../profiles/ts-js.mjs';",
+    'profiles/default.mjs': "export * from './ts-js.mjs';",
+    'profiles/ts-js.mjs': "import '../adapters/analyser.mjs';",
+    'adapters/analyser.mjs': 'export const value = 1;',
+  })) {
+    const dest = path.join(repoRoot, 'src', file);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.writeFile(dest, source);
+  }
+  const result = await checker.checkSolid({ repoRoot, scanAll: true });
+  assert.deepEqual(result.findings.map(item => [item.ruleId, item.file]), [
+    ['SOLID-D02', 'src/profiles/ts-js.mjs'],
+    ['SOLID-D02', 'src/rules/bypass.mjs'],
+  ]);
 });

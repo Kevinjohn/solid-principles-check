@@ -1,3 +1,5 @@
+export const exampleLanguage = 'ts';
+export const missingFileDiagnostic = 6053;
 export const dependencyDirectory = 'node_modules';
 
 export const ignorePatterns = Object.freeze([

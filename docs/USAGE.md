@@ -42,7 +42,7 @@ See [real project reviews](REVIEW-EVIDENCE.md) for what the workflow caught, wha
 After completing a whole-repository branch review, run this from the same checkout immediately before marking the PR ready.
 
 ```sh
-solid-principles-check gate --review "$directory/result/findings.json"
+node /path/to/solid-principles-check/bin/solid-principles-check.mjs gate --review "$directory/result/findings.json"
 ```
 
 Use the JSON `ready` field or exit code. Only exit 0 clears the reviewed commit. Exit 1 means blocked and exit 2 means the review or Git comparison could not be validated. Keep the private run directory intact. A new commit needs a fresh review. The [readiness policy](SPEC.md#branch-readiness) leaves the existing `check` command and GitHub Action unchanged.
@@ -76,7 +76,7 @@ node bin/solid-principles-check.mjs explain SOLID-D02
 
 ### Configure an import boundary (`solid.config.json`)
 
-Run `solid-principles-check init` to generate `solid.config.json`:
+From the target checkout, run `node /path/to/solid-principles-check/bin/solid-principles-check.mjs init` to generate `solid.config.json`.
 
 ```json
 {

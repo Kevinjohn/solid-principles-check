@@ -36,9 +36,10 @@ function splitSourceLines(text) {
 }
 
 function availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource = false } = {}) {
-  const eligibleSupport = file => {
+  const eligibleSupport = (file, importerPaths) => {
     if (!file || (!fullSource && !file.startsWith(scope.targetPrefix)) || !headSources.has(file)) return false;
-    const paths = registry?.canAnalyzeFile(file) && registry.resolveForFile(file).paths;
+    // An imported declaration may have no standalone analysis extension.
+    const paths = registry?.canAnalyzeFile(file) ? registry.resolveForFile(file).paths : importerPaths;
     if (paths?.isTestSupport?.(file)) return false;
     const ir = headIR.byPath.get(file);
     if (ir) return !ir.isTest && !ir.isGenerated && !ir.isMinified;
@@ -61,9 +62,10 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
   const roots = new Set(entries.keys());
   const candidates = [];
   for (const file of roots) {
+    const importerPaths = registry?.canAnalyzeFile(file) && registry.resolveForFile(file).paths;
     for (const imp of headIR.byPath.get(file)?.imports ?? []) {
-      if (imp.resolvedPath && eligibleSupport(imp.resolvedPath)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
-      if (imp.declarationPath && eligibleSupport(imp.declarationPath)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
+      if (imp.resolvedPath && eligibleSupport(imp.resolvedPath, importerPaths)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
+      if (imp.declarationPath && eligibleSupport(imp.declarationPath, importerPaths)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
     }
   }
   const importers = new Map();

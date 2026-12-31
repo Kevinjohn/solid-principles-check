@@ -9,7 +9,7 @@ import { mergeConfig } from '../src/core/config.mjs';
 import { createFinding } from '../src/core/ir.mjs';
 import { buildPrepareContext } from '../src/core/prepare.mjs';
 import { runSolidCheck } from '../src/core/runner.mjs';
-import { checkSolid, DEFAULT_RULES } from '../src/index.mjs';
+import { checkSolid, createDefaultRegistry, DEFAULT_RULES } from '../src/index.mjs';
 
 function snapshot({ config, source = 'export const value = 1;\n' }) {
   const file = { path: 'src/value.ts', classes: [], imports: [], isTest: false, isGenerated: false };
@@ -67,7 +67,7 @@ test('reported duration includes an injected preparation delay', async (t) => {
   git('commit', '-qm', 'fixture');
   const options = {
     repoRoot: root, scanAll: true, includePrepareContext: true,
-    registry: { canAnalyzeFile: () => false }, rules: DEFAULT_RULES,
+    registry: createDefaultRegistry(), rules: DEFAULT_RULES,
   };
   let preparationDuration = 0;
   const delayed = await runSolidCheck({
