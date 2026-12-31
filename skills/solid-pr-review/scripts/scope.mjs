@@ -61,6 +61,29 @@ function validateContextMap(map, label, { requireNonEmpty = false, requireRanges
   }
 }
 
+// Match only supplied deletions. Omitted hunks and whitespace replacements can
+// leave other boundaries in the list. Empty lines cannot serve as citations.
+function deletionGapsMatch(entry, gaps) {
+  if (!gaps.length) return true;
+  const visible = entry.sourceLines.filter(row => row.text.trim());
+  if (!visible.length) return !entry.deletionRanges.length;
+  let next = 0;
+  let range = 0;
+  for (const gap of gaps) {
+    while (visible[next]?.line <= gap) next++;
+    const left = visible[next - 1]?.line;
+    const right = visible[next]?.line;
+    while (range < entry.deletionRanges.length) {
+      const candidate = entry.deletionRanges[range];
+      if (candidate?.start === (left ?? right) && candidate.end === (right ?? left)) break;
+      range++;
+    }
+    if (range === entry.deletionRanges.length) return false;
+    range++;
+  }
+  return true;
+}
+
 // Imported preparations must stay within the same comparison limits as local generation.
 function validateBaseHunks(context) {
   const invalid = 'Invalid base hunks in preparation bundle';
@@ -76,7 +99,7 @@ function validateBaseHunks(context) {
     let lastHead = -1;
     requireThat(Array.isArray(entry.changeRanges) && Array.isArray(entry.deletionRanges), invalid);
     let nextChange = 0;
-    let deletions = 0;
+    const deletions = [];
     for (const h of value.hunks) {
       requireThat(isPlainObject(h) && Number.isSafeInteger(h.baseStart) && h.baseStart - 1 > lastBase &&
         Number.isSafeInteger(h.headStart) && Number.isSafeInteger(h.headCount) && h.headCount >= 0 &&
@@ -93,15 +116,14 @@ function validateBaseHunks(context) {
       if (h.headCount) requireThat(change?.start === h.headStart && change.end === lastHead, invalid);
       else {
         requireThat(!change || change.start > before + 1, invalid);
-        deletions++;
+        deletions.push(before);
       }
       const size = Buffer.byteLength(JSON.stringify(h));
       bytes += size;
       total += size;
       requireThat(bytes <= 50_000 && total <= 250_000, invalid + ' — comparison byte limit exceeded');
     }
-    // A whitespace-only file has no citable surviving deletion boundaries.
-    requireThat(deletions <= entry.deletionRanges.length || entry.sourceLines.every(row => !row.text.trim()), invalid);
+    requireThat(deletionGapsMatch(entry, deletions), invalid);
   }
 }
 
