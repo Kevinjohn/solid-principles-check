@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { AdapterRegistry, checkSolid, createDefaultRegistry, DEFAULT_RULES, tsJsAdapter } from '../src/index.mjs';
+import { loadScope } from '../skills/solid-pr-review/scripts/scope.mjs';
 
 const skill = new URL('../skills/solid-pr-review/', import.meta.url);
 const read = name => fs.readFile(new URL(name, skill), 'utf8');
@@ -100,8 +101,93 @@ test('v0.7.0 mixed JS/TS findings, evidence selection and exit status stay stabl
 test('restricting adapter capabilities limits default evaluation and reported coverage together', async t => {
   const options = await fixture(t);
   const registry = new AdapterRegistry().register({ ...tsJsAdapter, mechanicalRuleIds: ['SOLID-S04'] });
-  const result = await checkSolid({ ...options, registry });
+  const result = await checkSolid({ repoRoot: options.repoRoot, scanAll: true, failOn: options.failOn, registry });
   assert.deepEqual(result.coverage.supportedRules, ['SOLID-S04']);
   assert.deepEqual(result.findings.map(f => f.ruleId), ['SOLID-S04']);
   assert.equal(result.exitCode, 0);
+});
+
+test('legacy adapters and forwarding registries retain project evidence and missing config errors', async t => {
+  const options = await fixture(t);
+  const { id, extensions, analyze } = tsJsAdapter;
+  const original = createDefaultRegistry();
+  const registries = [
+    new AdapterRegistry().register({ id, extensions, analyze }),
+    {
+      canAnalyzeFile: file => original.canAnalyzeFile(file),
+      resolveForFile: file => original.resolveForFile(file),
+      listAdapters: () => original.listAdapters(),
+    },
+  ];
+  for (const registry of registries) {
+    const result = await checkSolid({ ...options, registry });
+    assert.ok(result.findings.some(finding => finding.ruleId === 'SOLID-L01'));
+    assert.ok(result.prepareContext.availableContext.some(entry => entry.file === 'types.d.ts'));
+  }
+  await fs.unlink(path.join(options.repoRoot, 'shared.json'));
+  for (const registry of registries) {
+    const gap = await checkSolid({ ...options, registry });
+    assert.deepEqual([gap.analysisStatus, gap.exitCode], ['incomplete', 2]);
+    assert.ok(gap.coverage.omissions.some(item => item.reason === 'extended-config-missing'));
+  }
+});
+
+test('an unused adapter cannot enable rules on another adapter’s files', async t => {
+  const { repoRoot } = await fixture(t);
+  const registry = new AdapterRegistry().register({
+    ...tsJsAdapter, extensions: ['.js', '.ts'], mechanicalRuleIds: ['SOLID-S04'],
+  });
+  const options = { repoRoot, scanAll: true, failOn: 'error', registry };
+  const before = await checkSolid(options);
+  registry.register({ ...tsJsAdapter, extensions: ['.mjs'] });
+  const after = await checkSolid(options);
+  assert.deepEqual(after.coverage.supportedRules, ['SOLID-S04']);
+  assert.deepEqual(after.findings, before.findings);
+  assert.equal(after.exitCode, 0);
+
+  await fs.writeFile(path.join(repoRoot, 'other.mjs'), 'export const value = 1;');
+  await assert.rejects(checkSolid(options), /different mechanical rule sets/);
+});
+
+test('partial capabilities cannot produce a preparation that the review workflow would reject', async t => {
+  const options = await fixture(t);
+  const registry = new AdapterRegistry().register({ ...tsJsAdapter, mechanicalRuleIds: ['SOLID-S04'] });
+  await assert.rejects(checkSolid({ ...options, registry }), /full mechanical rule set/);
+  await assert.rejects(checkSolid({ ...options, rules: [DEFAULT_RULES[0]] }), /full mechanical rule set/);
+
+  // Explicit policy disables remain accounted for and pass the real bundle validator.
+  const policy = path.join(options.repoRoot, 'solid.config.json');
+  await fs.writeFile(policy, JSON.stringify({ rules: { 'SOLID-L01': 'off' } }));
+  const bundle = await checkSolid(options);
+  assert.deepEqual(bundle.disabledRuleIds, ['SOLID-L01']);
+  const file = path.join(options.repoRoot, 'bundle.json');
+  await fs.writeFile(file, JSON.stringify(bundle));
+  assert.doesNotThrow(() => loadScope(file, 'a'.repeat(40)));
+});
+
+test('the shared procedure requires operator approval and a fresh run for additional context', async () => {
+  const section = (await read('SKILL.md')).split('## 3. Evidence mode')[1].split('## 4.')[0];
+  assert.match(section, /Only the operator can approve additional disclosure/);
+  assert.match(section, /start a new run.*--context/);
+  assert.match(section, /same snapshot/);
+});
+
+test('legacy JS/TS registration cannot silently pass a refusal behind a path alias', async t => {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-legacy-alias-'));
+  t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
+  await fs.writeFile(path.join(repoRoot, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { paths: { '@app/*': ['./*.ts'] } },
+  }));
+  await fs.writeFile(path.join(repoRoot, 'type.ts'), 'export interface Writer { write(): void; }');
+  await fs.writeFile(path.join(repoRoot, 'implementation.ts'), `import type { Writer } from '@app/type';
+export class ReadOnly implements Writer {
+  write() { throw new Error('Not implemented'); }
+}`);
+  const { id, extensions, analyze } = tsJsAdapter;
+  const registry = new AdapterRegistry().register({ id, extensions, analyze });
+  const result = await checkSolid({ repoRoot, registry, scanAll: true, failOn: 'error' });
+  assert.deepEqual(result.findings.map(item => [item.ruleId, item.file, item.line]), [
+    ['SOLID-L01', 'implementation.ts', 3],
+  ]);
+  assert.deepEqual([result.analysisStatus, result.exitCode], ['complete', 1]);
 });

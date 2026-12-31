@@ -63,8 +63,6 @@ Pass the following array with `--departures`.
 }
 ```
 
-Only the operator can approve additional disclosure. For a complete analysis, start a new run with the original scope and options plus `--context /private/request.json`. With a supplied bundle, the operator who prepared it must regenerate it from that same snapshot. Never expand disclosure without approval. Changed inputs invalidate the request. The script rejects old records against the new generation.
-
 ### Candidate
 
 ```json

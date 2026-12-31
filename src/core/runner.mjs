@@ -2,7 +2,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { compareSnapshots, sorted } from './comparison.mjs';
 import { runGit } from './git.mjs';
-import { createStructuralIR } from './ir.mjs';
+import { createStructuralIR, RULE_CATALOG } from './ir.mjs';
 import { buildPrepareContext, partitionUnsupportedFiles } from './prepare.mjs';
 import { loadSnapshots } from './snapshots.mjs';
 
@@ -14,6 +14,7 @@ async function analyzeSnapshot(snapshot, root, registry, probedPaths) {
     if (!groups.has(adapter)) groups.set(adapter, []);
     groups.get(adapter).push(file);
   }
+  snapshot.adapters = [...groups.keys()];
   const analyzed = [];
   for (const [adapter, files] of groups) {
     const ir = await adapter.analyze({
@@ -216,6 +217,27 @@ function reusableInputsMatch(base, head, scope, registry) {
   return true;
 }
 
+// Reports have one rule set for the entire comparison. Only adapters that
+// analysed files can constrain it, including on the base side of a deletion.
+function rulesForComparison(requested, head, base, preparing) {
+  const adapters = new Set([...head.adapters, ...(base?.adapters ?? []), ...(base?.reference?.adapters ?? [])]);
+  const rules = requested.filter(rule => {
+    const support = [...adapters].map(adapter => adapter.mechanicalRuleIds?.includes(rule.id) ?? true);
+    if (support.includes(true) && support.includes(false)) {
+      throw new Error('Cannot compare adapters with different mechanical rule sets in one report.');
+    }
+    return !support.includes(false);
+  });
+  if (preparing) {
+    const required = Object.keys(RULE_CATALOG);
+    const ids = new Set(rules.map(rule => rule.id));
+    if (rules.length !== required.length || required.some(id => !ids.has(id))) {
+      throw new Error('Review preparation requires the full mechanical rule set. Use a mechanical check for partial coverage.');
+    }
+  }
+  return rules;
+}
+
 function coverageStatus({ head, base, scope, registry, rules }) {
   const inTarget = file => file.startsWith(scope.targetPrefix);
   const omissions = [
@@ -265,6 +287,7 @@ async function analyzePair({ head, base, scope, registry, headTime, baseEvaluate
     }
   }
   if (reusedBaseAnalysis) {
+    head.adapters = base.adapters;
     head.ir = base.ir;
     head.lines = new Map();
     head.omissions.push(...base.omissions.filter(item => item.stage === 'project'));
@@ -276,7 +299,7 @@ async function analyzePair({ head, base, scope, registry, headTime, baseEvaluate
 
 export async function runSolidCheck({
   repoRoot, diffSpec = null, scanAll = false, configPath = null, compilerInputsPath, failOnOverride,
-  includePrepareContext = false, fullSource = false, prepareContextRequest, registry, rules, evaluatedAt, baseEvaluatedAt,
+  includePrepareContext = false, fullSource = false, prepareContextRequest, registry, rules: requestedRules, evaluatedAt, baseEvaluatedAt,
   prepareContextBuilder = buildPrepareContext, reuseIdenticalSnapshots = false,
 }) {
   if (prepareContextRequest !== undefined && !includePrepareContext) {
@@ -299,6 +322,7 @@ export async function runSolidCheck({
   const headTime = evaluatedAt ?? new Date();
   policyAt(head, headTime);
   const reusedBaseAnalysis = await analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots });
+  const rules = rulesForComparison(requestedRules, head, base, includePrepareContext);
   const { coverage, analysisStatus, unsupported } = coverageStatus({ head, base, scope, registry, rules });
   const { items, resolved, policyImpacts } = compareSnapshots({
     head, base, scope, rules, registry, complete: analysisStatus === 'complete',

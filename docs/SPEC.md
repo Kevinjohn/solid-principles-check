@@ -41,6 +41,8 @@ The [checklist](../skills/solid-pr-review/checklist.json) owns the criteria and 
 
 The [JS/TS adapter](../src/adapters/ts-js/index.mjs) declares its extensions and mechanical rule IDs. It provides file classification, module identity, project inputs and compiler evidence. Shared rules consume that evidence. The [default profile](../src/profiles/default.mjs) selects the published configuration defaults and rule explanations without loading the compiler. Only JS/TS is supported. An unsupported file does not gain coverage from the shared checklist.
 
+For custom registries, only adapters that analyse source in the comparison determine which mechanical checks run. The report describes one set of checks, so the checker rejects a comparison when active adapters support different sets. A restricted set can be used for mechanical checks alone. Review preparation requires the full catalogue so that every check is either evaluated or explicitly disabled by repository policy.
+
 ## Applicability
 
 The [rule reference](RULES.md) describes the mechanical catalog. A source extension makes a file eligible for analysis, and each rule needs specific evidence.

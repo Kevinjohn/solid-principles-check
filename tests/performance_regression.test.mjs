@@ -67,7 +67,7 @@ test('reported duration includes an injected preparation delay', async (t) => {
   git('commit', '-qm', 'fixture');
   const options = {
     repoRoot: root, scanAll: true, includePrepareContext: true,
-    registry: { canAnalyzeFile: () => false }, rules: [],
+    registry: { canAnalyzeFile: () => false }, rules: DEFAULT_RULES,
   };
   let preparationDuration = 0;
   const delayed = await runSolidCheck({

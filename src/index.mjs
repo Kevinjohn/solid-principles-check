@@ -12,17 +12,31 @@ export function createDefaultRegistry() {
   return new AdapterRegistry().register(tsJsAdapter);
 }
 
-function defaultRulesFor(registry) {
+// Older integrations forward the registry methods or just the original
+// adapter fields. Keep the JS/TS project and file evidence they used to get.
+function registryForCheck(registry) {
+  if (!registry) return createDefaultRegistry();
   const adapters = registry.listAdapters?.() ?? [];
-  // Registries predating capability declarations retain the full default set.
-  if (!adapters.length || adapters.some(adapter => !adapter.mechanicalRuleIds)) return DEFAULT_RULES;
-  const supported = new Set(adapters.flatMap(adapter => adapter.mechanicalRuleIds));
-  return DEFAULT_RULES.filter(rule => supported.has(rule.id));
+  const project = registry.project ?? adapters.find(adapter => adapter.project)?.project ?? tsJsAdapter.project;
+  const legacy = new Map();
+  return {
+    project,
+    canAnalyzeFile: file => registry.canAnalyzeFile(file),
+    resolveForFile(file) {
+      const adapter = registry.resolveForFile(file);
+      if (adapter.paths || adapter.id !== tsJsAdapter.id) return adapter;
+      // Snapshot analysis groups files by adapter identity.
+      if (!legacy.has(adapter)) {
+        legacy.set(adapter, { ...adapter, paths: tsJsAdapter.paths, analyze: adapter.analyze.bind(adapter) });
+      }
+      return legacy.get(adapter);
+    },
+  };
 }
 
 export async function checkSolid(options = {}) {
-  const registry = options.registry ?? createDefaultRegistry();
-  const rules = options.rules ?? defaultRulesFor(registry);
+  const registry = registryForCheck(options.registry);
+  const rules = options.rules ?? DEFAULT_RULES;
   return runSolidCheck({
     repoRoot: options.repoRoot ?? process.cwd(),
     diffSpec: options.diffSpec ?? null,
