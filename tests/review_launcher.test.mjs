@@ -152,7 +152,7 @@ test('clean working tree completes and a mechanically clean working change reach
     const clean = stage(...target);
     assert.equal(clean.stage, 'complete');
     assert.equal(clean.exitCode, 0);
-    assert.deepEqual(clean.warnings, ['no-selected-worktree-changes']);
+    assert.deepEqual(clean.warnings, ['no-worktree-source-selected']);
     assert.equal(gate(project, clean.findings, 1).revisionIssue, 'non-branch-review');
     await put('price.ts', source);
     const started = stage(...target);
@@ -450,6 +450,10 @@ test('empty range, tests-only changes and unfinished assessments have different 
     review.groups[0].items[1].reason = '';
     await write(started.record, review);
     assert.deepEqual(stage('--resume', started.directory).missingFields, ['groups[0].items[1].reason']);
+    completeReview(review);
+    review.groups[0].filesRead = [];
+    await write(started.record, review);
+    assert.deepEqual(stage('--resume', started.directory).missingFields, ['groups[0].filesRead']);
   });
 });
 

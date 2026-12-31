@@ -488,3 +488,12 @@ test('rename plus recreate, duplicate-anchor deletion, and forged resolved entri
   delete forged.history.records[0].previouslyVerified;
   assert.throws(() => build(fixture({ found: false }), { previous: forged }), /Invalid previous resolution/);
 });
+
+test('legacy selection exclusions preserve history evidence, required omissions still limit it', () => {
+  const omission = { file, side: 'base', stage: 'selection', reason: 'ignored-by-policy' };
+  for (const required of [undefined, false, true]) {
+    const report = build(fixture({ omissions: [{ ...omission, required }] }));
+    const record = report.history.records[0];
+    assert.equal(Boolean(report.history.sources[record.evidenceHash]), required !== true);
+  }
+});

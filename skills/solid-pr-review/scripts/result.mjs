@@ -166,7 +166,7 @@ export function markdown(report) {
     report.status + ' (' + report.mode + '). ' + evidenceNote, '',
     ...comparisonWarnings(report.diff, report.mode).flatMap(code => [code === 'empty-commit-range'
       ? 'Warning — effective base and head are identical. Check the requested range and comparison operator.'
-      : 'Warning — no working-tree changes selected. Use a branch comparison to review committed work.', '']),
+      : 'Warning — no production source selected for working-tree review. Use a branch comparison to review committed work.', '']),
     'This review: ' + summary.verified + ' verified, ' + summary.disproved + ' disproved, ' + summary.pending +
       ' pending, ' + summary.unclear + ' unclear' +
       (carriedVerifiedCount || carriedPendingCount

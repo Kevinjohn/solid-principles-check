@@ -170,6 +170,6 @@ Keep the run directory private and outside the project. Its digests detect chang
 
 ### Review diagnostics
 
-The launcher and gate include `requestedBase`, `requestedHead`, `comparison`, `effectiveBase` and `warnings`. The gate also returns `reviewedHead`, `previousReportSupplied` and a nullable `revisionIssue` explaining `stale-or-out-of-scope`. History supplied says nothing about whether that history was expected. An `empty-commit-range` has identical effective endpoints. `no-selected-worktree-changes` describes selection after filtering, which can exclude files. Neither warning changes readiness. A skipped review can cover a non-empty tests-only change.
+The launcher and gate include `requestedBase`, `requestedHead`, `comparison`, `effectiveBase` and `warnings`. The gate also returns `reviewedHead`, `previousReportSupplied` and a nullable `revisionIssue` explaining `stale-or-out-of-scope`. History supplied says nothing about whether that history was expected. An `empty-commit-range` has identical effective endpoints. `no-worktree-source-selected` describes selection after filtering, which can exclude files. Neither warning changes readiness. A skipped review can cover a non-empty tests-only change.
 
 Policy exclusions at selection are informational, including in older bundles. Missing required imports remain limiting. Resume and validate completed runs with their original pinned checker because regenerated report text must match exactly. A new review can import a compatible older bundle.

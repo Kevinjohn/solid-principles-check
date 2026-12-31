@@ -6,7 +6,7 @@ export function limitsCoverage(item) {
 
 export function comparisonWarnings(diff, mode) {
   if (diff?.headCommit && diff.headCommit === diff.baseCommit) return ['empty-commit-range'];
-  if (diff?.comparison === 'worktree' && mode === 'skip-clean') return ['no-selected-worktree-changes'];
+  if (diff?.comparison === 'worktree' && mode === 'skip-clean') return ['no-worktree-source-selected'];
   return [];
 }
 
@@ -31,7 +31,7 @@ export function missingReviewFields(groups) {
     ...groups.flatMap((group, i) => {
       const prefix = 'groups[' + i + ']';
       const missing = blankFields(group.items, ['status', 'reason'], prefix + '.items');
-      if (!group.filesRead?.length) missing.push(prefix + '.filesRead');
+      if (Array.isArray(group.filesRead) && !group.filesRead.length) missing.push(prefix + '.filesRead');
       return missing;
     }),
   ];

@@ -337,10 +337,8 @@ function advance(directory, initial) {
         Array.isArray(group.items) && group.items.every(item => item && typeof item === 'object' && !Array.isArray(item))),
     'Malformed review.json record.');
     requireThat(review.generation === scope.generation, 'Stale review generation');
-    if (scope.groups.length && (initial || review.groups.some(group =>
-      group.reviewer === '' || group.items.some(item => item.status === '' || item.reason === '')))) {
-      return { ...reviewing, missingFields: missingReviewFields(review.groups) };
-    }
+    const missingFields = missingReviewFields(review.groups);
+    if (scope.groups.length && (initial || missingFields.length)) return { ...reviewing, missingFields };
     const launcherResolutionHash = session.previousReportHash ? digest(read(file('resolutions.json'))) : undefined;
     run(['queue', ...args], {
       launcherResolutionHash,
