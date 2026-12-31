@@ -77,7 +77,7 @@ test('filesRead is required even when the reviewer reports no findings', async (
     for (const paths of [undefined, [], ['a.js'], ['a.js', 'b.js', 'a.js'], ['a.js', 'b.js', 'other.js']]) {
       group.filesRead = paths;
       await write(file, review);
-      rejected('queue', /filesRead/);
+      rejected('queue', paths?.length === 1 ? /groups\[0\].*filesRead.*files\[1\]/ : /filesRead/);
     }
     group.filesRead = [...group.files];
     await write(file, review);

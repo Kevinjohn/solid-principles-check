@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util';
 import { run } from './report.mjs';
 import { checkReview } from './review.mjs';
 import { digest, isCommit, loadScope, requireThat } from './scope.mjs';
-import { comparisonDetails, blankFields, missingReviewFields } from './diagnostics.mjs';
+import { limitsCoverage, comparisonDetails, blankFields, missingReviewFields } from './diagnostics.mjs';
 import { reviewIdentity, checkContinuity } from './continuity.mjs';
 import { previousEntries } from './history.mjs';
 
@@ -159,6 +159,42 @@ function renderAnchorTag(entry, line) {
   return tags.length ? ` [${tags.join('/')}]` : '';
 }
 
+function scopeSummary(bundle, context) {
+  const { requestedBase, comparison, effectiveBase, requestedHead } = comparisonDetails(bundle.diff, context.recommendedReviewMode);
+  const lines = [
+    '- Scope: ' + JSON.stringify({ target: bundle.targetPrefix || '.', comparison: comparison ?? 'inventory',
+      requestedBase, effectiveBase, requestedHead, head: bundle.diff?.headCommit ?? null }),
+    '- Policy: ' + JSON.stringify({ failOn: bundle.failOn, hasLayerPolicy: bundle.reviewPolicy.hasLayerPolicy,
+      disabledRuleIds: bundle.disabledRuleIds, departures: bundle.reviewPolicy.departures?.length ?? 0,
+      inlineIgnoreFiles: Object.keys(bundle.reviewPolicy.inlineIgnores ?? {}).length }),
+    '- Omitted supporting files: ' + (context.omittedSupportingFiles ?? 0),
+  ];
+  for (const [label, data] of [
+    ['Unsupported code', bundle.coverage.unsupportedCodeFiles], ['Omitted files', context.omittedFiles],
+    ['Renames', context.renamedFiles], ['Runtime binding changes', context.runtimeBindingChanges],
+  ]) {
+    if (data && Object.keys(data).length) lines.push('- ' + label + ': ' + JSON.stringify(data));
+  }
+  return lines;
+}
+
+function appendBaseHunks(lines, entry) {
+  if (!entry.baseHunks) {
+    if (entry.sourceKind === 'changed' && !entry.changeRanges?.length && !entry.deletionRanges?.length) {
+      lines.push('No line diff supplied for this file.', '');
+    }
+    return;
+  }
+  lines.push('Removed base text for comparison only. Never cite BASE lines.');
+  for (const { baseStart, headStart, headCount, lines: removed } of entry.baseHunks.hunks) {
+    lines.push(headCount ? 'Replaced by head ' + headStart + '–' + (headStart + headCount - 1)
+      : 'Deleted after ' + headStart + ' surviving head lines');
+    removed.forEach((text, i) => lines.push('BASE ' + (baseStart + i) + ': ' + text));
+  }
+  if (entry.baseHunks.omitted) lines.push('Base hunks omitted or unavailable: ' + entry.baseHunks.omitted);
+  lines.push('', 'Head source');
+}
+
 function writeReadableContext(directory, scope) {
   const { bundle, context, groups } = scope;
   const lines = [
@@ -166,6 +202,7 @@ function writeReadableContext(directory, scope) {
     '',
     `- Evidence mode: ${context.evidenceMode ?? 'bounded'} | Recommended mode: ${context.recommendedReviewMode}`,
     `- Mechanical status: ${bundle.analysisStatus} (exit ${bundle.exitCode})`,
+    ...scopeSummary(bundle, context),
     `- Groups (${groups.length}): ${groups.map(g => `${g.name} (${g.files.length} files)`).join(', ') || 'none'}`,
     '',
   ];
@@ -177,7 +214,7 @@ function writeReadableContext(directory, scope) {
     }
     lines.push('');
   }
-  const reqOmissions = (bundle.coverage?.omissions ?? []).filter(o => o.required);
+  const reqOmissions = (bundle.coverage?.omissions ?? []).filter(limitsCoverage);
   if (reqOmissions.length) {
     lines.push(`## Required coverage omissions (${reqOmissions.length})`, '');
     for (const o of reqOmissions) {
@@ -194,6 +231,7 @@ function writeReadableContext(directory, scope) {
       const entry = context.changedContext[file];
       if (!entry) continue;
       lines.push(`### ${file} (${entry.sourceKind}, omittedLines=${entry.omittedLines})`, '');
+      appendBaseHunks(lines, entry);
       for (const row of entry.sourceLines) {
         lines.push(`${row.line}${renderAnchorTag(entry, row.line)}: ${row.text}`);
       }
@@ -215,7 +253,7 @@ function writeReadableContext(directory, scope) {
   if (addFiles.length) {
     const totalSupportLines = addFiles.reduce((sum, f) => sum + additional[f].sourceLines.length, 0);
     lines.push(`## Supporting context (${addFiles.length} files, ${totalSupportLines} lines)`, '');
-    if (totalSupportLines <= 1500) {
+    if (totalSupportLines <= 300) {
       for (const file of addFiles) {
         lines.push(`### ${file} (supporting)`, '');
         for (const row of additional[file].sourceLines) lines.push(`${row.line}: ${row.text}`);

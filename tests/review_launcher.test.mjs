@@ -318,7 +318,8 @@ test('branch uses the default base even when the feature is already pushed, then
     await write(confirmation, form);
     const badResume = invoke('--resume', next.directory);
     assert.equal(badResume.status, 2);
-    assert.match(badResume.stderr, /Resolution needs/);
+    assert.match(badResume.stderr, /resolutions\[0\].*Resolution needs an exact first citation/);
+    assert.doesNotMatch(badResume.stderr, /not the actual line/);
     assert.equal(await fs.stat(path.join(next.directory, 'verify.json')).catch(() => null), null);
     form.resolutions.length = 0;
     const resolution = { key: prior.findings[0].key, reviewer: 'reviewer', reason: 'The result uses the local parameter.',
@@ -628,5 +629,128 @@ test('documented gate commands resolve a linked skill for both history modes', {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(JSON.parse(result.stdout).ready, true);
     }
+  });
+});
+
+test('identical heads distinguish a lost contract from existing behaviour without making base text citable', async () => {
+  await fixture(async ({ put, git, stage, invoke }) => {
+    const file = 'store.ts';
+    const code = line => 'export function get(key, tx) {\n' + line + '\n}\n';
+    const lost = '  return tx.read(key)';
+    const old = '  return globalStore.read(key)';
+    const head = old + ';';
+    for (const line of [lost, old, head]) {
+      await put(file, code(line));
+      git('add', '.');
+      git('commit', '-qm', 'snapshot');
+    }
+    const start = (...args) => stage('--checker', checker, '--diff', 'HEAD~2..HEAD', ...args);
+    const first = start();
+    const second = stage('--checker', checker, '--diff', 'HEAD~1..HEAD');
+    const bundle = s => read(path.join(s.directory, 'bundle.json'));
+    const context = (await bundle(first)).prepareContext;
+    assert.deepEqual(context.changedContext[file].sourceLines, (await bundle(second)).prepareContext.changedContext[file].sourceLines);
+    const md = await fs.readFile(first.context, 'utf8');
+    assert.ok(md.includes('BASE 2: ' + lost) && md.includes('2 [CHG]: ' + head));
+    assert.ok(md.includes(first.base) && md.includes(first.head) && md.includes('disabledRuleIds'));
+    assert.ok((await fs.readFile(second.context, 'utf8')).includes('BASE 2: ' + old));
+    const bounded = start('--bounded');
+    const limited = await bundle(bounded);
+    assert.ok(!JSON.stringify(limited).includes(lost));
+    assert.equal(limited.prepareContext.changedContext[file].baseHunks, undefined);
+    assert.doesNotMatch(await fs.readFile(bounded.context, 'utf8'), /BASE 2/);
+    limited.prepareContext.changedContext[file].baseHunks = context.changedContext[file].baseHunks;
+    const invalid = path.join(first.directory, 'invalid.json');
+    await write(invalid, limited);
+    assert.match(invoke('--checker', checker, '--bundle', invalid).stderr, /Invalid base hunks/);
+
+    const review = await read(first.record);
+    completeReview(review);
+    const item = review.groups[0].items.find(i => i.id === 'SOLID-L03');
+    const citations = [{ file, line: 2, text: lost }];
+    Object.assign(item, { status: 'fail', candidates: [{ citations, harm: 'Lost isolation', correction: 'Use tx' }] });
+    for (const index of [0, 1]) {
+      await write(first.record, review);
+      const rejected = invoke('--resume', first.directory);
+      assert.equal(rejected.status, 2);
+      assert.ok(rejected.stderr.includes('groups[0]') && rejected.stderr.includes('SOLID-L03 candidates[0].citations[' + index + ']'));
+      assert.match(rejected.stderr, /Copy line 2 including indentation/);
+      assert.ok(!rejected.stderr.includes(lost) && !rejected.stderr.includes(head));
+      citations.unshift({ file, line: 2, text: head });
+    }
+    citations.splice(1);
+    await write(first.record, review);
+    assert.equal(stage('--resume', first.directory).stage, 'verify');
+  });
+});
+
+test('full local comparisons restrict base hunks by path, source, size and mode, and index large support', async () => {
+  await fixture(async ({ put, git, stage }) => {
+    const start = (...args) => stage('--checker', checker, ...args);
+    const helpers = "import { help } from './helper.js';\nexport function use() {\n";
+    const tail = '  return help();\n}\n';
+    await put('src/file.ts', helpers + '  audit();\n' + tail);
+    await put('src/helper.ts', '// supporting-only\n'.repeat(310) + 'export function help() {}\n');
+    await put('src/big.ts', ('// ' + 'private'.repeat(20) + '\n').repeat(360) + 'export const n = 1;\n// smaller\n');
+    await put('.gitattributes', 'src/opaque.ts -diff\n');
+    await put('src/opaque.ts', 'export const opaque = 1;\n');
+    await put('src/secret.ts', '// @generated\nexport const hidden = 7;\n');
+    await put('outside.ts', 'export const outside = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    await put('src/file.ts', helpers + tail);
+    const work = start();
+    assert.match(await fs.readFile(work.context, 'utf8'), /Deleted after 2 surviving head lines\nBASE 3:   audit/);
+    git('mv', 'src/file.ts', 'src/moved.ts');
+    await put('src/big.ts', 'export const n = 1;\n');
+    await put('src/opaque.ts', 'export const opaque = 2;\n');
+    await put('src/secret.ts', 'export const visible = 1;\n');
+    await put('outside.ts', 'export const outside = 2;\n');
+    git('add', '.');
+    git('commit', '-qm', 'rename and remove');
+    const branch = start('--target', 'src', '--diff', 'HEAD~1..HEAD');
+    const md = await fs.readFile(branch.context, 'utf8');
+    assert.match(md, /Renames: .*moved.ts.*file.ts/);
+    assert.match(md, /BASE 3:   audit/);
+    assert.doesNotMatch(md, /privateprivate|hidden = 7|outside = 1|supporting-only/);
+    assert.match(md, /Base hunks omitted or unavailable: 1/);
+    assert.match(md, /BASE 362: \/\/ smaller/);
+    assert.match(md, /opaque.ts \(changed, omittedLines=0\)\n\nNo line diff supplied/);
+    assert.match(md, /src\/helper.ts.*311 lines/);
+    assert.match(await fs.readFile(branch.supporting, 'utf8'), /supporting-only/);
+    const entries = (await read(path.join(branch.directory, 'bundle.json'))).prepareContext.changedContext;
+    assert.equal(entries['src/big.ts'].baseHunks.omitted, 1);
+    assert.equal(entries['src/secret.ts'].baseHunks.omitted, 1);
+    assert.equal(entries['src/moved.ts'].baseHunks.hunks[0].baseStart, 3);
+    assert.doesNotMatch(await fs.readFile(start('--all').context, 'utf8'), /BASE 3/);
+  });
+});
+
+test('base hunks respect the aggregate cap and both snapshots’ ignore policies on renames', async () => {
+  await fixture(async ({ put, git, stage }) => {
+    const paths = Array.from({ length: 6 }, (_, i) => 'file' + i + '.ts');
+    for (const file of paths) await put(file, ('// ' + 'a'.repeat(150) + '\n').repeat(300) + 'export const a = 1;\n');
+    const common = 'export const unchanged = "kept to identify this rename in git";\n';
+    for (const name of ['first', 'second']) await put(name + '.ts', common + '// private-' + name + '\n');
+    await put('solid.config.json', '{"ignore":["first.ts"]}');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    for (const file of paths) await put(file, 'export const a = 2;\n');
+    for (const name of ['first', 'second']) {
+      git('mv', name + '.ts', 'new-' + name + '.ts');
+      await put('new-' + name + '.ts', common + '// public-' + name + '\n');
+    }
+    await put('solid.config.json', '{"ignore":["second.ts"]}');
+    git('add', '.');
+    git('commit', '-qm', 'rename');
+    const state = stage('--checker', checker, '--diff', 'HEAD~1..HEAD');
+    const { changedContext } = (await read(path.join(state.directory, 'bundle.json'))).prepareContext;
+    assert.equal(paths.reduce((n, file) => n + changedContext[file].baseHunks.omitted, 0), 1);
+    for (const name of ['first', 'second']) {
+      const entry = changedContext['new-' + name + '.ts'];
+      assert.equal(entry.renamedFrom, name + '.ts');
+      assert.deepEqual(entry.baseHunks, { hunks: [], omitted: 1 });
+    }
+    assert.doesNotMatch(await fs.readFile(state.context, 'utf8'), /private-first|private-second/);
   });
 });

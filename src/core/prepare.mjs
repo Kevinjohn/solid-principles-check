@@ -334,7 +334,36 @@ function buildDeletedContext(deletedFiles, targetPrefix, baseSources, registry) 
   return { deletedContext: count ? deletedContext : undefined, skippedEmptyOrGenerated };
 }
 
-export function buildPrepareContext({ registry, scope, headIR, headSources, baseSources, unsupportedChangedFiles, findings = [], analysisStatus,
+// Base text explains what changed. Keep it out of every citable source map.
+function addBaseHunks(changedContext, scope, registry, baseSources, baseFiles, baseUnderHeadPolicy) {
+  let remaining = 250_000;
+  for (const [file, entry] of Object.entries(changedContext)) {
+    const ranges = scope.baseRangesByFile?.get(file);
+    if (entry.sourceKind !== 'changed' || !ranges?.length) continue;
+    const prior = entry.renamedFrom ?? file;
+    const text = baseSources?.get(prior);
+    const available = prior.startsWith(scope.targetPrefix) && baseFiles?.has(prior) &&
+      (!baseUnderHeadPolicy || baseUnderHeadPolicy.has(prior)) && reviewableSource(prior, registry) &&
+      typeof text === 'string' && !registry.resolveForFile(prior).paths?.isGenerated?.(text);
+    const source = available && remaining ? text.split(/\r?\n/) : [];
+    const hunks = [];
+    let budget = Math.min(50_000, remaining);
+    for (const { baseStart, oldCount, headStart, headCount } of ranges) {
+      if (!source.length || !budget) break;
+      const lines = source.slice(baseStart - 1, baseStart - 1 + oldCount);
+      if (lines.length !== oldCount) continue;
+      const hunk = { baseStart, headStart, headCount, lines };
+      const size = Buffer.byteLength(JSON.stringify(hunk));
+      if (size > budget) continue;
+      hunks.push(hunk);
+      budget -= size;
+      remaining -= size;
+    }
+    entry.baseHunks = { hunks, omitted: ranges.length - hunks.length };
+  }
+}
+
+export function buildPrepareContext({ registry, scope, headIR, headSources, baseSources, baseFiles, baseUnderHeadPolicy, unsupportedChangedFiles, findings = [], analysisStatus,
   policy, compilerInputs, contextRequest, runtimeBindingChanges = [], fullSource = false }) {
   const { nonCodeChangedFiles, unsupportedCodeFiles } = partitionUnsupportedFiles(unsupportedChangedFiles);
   const changed = new Set(scope.mode === 'all' ? scope.allFiles : scope.changedFiles);
@@ -386,6 +415,9 @@ export function buildPrepareContext({ registry, scope, headIR, headSources, base
     const suppliedLines = new Set(excerpt.sourceLines.map(item => item.line));
     const bindingLines = (bindingsByFile.get(file) ?? []).filter(line => suppliedLines.has(line));
     changedContext[file] = buildFileContextEntry(file, ir, scope, excerpt, bindingLines, fullSource);
+  }
+  if (fullSource && scope.baseRangesByFile?.size) {
+    addBaseHunks(changedContext, scope, registry, baseSources, baseFiles, baseUnderHeadPolicy);
   }
   const contextPaths = Object.keys(changedContext);
   const affected = contextPaths.filter(file => changedContext[file].sourceKind === 'affected');
