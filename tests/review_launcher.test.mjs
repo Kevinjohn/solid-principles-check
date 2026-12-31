@@ -62,8 +62,8 @@ function completeReview(review) {
 
 const source = 'export function quote(amount: number) {\n  const gateway = new Gateway();\n  return gateway.quote(amount);\n}\n';
 
-function gate(project, findings, expectedExit) {
-  const result = spawnSync(process.execPath, [cli, 'gate', '--review', findings], { cwd: project, encoding: 'utf8' });
+function gate(project, findings, expectedExit, ...args) {
+  const result = spawnSync(process.execPath, [cli, 'gate', '--review', findings, ...args], { cwd: project, encoding: 'utf8' });
   assert.equal(result.status, expectedExit, result.stderr + result.stdout);
   const output = JSON.parse(result.stdout);
   assert.equal(output.exitCode, expectedExit);
@@ -100,6 +100,7 @@ test('gate requires a complete, unchanged review of the current branch and effec
     assert.equal(result.reviewedHead, git('rev-parse', 'HEAD'));
     assert.deepEqual(result.reasons, []);
     const base = git('rev-parse', 'main');
+    gate(project, findings, 0, '--expected-base', base, '--expected-head', result.reviewedHead);
     git('branch', '-f', 'main', 'HEAD');
     assert.equal(gate(project, findings, 1).revisionIssue, 'base-changed');
     git('branch', '-f', 'main', base);
@@ -464,4 +465,53 @@ test('only informational policy exclusions are exempt from coverage limits', asy
   assert.equal(limitsCoverage({ ...legacy, required: true }), true);
   assert.equal(limitsCoverage({ ...legacy, stage: 'resolution' }), true);
   assert.equal(limitsCoverage({ reason: 'unresolved-local-import', required: true }), true);
+});
+
+test('independent PR tips block a partial review and self-comparison while accepting equivalent comparisons', async () => {
+  await fixture(async ({ project, git, put, stage }) => {
+    git('switch', '-qc', 'feature');
+    const base = git('rev-parse', 'HEAD');
+    await put('production.js', 'export const answer = 42;');
+    git('add', '.');
+    git('commit', '-qm', 'production change');
+    const middle = git('rev-parse', 'HEAD');
+    await put('entry.test.js', 'export const test = 1;');
+    git('add', '.');
+    git('commit', '-qm', 'tests');
+    const head = git('rev-parse', 'HEAD');
+    const pair = (a, b) => ['--expected-base', a, '--expected-head', b];
+    for (const diff of ['HEAD...HEAD', 'HEAD^...HEAD']) {
+      const { findings } = stage('--diff', diff, '--checker', checker);
+      gate(project, findings, 0);
+      assert.equal(gate(project, findings, 1, ...pair(base, head)).revisionIssue, 'unexpected-base');
+    }
+    const { findings } = stage('--diff', middle + '..HEAD', '--checker', checker);
+    gate(project, findings, 0, ...pair(middle, head));
+    assert.equal(gate(project, findings, 1, ...pair(middle, middle)).revisionIssue, 'unexpected-head');
+    gate(project, findings, 2, '--expected-base', base);
+    gate(project, findings, 2, '--expected-head', head);
+    gate(project, findings, 2, '--expected-base', base, ...pair(middle, head));
+    gate(project, findings, 2, ...pair('HEAD^', head));
+    gate(project, findings, 2, ...pair('f'.repeat(40), head));
+    const otherTip = git('commit-tree', 'HEAD^{tree}', '-p', middle, '-m', 'another base tip');
+    gate(project, findings, 0, ...pair(otherTip, head));
+  });
+});
+
+test('expected PR comparison needs complete history and one merge base', async () => {
+  await fixture(async ({ project, git, stage }) => {
+    const commit = (name, ...parents) => git('commit-tree', 'HEAD^{tree}',
+      ...parents.flatMap(parent => ['-p', parent]), '-m', name);
+    const a = commit('a', 'HEAD');
+    const b = commit('b', 'HEAD');
+    const base = commit('base', a, b);
+    const head = commit('head', b, a);
+    git('switch', '-q', '--detach', head);
+    const { findings } = stage('--diff', a + '..HEAD', '--checker', checker);
+    gate(project, findings, 0, '--expected-base', a, '--expected-head', head);
+    gate(project, findings, 2, '--expected-base', base, '--expected-head', head);
+    await fs.writeFile(path.join(project, '.git/shallow'), b + '\n');
+    gate(project, findings, 2, '--expected-base', a, '--expected-head', head);
+    gate(project, findings, 0);
+  });
 });

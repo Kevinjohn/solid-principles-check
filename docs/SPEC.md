@@ -155,6 +155,8 @@ The gate covers committed branch changes only. Use a full repository `--branch` 
 | 1 | `blocked` | Stale or inapplicable scope, incomplete coverage (including unsupported code), mechanical threshold breach, verified findings without approval, pending decisions, unclear assessments or carried open findings. |
 | 2 | `error` | Missing, invalid or inconsistent run, or unavailable Git comparison. |
 
+For promotion, pass `--expected-base BASE_SHA --expected-head HEAD_SHA` together from fresh, trusted PR metadata. Use full lowercase commit IDs. The gate checks the reviewed and checked-out head, then computes the unique merge base of those expected tips independently. A different effective base or head blocks readiness. Shallow checkouts, missing history or multiple merge bases prevent validation. Equivalent comparisons are accepted, including two-dot comparisons from the correct merge base. This verifies the effective comparison, not which branch name produced it. Without these options the gate checks only the recorded comparison.
+
 Read `reasons` for blockers. A successful preparation or `stage: complete` alone does not confer readiness. Run the gate again immediately before promotion and use the returned `reviewedHead` to identify the commit. For rechecks, pass the previous result to the launcher with `--previous` so open findings carry forward.
 
 ### Review continuity
