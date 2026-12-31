@@ -113,8 +113,8 @@
     "title": "Excessive parameter or context coupling",
     "criterion": "A narrow operation requires callers to construct unrelated capabilities.",
     "appliesWhen": "The parameter contract and actual reads or forwarding are supplied.",
-    "evidence": "Identify unused capabilities and the burden on real callers.",
-    "exclusions": "Whole-value use, fixed boundary signatures and forwarding can be appropriate."
+    "evidence": "Cite required members the operation neither reads nor forwards. Show the burden on an existing caller or give an otherwise valid minimal call rejected by the declared type. A focused test that must invent an unrelated value is sufficient, even if existing callers already have the full object.",
+    "exclusions": "Exclude fixed boundary signatures, intentional forwarding and requirements justified by whole-value invariants."
   },
   {
     "id": "SOLID-I03",
