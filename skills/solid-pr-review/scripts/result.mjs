@@ -1,4 +1,5 @@
 import { digest, mechanical } from './scope.mjs';
+import { limitsCoverage, comparisonWarnings } from './diagnostics.mjs';
 import { reconcile } from './history.mjs';
 
 function observations(bundle) {
@@ -69,7 +70,7 @@ export function assemble(scope, review, reviewHash, decisions, options = {}) {
   report.summary.carriedPending = openCarriedPending;
   report.summary.carriedVerified = openCarriedVerified;
   if (review.groups.length > 0) {
-    const limitingOmissions = omissions.filter(item => item.required !== false);
+    const limitingOmissions = omissions.filter(limitsCoverage);
     const cleanComplete = bundle.analysisStatus === 'complete' && !limitingOmissions.length &&
       !summary.pending && !summary.unclear && !openCarriedPending && !openCarriedVerified;
     report.status = cleanComplete
@@ -163,6 +164,9 @@ export function markdown(report) {
   const lines = ['# SOLID advisory review', '',
     'Checker ' + codeSpan(report.checkerCommit) + '. Generation ' + codeSpan(report.generation) + '.', '',
     report.status + ' (' + report.mode + '). ' + evidenceNote, '',
+    ...comparisonWarnings(report.diff, report.mode).flatMap(code => [code === 'empty-commit-range'
+      ? 'Warning — effective base and head are identical. Check the requested range and comparison operator.'
+      : 'Warning — no production source selected for working-tree review. Use a branch comparison to review committed work.', '']),
     'This review: ' + summary.verified + ' verified, ' + summary.disproved + ' disproved, ' + summary.pending +
       ' pending, ' + summary.unclear + ' unclear' +
       (carriedVerifiedCount || carriedPendingCount
@@ -187,6 +191,7 @@ export function markdown(report) {
     lines.push('');
   }
   lines.push('## Review history', '',
+    report.history.previousReportHash === null ? 'No earlier report supplied.' :
     `${carriedVerifiedCount} verified and ${carriedPendingCount} pending carried from earlier reviews.`, '');
   for (const entry of report.history.records) {
     lines.push('- ' + entry.state + ' ' + entry.ruleId + ' ' + codeSpan(`${entry.file}:${entry.line}`) +
@@ -200,8 +205,8 @@ export function markdown(report) {
   }
   if (!report.history.records.length) lines.push('No open advisory findings or new resolutions.');
   lines.push('');
-  const limiting = report.omissions.filter(item => item.required !== false);
-  const informational = report.omissions.filter(item => item.required === false);
+  const limiting = report.omissions.filter(limitsCoverage);
+  const informational = report.omissions.filter(item => !limitsCoverage(item));
   lines.push('## Coverage', '', report.omissions.length + ' omissions or limits (' + limiting.length +
     ' limiting, ' + informational.length + ' informational). See [full records](findings.json).', '');
   for (const omission of limiting) {

@@ -46,7 +46,7 @@ If supplied changes show recurring coordinated edits, centralize the variation b
 
 ### SOLID-O02
 
-Several consumers switch on `shape.kind` to implement the same behavior already represented by a shared shape contract. A finite data decoder may appropriately switch on tags.
+Several consumers switch on `shape.kind` to implement the same behavior already represented by a shared shape contract. For example, callers calculate area by switching despite a shared `area()` operation. Without a shared operation, check O01 only if an actual extension required coordinated edits. An exhaustive finite data decoder alone demonstrates neither problem.
 
 Move the varying operation to the shared contract when independent implementations own the behavior. Exercise existing variants and check that adding one no longer requires repeated consumer edits.
 

@@ -167,3 +167,9 @@ The [skill launcher](../skills/solid-pr-review/SKILL.md) coordinates private rev
 - For existing integrations, `node report.mjs init|queue|build BUNDLE CHECKER_SHA RUN_DIRECTORY [DEPARTURES]` still works. Only `build` accepts a final `--previous FILE`. The launcher prepares `resolutions.json` automatically and validates and binds it before queueing verification. Restore a missing or changed record before resuming or start a new review. Manual integrations can supply this file with the current generation, `previousReportHash` (use `digest` from `scripts/scope.mjs` on the parsed previous report, which sorts object keys recursively before hashing the serialized JSON with SHA-256) and a `resolutions` array as shown in the skill.
 
 Keep the run directory private and outside the project. Its digests detect changed records against trusted inputs. They cannot authenticate the people, checkout, preparation or reports. Treat an interrupted review as unfinished. Resume with the same trusted version, or start a fresh run if the inputs have changed.
+
+### Review diagnostics
+
+The launcher and gate include `requestedBase`, `requestedHead`, `comparison`, `effectiveBase` and `warnings`. The gate also returns `reviewedHead`, `previousReportSupplied` and a nullable `revisionIssue` explaining `stale-or-out-of-scope`. History supplied says nothing about whether that history was expected. An `empty-commit-range` has identical effective endpoints. `no-worktree-source-selected` describes selection after filtering, which can exclude files. Neither warning changes readiness. A skipped review can cover a non-empty tests-only change.
+
+Policy exclusions at selection are informational, including in older bundles. Missing required imports remain limiting. Resume and validate completed runs with their original pinned checker because regenerated report text must match exactly. A new review can import a compatible older bundle.

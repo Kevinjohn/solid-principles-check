@@ -90,11 +90,18 @@ test('gate requires a complete, unchanged review of the current branch and effec
     assert.equal(complete.stage, 'complete');
     assert.ok((await read(findings)).omissions.some(o => o.reason === 'ignored-by-policy'));
     const result = gate(project, findings, 0);
+    assert.equal(result.previousReportSupplied, false);
+    assert.equal(result.revisionIssue, null);
+    assert.equal(result.effectiveBase, git('rev-parse', 'main'));
+    const md = await fs.readFile(complete.report, 'utf8');
+    assert.match(md, /No earlier report supplied/);
+    assert.doesNotMatch(md, /reviewed with limits/);
+    assert.match(md, /0 limiting/);
     assert.equal(result.reviewedHead, git('rev-parse', 'HEAD'));
     assert.deepEqual(result.reasons, []);
     const base = git('rev-parse', 'main');
     git('branch', '-f', 'main', 'HEAD');
-    assert.equal(gate(project, findings, 1).currentRevision, false);
+    assert.equal(gate(project, findings, 1).revisionIssue, 'base-changed');
     git('branch', '-f', 'main', base);
     await put('entry.js', 'export const version = 2;\n');
     git('commit', '-qam', 'update after review');
@@ -145,7 +152,8 @@ test('clean working tree completes and a mechanically clean working change reach
     const clean = stage(...target);
     assert.equal(clean.stage, 'complete');
     assert.equal(clean.exitCode, 0);
-    assert.equal(gate(project, clean.findings, 1).currentRevision, false);
+    assert.deepEqual(clean.warnings, ['no-worktree-source-selected']);
+    assert.equal(gate(project, clean.findings, 1).revisionIssue, 'non-branch-review');
     await put('price.ts', source);
     const started = stage(...target);
     assert.equal(started.stage, 'review');
@@ -192,6 +200,7 @@ test('branch review survives interruption and requires an independent verifier',
     await write(reviewFile, review);
     const queued = stage('--resume', started.directory);
     assert.equal(queued.stage, 'verify');
+    assert.ok(queued.missingFields.includes('decisions[0].verdict'));
     assert.deepEqual(stage('--resume', started.directory), queued);
     const verifyFile = path.join(started.directory, 'verify.json');
     const verification = await read(verifyFile);
@@ -342,6 +351,7 @@ test('branch uses the default base even when the feature is already pushed, then
     await write(original, prior);
     const final = stage('--resume', next.directory);
     assert.equal(final.stage, 'complete');
+    assert.equal(gate(project, final.findings, 1).previousReportSupplied, true);
     assert.deepEqual(gate(project, final.findings, 1).reasons, ['verified-violations']);
     const result = await read(final.findings);
     const resolved = result.history.records.find(entry => entry.key === prior.findings[0].key);
@@ -415,4 +425,43 @@ test('private review storage stays outside the whole Git project when the target
     assert.match(imported.stderr, /outside the local Git/);
     assert.deepEqual(await fs.readdir(temp), []);
   });
+});
+
+test('empty range, tests-only changes and unfinished assessments have different diagnostics', async () => {
+  await fixture(async ({ project, git, put, stage }) => {
+    await put('entry.test.js', 'export const test = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'tests only');
+    const empty = stage('--diff', 'HEAD...HEAD', '--checker', checker);
+    assert.deepEqual(empty.warnings, ['empty-commit-range']);
+    assert.match(await fs.readFile(empty.report, 'utf8'), /effective base and head are identical/);
+    assert.deepEqual(gate(project, empty.findings, 0).warnings, empty.warnings);
+    const tests = stage('--diff', 'HEAD^..HEAD', '--checker', checker);
+    assert.equal(tests.comparison, 'direct');
+    assert.equal(tests.requestedBase, 'HEAD^');
+    assert.deepEqual(tests.warnings, []);
+    assert.deepEqual(gate(project, tests.findings, 0).warnings, []);
+    await put('entry.js', 'export const price = 2;\n');
+    const started = stage('--checker', checker);
+    const blank = stage('--resume', started.directory);
+    assert.ok(blank.missingFields.includes('groups[0].reviewer'));
+    const review = await read(started.record);
+    completeReview(review);
+    review.groups[0].items[1].reason = '';
+    await write(started.record, review);
+    assert.deepEqual(stage('--resume', started.directory).missingFields, ['groups[0].items[1].reason']);
+    completeReview(review);
+    review.groups[0].filesRead = [];
+    await write(started.record, review);
+    assert.deepEqual(stage('--resume', started.directory).missingFields, ['groups[0].filesRead']);
+  });
+});
+
+test('only informational policy exclusions are exempt from coverage limits', async () => {
+  const { limitsCoverage } = await import('../skills/solid-pr-review/scripts/diagnostics.mjs');
+  const legacy = { stage: 'selection', reason: 'ignored-by-policy' };
+  assert.equal(limitsCoverage(legacy), false);
+  assert.equal(limitsCoverage({ ...legacy, required: true }), true);
+  assert.equal(limitsCoverage({ ...legacy, stage: 'resolution' }), true);
+  assert.equal(limitsCoverage({ reason: 'unresolved-local-import', required: true }), true);
 });

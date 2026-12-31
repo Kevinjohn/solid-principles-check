@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { run } from './report.mjs';
 import { checkReview } from './review.mjs';
 import { digest, isCommit, loadScope, requireThat } from './scope.mjs';
+import { comparisonDetails, blankFields, missingReviewFields } from './diagnostics.mjs';
 import { previousEntries } from './history.mjs';
 
 const root = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -318,6 +319,7 @@ function advance(directory, initial) {
   const { analysisStatus, exitCode } = scope.bundle;
   const state = { directory, analysisStatus, exitCode, mode: scope.context.recommendedReviewMode,
     evidenceMode: scope.context.evidenceMode ?? 'bounded',
+    ...comparisonDetails(scope.bundle.diff, scope.context.recommendedReviewMode),
     base: scope.bundle.diff?.baseCommit, head: scope.bundle.diff?.headCommit };
   const args = [bundle, session.pin, directory, ...departures];
   const review = read(file('review.json'));
@@ -335,10 +337,8 @@ function advance(directory, initial) {
         Array.isArray(group.items) && group.items.every(item => item && typeof item === 'object' && !Array.isArray(item))),
     'Malformed review.json record.');
     requireThat(review.generation === scope.generation, 'Stale review generation');
-    if (scope.groups.length && (initial || review.groups.some(group =>
-      group.reviewer === '' || group.items.some(item => item.status === '' || item.reason === '')))) {
-      return reviewing;
-    }
+    const missingFields = missingReviewFields(review.groups);
+    if (scope.groups.length && (initial || missingFields.length)) return { ...reviewing, missingFields };
     const launcherResolutionHash = session.previousReportHash ? digest(read(file('resolutions.json'))) : undefined;
     run(['queue', ...args], {
       launcherResolutionHash,
@@ -357,7 +357,8 @@ function advance(directory, initial) {
     if (verification.resolutionHash !== undefined) expected.resolutionHash = verification.resolutionHash;
     const pending = verification.decisions.map(item => ({ ...item, verifier: '', observed: '', verdict: '', note: '' }));
     requireThat(digest({ ...verification, decisions: pending }) === digest(expected), 'Stale or changed verification queue.');
-    return { ...state, stage: 'verify', record: queue };
+    return { ...state, stage: 'verify', record: queue,
+      missingFields: blankFields(verification.decisions, ['verifier', 'observed', 'verdict', 'note'], 'decisions') };
   }
   run(['build', ...args, ...previous], { resume: true, requireResolutions: Boolean(previous.length) });
   return { ...state, stage: 'complete', report: file('result/report.md'),

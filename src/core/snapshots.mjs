@@ -173,7 +173,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   }
   const loadedConfig = comparisonConfig ? { config: comparisonConfig } : explicitConfig ?? await configForSnapshot({ files, rawSources, failOnOverride });
   const { scope: ownScope, ignoredFiles } = filteredScope({ ...scope, allFiles: files }, loadedConfig.config, files);
-  omissions.push(...ignoredFiles.map((file) => ({ file, reason: 'ignored-by-policy', stage: 'selection' })));
+  omissions.push(...ignoredFiles.map((file) => ({ file, reason: 'ignored-by-policy', stage: 'selection', required: false })));
   const includedFiles = new Set(ownScope.allFiles);
   const sources = new Map([...rawSources].filter(([file]) => includedFiles.has(file)));
   const sourceCandidates = ownScope.allFiles.filter(file => registry.canAnalyzeFile(file) && !sources.has(file));

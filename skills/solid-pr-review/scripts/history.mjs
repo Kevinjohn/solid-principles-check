@@ -1,3 +1,4 @@
+import { limitsCoverage } from './diagnostics.mjs';
 import { checkCitation } from './review.mjs';
 import { assessments, digest, isCommit, primaryAnchor, record, requireThat, words } from './scope.mjs';
 
@@ -117,7 +118,7 @@ function lineage(from, to) {
 // Missing source lines or change ranges, in contrast, can hide a correction.
 function limited(omissions, file) {
   return omissions.some(item => {
-    if (item.required === false) return false;
+    if (!limitsCoverage(item)) return false;
     if (!item.file) return item.reason !== 'additional paths omitted';
     if (item.file !== file) return false;
     return item.reason !== 'bounded excerpt' || item.omittedLines !== 0 || item.omittedChangeRanges !== 0 || item.omittedDeletionRanges > 0;
