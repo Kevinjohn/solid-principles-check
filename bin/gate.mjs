@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { getGitRoot, runGit, verifyCommitRef } from '../src/core/git.mjs';
+import { comparisonDetails, limitsCoverage } from '../skills/solid-pr-review/scripts/diagnostics.mjs';
 import { run } from '../skills/solid-pr-review/scripts/report.mjs';
 import { digest, isCommit, requireThat } from '../skills/solid-pr-review/scripts/scope.mjs';
 
@@ -24,26 +25,26 @@ function completedReview(path) {
   return report;
 }
 
-function currentRevision(report, target) {
+function revisionIssue(report, target) {
   const root = getGitRoot(target);
   const { diff } = report;
-  if (!root || report.projectId !== digest(root) || report.targetPrefix !== '' ||
-      !isCommit(diff?.headCommit) || !isCommit(diff?.baseCommit) ||
-      !['direct', 'merge-base'].includes(diff.comparison)) return false;
+  if (!root) return 'not-a-git-repo';
+  if (report.projectId !== digest(root)) return 'checkout-mismatch';
+  if (report.targetPrefix !== '') return 'narrower-target';
+  if (!isCommit(diff?.headCommit) || !isCommit(diff?.baseCommit) ||
+      !['direct', 'merge-base'].includes(diff.comparison)) return 'non-branch-review';
   const head = verifyCommitRef(root, 'HEAD');
-  if (head !== diff.headCommit) return false;
+  if (head !== diff.headCommit) return 'head-moved';
   const base = verifyCommitRef(root, diff.baseRef);
   const effectiveBase = diff.comparison === 'merge-base'
     ? runGit(root, ['merge-base', base, head]).trim() : base;
-  return effectiveBase === diff.baseCommit;
+  return effectiveBase === diff.baseCommit ? null : 'base-changed';
 }
 
 export function readiness(report, currentRevision) {
   const { mechanical, findings, summary, omissions } = report;
-  // Selection records for policy exclusions lack a required flag. A missing
-  // import from an excluded path still has its own required omission.
   const coverageComplete = mechanical.analysisStatus === 'complete' &&
-    report.mode !== 'skip-no-source' && !omissions.some(item => item.required ?? item.reason !== 'ignored-by-policy');
+    report.mode !== 'skip-no-source' && !omissions.some(limitsCoverage);
   const verifiedViolations = findings.filter(f => f.verdict === 'verified' && f.departureId === undefined).length;
   const pending = summary.pending + summary.carriedPending;
   const reasons = [];
@@ -66,7 +67,10 @@ export function readiness(report, currentRevision) {
 export function gate(path, target) {
   try {
     const report = completedReview(path);
-    return readiness(report, currentRevision(report, target));
+    const issue = revisionIssue(report, target);
+    return { ...readiness(report, !issue), revisionIssue: issue,
+      ...comparisonDetails(report.diff, report.mode),
+      previousReportSupplied: Boolean(report.history.previousReportHash) };
   } catch (error) {
     // Keep private source and reviewer input out of the machine-readable output.
     process.stderr.write((error instanceof SyntaxError ? 'Invalid review JSON.' : error.message) + '\n');
