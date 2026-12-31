@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { checkSolid } from '../src/index.mjs';
-import { isTestFilePath } from '../src/core/ir.mjs';
+import { isTestFilePath } from '../src/adapters/ts-js/paths.mjs';
 
 async function withProject(files, run) {
   const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-type-test-selection-'));

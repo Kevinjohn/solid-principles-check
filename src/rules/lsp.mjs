@@ -1,3 +1,4 @@
+import { diagnosticLabel } from '../profiles/default.mjs';
 import { resolveContractMembers } from '../core/contracts.mjs';
 import { createFinding } from '../core/ir.mjs';
 
@@ -87,7 +88,7 @@ export const lspContractBypassRule = Object.freeze({
               line: method.line,
               endLine: method.endLine,
               symbol: `${cls.name}.${method.name}`,
-              message: `"${cls.name}.${method.name}" suppresses TypeScript diagnostic TS${diagnostic.code} for an incompatible contract signature.`,
+              message: `"${cls.name}.${method.name}" suppresses ${diagnosticLabel(diagnostic.code)} for an incompatible contract signature.`,
               whyItHurts:
                 'Suppressing these diagnostics hides a reported mismatch between the implementation and its declared contract.',
               minimalRefactor:

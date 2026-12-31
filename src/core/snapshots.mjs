@@ -1,4 +1,3 @@
-import { collectWorktreeCompilerPresets, compilerInputMetadata, readCompilerInputs } from './compiler_inputs.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_CONFIG, loadConfig, mergeConfig, parseConfigJson } from './config.mjs';
@@ -7,15 +6,6 @@ import { getGitRoot, getTreeBlobsAtRef } from './git.mjs';
 import { matchesAnyGlob, normalizePath } from './glob.mjs';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const META_FILE = /^(?:solid\.config\.json|package\.json|(?:ts|js)config(?:\.[^/]+)?\.json)$/i;
-const MANIFEST_OR_LOCKFILE = /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/i;
-
-function canReuseWorktreePresetsForBase(scope, inputs) {
-  if (inputs || scope.mode !== 'diff' || scope.headCommit || !scope.baseCommit) return false;
-  return ![...scope.changedFiles, ...scope.deletedFiles].some((file) =>
-    !file.split('/').includes('node_modules') && MANIFEST_OR_LOCKFILE.test(file));
-}
-
 function prefixedConfig(config, root) {
   const prefix = root ? `${root.replace(/\/$/, '')}/` : '';
   const prefixGlob = (pattern) => pattern.startsWith('!') ? `!${prefix}${pattern.slice(1)}` : `${prefix}${pattern}`;
@@ -120,45 +110,6 @@ function filteredScope(scope, config, candidateFiles) {
   };
 }
 
-// TypeScript accepts comments, trailing commas, and arrays of base configs.
-// Follow only local names present in this snapshot, one frontier per read.
-async function readExtendedConfigs(scope, commit, files, sources, omissions, treeBlobs, presets) {
-  let frontier = [...sources.keys()].filter(file => /^(?:ts|js)config(?:\.[^/]+)?\.json$/i.test(path.posix.basename(file)));
-  if (!frontier.length) return;
-  const { default: ts } = await import('typescript');
-  const visited = new Set(frontier);
-  while (frontier.length) {
-    const next = new Set();
-    for (const file of frontier) {
-      if (!sources.has(file)) continue;
-      const parsed = ts.parseConfigFileTextToJson(file, sources.get(file));
-      if (parsed.error || !parsed.config || typeof parsed.config !== 'object') {
-        omissions.push({file, stage: 'project-config', reason: 'invalid-project-config', required: true});
-        continue;
-      }
-      for (const base of [parsed.config.extends].flat()) {
-        if (typeof base !== 'string' || !/^\.\.?\//.test(base)) continue;
-        const rel = path.posix.join(path.posix.dirname(file), base);
-        const target = files.has(rel) || rel.endsWith('.json') ? rel : rel + '.json';
-        if (visited.has(target)) continue;
-        visited.add(target);
-        if (!files.has(target) && presets?.has(target)) continue;
-        if (!files.has(target)) {
-          omissions.push({file: target, stage: 'project-config', reason: 'extended-config-missing', required: true});
-        } else next.add(target);
-      }
-    }
-    frontier = [...next];
-    const missing = frontier.filter(file => !sources.has(file));
-    if (!missing.length) continue;
-    const loaded = await readSelectedPaths(scope, commit, missing, treeBlobs);
-    for (const [file, text] of loaded.sources) sources.set(file, text);
-    for (const file of missing) {
-      if (!sources.has(file)) omissions.push({file, stage: 'read', reason: 'extended-config-source-missing', required: true});
-    }
-  }
-}
-
 async function readSelectedPaths(scope, commit, files, treeBlobs) {
   if (commit) return readFilesAtRefBatch(scope.gitRoot, commit, files, MAX_FILE_BYTES, treeBlobs);
   return readWorktreeSources(scope.rootForFiles, files);
@@ -174,7 +125,7 @@ function uniqueOmissions(items) {
   });
 }
 
-async function loadOne({ scope, side, registry, configPath, failOnOverride, comparisonConfig, inputs }) {
+async function loadOne({ scope, side, registry, configPath, failOnOverride, comparisonConfig, inputs, project }) {
   const commit = side === 'head' ? scope.headCommit : scope.baseCommit;
   const treeBlobs = side === 'head' && scope.headTree
     ? scope.headTree
@@ -199,7 +150,12 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   const rootConfig = comparisonConfig ?? explicitConfig?.config ?? (rootRaw === undefined
     ? mergeConfig({}, failOnOverride === undefined ? {} : { failOn: failOnOverride })
     : mergeConfig({ ...parseConfigJson(rootRaw, 'solid.config.json'), layers: [] }, failOnOverride === undefined ? {} : { failOn: failOnOverride }));
-  const metadataFiles = files.filter((file) => !(configPath && path.posix.basename(file) === 'solid.config.json') && META_FILE.test(path.posix.basename(file)) && file !== 'solid.config.json' && !matchesAnyGlob(file, rootConfig.ignore));
+  const metadataFiles = files.filter(file => {
+    const name = path.posix.basename(file);
+    if (configPath && name === 'solid.config.json') return false;
+    const selected = /^solid\.config\.json$/i.test(name) || project?.isMetadata(name);
+    return selected && file !== 'solid.config.json' && !matchesAnyGlob(file, rootConfig.ignore);
+  });
   if (commit && metadataFiles.length) {
     const loaded = readFilesAtRefBatch(scope.gitRoot, commit, metadataFiles, MAX_FILE_BYTES, treeBlobs);
     for (const [file, source] of loaded.sources) rawSources.set(file, source);
@@ -221,12 +177,7 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   const includedFiles = new Set(ownScope.allFiles);
   const sources = new Map([...rawSources].filter(([file]) => includedFiles.has(file)));
   const sourceCandidates = ownScope.allFiles.filter(file => registry.canAnalyzeFile(file) && !sources.has(file));
-  // Declaration files participate in the project checker even when they are
-  // excluded as standalone review targets. Respect all other ignore patterns.
-  const sourceIgnore = loadedConfig.config.ignore.filter((pattern, index) =>
-    index >= DEFAULT_CONFIG.ignore.length || !['**/*.d.ts', '**/*.d.mts', '**/*.d.cts'].includes(pattern));
-  const declarations = ignoredFiles.filter(file => /\.d\.[cm]?ts$/i.test(file) && !matchesAnyGlob(file, sourceIgnore));
-  sourceCandidates.push(...declarations);
+  if (project) sourceCandidates.push(...project.supportFiles(ignoredFiles, loadedConfig.config.ignore, DEFAULT_CONFIG.ignore.length));
   const loadedSources = await readSelectedPaths(scope, commit, sourceCandidates, treeBlobs);
   for (const [file, source] of loadedSources.sources) sources.set(file, source);
   for (const file of loadedSources.skippedLargeFiles ?? []) omissions.push({ file, reason: 'large-file', stage: 'read', required: true });
@@ -235,17 +186,12 @@ async function loadOne({ scope, side, registry, configPath, failOnOverride, comp
   for (const file of sourceCandidates) {
     if (!sources.has(file) && !omissions.some((item) => item.file === file)) omissions.push({ file, reason: 'snapshot-source-missing', stage: 'read', required: true });
   }
-  let metadata = compilerInputMetadata(inputs?.[commit]);
-  await readExtendedConfigs(scope, commit, includedFiles, sources, omissions, treeBlobs, metadata.compilerPresets);
-  if (!inputs && (!commit || canReuseWorktreePresetsForBase(scope, inputs))) {
-    const worktreePresets = await collectWorktreeCompilerPresets(scope.rootForFiles, sources);
-    if (worktreePresets) {
-      metadata = compilerInputMetadata(worktreePresets);
-      omissions = omissions.filter((item) => !(
-        item.reason === 'extended-config-missing' &&
-        (metadata.compilerPresets?.has(item.file) || metadata.compilerPresets?.has(item.file.replace(/\.json$/, '/tsconfig.json')))
-      ));
-    }
+  let metadata = {};
+  if (project) {
+    ({ metadata, omissions } = await project.prepareSnapshot({
+      scope, commit, includedFiles, sources, omissions, inputs,
+      readFiles: paths => readSelectedPaths(scope, commit, paths, treeBlobs),
+    }));
   }
   omissions = uniqueOmissions(omissions);
   return {
@@ -295,8 +241,10 @@ export async function loadSnapshots({ resolvedRoot, diffSpec, scanAll, configPat
   if (compilerInputsPath != null && (!scope.headCommit || !scope.baseCommit)) {
     throw new Error('Compiler inputs require a committed Git comparison with --diff.');
   }
-  const inputs = compilerInputsPath == null ? null : await readCompilerInputs(compilerInputsPath);
-  const shared = { scope, registry, configPath, failOnOverride, inputs };
+  const { project } = registry;
+  if (compilerInputsPath != null && !project) throw new Error('No adapter supports compiler inputs.');
+  const inputs = compilerInputsPath == null ? null : await project.readCompilerInputs(compilerInputsPath);
+  const shared = { scope, registry, project, configPath, failOnOverride, inputs };
   const headResult = await loadOne({ ...shared, side: 'head' });
   const baseResult = scope.mode === 'diff' && scope.baseCommit
     ? await loadOne({ ...shared, side: 'base' })

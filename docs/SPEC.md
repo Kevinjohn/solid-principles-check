@@ -35,6 +35,12 @@ Only `thresholds.functionMaxLines` and `thresholds.functionMaxComplexity` remain
 
 An explicit comparison reads configuration from both commits. If the base contains an incompatible configuration, supply a deliberately compatible `--config <file>` for both sides. Historical source comments with retired or skill-only IDs still require a baseline where those directives have been removed. A configuration override does not rewrite source in either snapshot.
 
+## Shared review and language support
+
+The [checklist](../skills/solid-pr-review/checklist.json) owns the criteria and IDs. The shared workflow selects the comparison, requires evidence, records independent verification and checks readiness. The [JS/TS guide](../skills/solid-pr-review/languages/ts-js.md) supplies examples and exceptions for both review passes.
+
+The [JS/TS adapter](../src/adapters/ts-js/index.mjs) declares its extensions and mechanical rule IDs. It provides file classification, module identity, project inputs and compiler evidence. Shared rules consume that evidence. The [default profile](../src/profiles/default.mjs) selects the published configuration defaults and rule explanations without loading the compiler. Only JS/TS is supported. An unsupported file does not gain coverage from the shared checklist.
+
 ## Applicability
 
 The [rule reference](RULES.md) describes the mechanical catalog. A source extension makes a file eligible for analysis, and each rule needs specific evidence.

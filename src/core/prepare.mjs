@@ -1,9 +1,11 @@
-import { isGeneratedSource, isMinifiedSource, isTestFilePath } from './ir.mjs';
 import { buildReviewExpansion } from './context_expansion.mjs';
 
 const NON_CODE_FILE_RE =
   /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|ini|cfg|env|patch|diff|map|log|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv|lock|snap)$|(?:^|\/)(?:\.env(?:\.[^/]+)?|\.gitignore|\.prettierignore|\.eslintignore|\.gitleaksignore|\.gitattributes|\.npmrc|\.nvmrc|LICENSE|Makefile|Dockerfile)$/i;
-const SOURCE_FILE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
+
+function reviewableSource(file, registry) {
+  return registry?.canAnalyzeFile(file) && !registry.resolveForFile(file).paths?.isTest?.(file);
+}
 
 export function partitionUnsupportedFiles(unsupportedChangedFiles = []) {
   const nonCodeChangedFiles = [];
@@ -302,17 +304,17 @@ export function groupSubsystems(files, maxGroupSize = MAX_GROUP_FILES) {
   return subsystems;
 }
 
-function buildDeletedContext(deletedFiles, targetPrefix, baseSources) {
+function buildDeletedContext(deletedFiles, targetPrefix, baseSources, registry) {
   if (!baseSources?.size) return { deletedContext: undefined, skippedEmptyOrGenerated: new Set() };
   const deletedContext = Object.create(null);
   const skippedEmptyOrGenerated = new Set();
   let count = 0;
   let bytes = 0;
   for (const file of deletedFiles) {
-    if (!file.startsWith(targetPrefix) || !SOURCE_FILE_RE.test(file) || isTestFilePath(file)) continue;
+    if (!file.startsWith(targetPrefix) || !reviewableSource(file, registry)) continue;
     const text = baseSources.get(file);
     if (typeof text !== 'string') continue;
-    if (isGeneratedSource(text) || isMinifiedSource(text)) {
+    if (registry.resolveForFile(file).paths?.isGenerated?.(text)) {
       skippedEmptyOrGenerated.add(file);
       continue;
     }
@@ -332,7 +334,7 @@ function buildDeletedContext(deletedFiles, targetPrefix, baseSources) {
   return { deletedContext: count ? deletedContext : undefined, skippedEmptyOrGenerated };
 }
 
-export function buildPrepareContext({ scope, headIR, headSources, baseSources, unsupportedChangedFiles, findings = [], analysisStatus,
+export function buildPrepareContext({ registry, scope, headIR, headSources, baseSources, unsupportedChangedFiles, findings = [], analysisStatus,
   policy, compilerInputs, contextRequest, runtimeBindingChanges = [], fullSource = false }) {
   const { nonCodeChangedFiles, unsupportedCodeFiles } = partitionUnsupportedFiles(unsupportedChangedFiles);
   const changed = new Set(scope.mode === 'all' ? scope.allFiles : scope.changedFiles);
@@ -353,10 +355,10 @@ export function buildPrepareContext({ scope, headIR, headSources, baseSources, u
   const omittedFiles = findings.filter(item => !item.file.startsWith(scope.targetPrefix))
     .map(item => ({file: item.file, reason: 'outside-target'}));
   const { deletedContext, skippedEmptyOrGenerated } = fullSource
-    ? buildDeletedContext(scope.deletedFiles, scope.targetPrefix, baseSources)
+    ? buildDeletedContext(scope.deletedFiles, scope.targetPrefix, baseSources, registry)
     : { deletedContext: undefined, skippedEmptyOrGenerated: new Set() };
   for (const file of scope.deletedFiles) {
-    if (file.startsWith(scope.targetPrefix) && SOURCE_FILE_RE.test(file) && !isTestFilePath(file) &&
+    if (file.startsWith(scope.targetPrefix) && reviewableSource(file, registry) &&
         !deletedContext?.[file] && !skippedEmptyOrGenerated.has(file)) {
       omittedFiles.push({ file, reason: 'deleted-source-unavailable' });
     }
@@ -366,7 +368,7 @@ export function buildPrepareContext({ scope, headIR, headSources, baseSources, u
     if (!file.startsWith(scope.targetPrefix)) continue;
     const ir = headIR.byPath.get(file);
     if (!ir || ir.isTest || ir.isGenerated || !headSources.has(file)) {
-      if (byFile.has(file) || (changed.has(file) && !ir && SOURCE_FILE_RE.test(file) && !isTestFilePath(file))) {
+      if (byFile.has(file) || (changed.has(file) && !ir && reviewableSource(file, registry))) {
         omittedFiles.push({file, reason: 'source-unavailable'});
       }
       continue;
@@ -411,7 +413,7 @@ export function buildPrepareContext({ scope, headIR, headSources, baseSources, u
   return {
     schemaVersion: '1.0',
     evidenceMode: fullSource ? 'full-local' : 'bounded',
-    ...buildReviewExpansion({ scope, headIR, headSources, production, affected, policy, compilerInputs,
+    ...buildReviewExpansion({ registry, scope, headIR, headSources, production, affected, policy, compilerInputs,
       request: contextRequest, analysisStatus, fullSource }),
     recommendedReviewMode,
     changedProductionCodeCount: production.length,

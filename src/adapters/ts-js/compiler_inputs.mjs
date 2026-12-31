@@ -3,6 +3,12 @@ import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
+const MANIFEST_OR_LOCKFILE = /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/i;
+
+export function isDependencyInput(file) {
+  return !file.split('/').includes('node_modules') && MANIFEST_OR_LOCKFILE.test(file);
+}
+
 const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_PRESET_BYTES = 1024 * 1024;
 const MAX_PRESET_FILES = 256;

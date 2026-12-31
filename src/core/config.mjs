@@ -1,27 +1,11 @@
+import { dependencyDirectory, ignorePatterns } from '../profiles/default.mjs';
 import { migrationAdvice } from './migration.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { RULE_CATALOG } from './ir.mjs';
 
 export const DEFAULT_CONFIG = Object.freeze({
-  ignore: [
-    '**/node_modules/**',
-    '**/dist/**',
-    '**/build/**',
-    '**/out/**',
-    '**/coverage/**',
-    '**/.git/**',
-    '.solid-review/**',
-    '**/*.d.ts',
-    '**/*.d.mts',
-    '**/*.d.cts',
-    '**/*.min.js',
-    '**/*.min.mjs',
-    '**/*.bundle.js',
-    '**/package-lock.json',
-    '**/pnpm-lock.yaml',
-    '**/yarn.lock',
-  ],
+  ignore: [...ignorePatterns],
   failOn: 'none',
   rules: {},
   layers: [],
@@ -255,8 +239,8 @@ export function mergeConfig(userConfig = {}, cliOverrides = {}, knownLayerNames 
       if (!glob || glob.includes('[') || glob.includes(']') || (glob.includes('{') !== glob.includes('}'))) {
         throw new Error(`solid.config.json: unsupported ignore glob "${pattern}".`);
       }
-      if (pattern.startsWith('!') && /(?:^|\/)node_modules(?:\/|$)/.test(glob)) {
-        throw new Error('solid.config.json: installed dependencies under node_modules cannot be re-included.');
+      if (pattern.startsWith('!') && glob.split('/').includes(dependencyDirectory)) {
+        throw new Error(`solid.config.json: installed dependencies under ${dependencyDirectory} cannot be re-included.`);
       }
     }
   }

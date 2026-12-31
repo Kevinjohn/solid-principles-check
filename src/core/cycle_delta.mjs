@@ -36,37 +36,41 @@ function selectTrigger(finding, candidates, changes, changedFiles, head) {
   return candidates.length ? { edge: select(candidates) } : changes[0];
 }
 
-// A JS to TS port or a move to a directory entry point can change
+// A change of file extension or entry point can change
 // enough lines for Git to see a deletion and an addition. Only D01
 // compares logical modules. Other rules still need the physical path.
-function moduleEntries(files) {
+function moduleEntries(files, registry) {
   const entries = new Map();
   for (const file of files) {
-    if (!/\.[jt]sx?$/.test(file) || file.endsWith('.d.ts')) continue;
-    const key = file.replace(/(?:\/index)?\.[jt]sx?$/, '');
+    if (!registry?.canAnalyzeFile(file)) continue;
+    const adapter = registry.resolveForFile(file);
+    const moduleKey = adapter.paths?.moduleKey?.(file);
+    if (moduleKey == null) continue;
+    const key = adapter.id + '\0' + moduleKey;
     entries.set(key, entries.has(key) ? null : file);
   }
   return entries;
 }
 
-function cycleRenames(renamed, deletedFiles, base, head) {
+function cycleRenames(renamed, deletedFiles, base, head, registry) {
   if (!deletedFiles.size) return renamed;
-  const before = moduleEntries(base.files);
-  const after = moduleEntries(head.files);
+  const before = moduleEntries(base.files, registry);
+  const after = moduleEntries(head.files, registry);
   const moves = new Map(renamed);
   const destinations = new Set(renamed.values());
   for (const [key, from] of before) {
     if (!deletedFiles.has(from)) continue;
     const to = after.get(key);
     if (!to || destinations.has(to)) continue;
-    if (base.ir.byPath.get(from)?.adapter !== 'ts-js' || head.ir.byPath.get(to)?.adapter !== 'ts-js') continue;
+    const id = registry.resolveForFile(from).id;
+    if (base.ir.byPath.get(from)?.adapter !== id || head.ir.byPath.get(to)?.adapter !== id) continue;
     moves.set(from, to);
   }
   return moves;
 }
 
-export function compareCycles(before, after, {renamed, changedFiles, deletedFiles, base, head}) {
-  const moves = after.length ? cycleRenames(renamed, deletedFiles, base.reference ?? base, head) : renamed;
+export function compareCycles(before, after, {registry, renamed, changedFiles, deletedFiles, base, head}) {
+  const moves = after.length ? cycleRenames(renamed, deletedFiles, base.reference ?? base, head, registry) : renamed;
   const map = file => moves.get(file) ?? file;
   const previousEdges = new Map();
   for (const finding of before) {

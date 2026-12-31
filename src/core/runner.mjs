@@ -52,29 +52,7 @@ function requiredSources(snapshot, prefix) {
   return relevant;
 }
 
-const REL_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
-const JS_SWAPS = [['.js', ['.ts', '.tsx', '.js', '.jsx']], ['.mjs', ['.mts', '.mjs']], ['.cjs', ['.cts', '.cjs']], ['.jsx', ['.tsx', '.jsx']]];
-
-function findIgnoredTarget(fromFile, specifier, ignoredSet) {
-  if (!ignoredSet.size || !specifier?.startsWith('.')) return null;
-  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier)).replace(/^\.\//, '');
-  if (!base || base.startsWith('..')) return null;
-  if (ignoredSet.has(base)) return base;
-  for (const [ext, replacements] of JS_SWAPS) {
-    if (!base.endsWith(ext)) continue;
-    const stem = base.slice(0, -ext.length);
-    for (const replacement of replacements) {
-      if (ignoredSet.has(stem + replacement)) return stem + replacement;
-    }
-  }
-  for (const ext of REL_EXTENSIONS) {
-    if (ignoredSet.has(base + ext)) return base + ext;
-    if (ignoredSet.has(`${base}/index${ext}`)) return `${base}/index${ext}`;
-  }
-  return null;
-}
-
-function coverageFor(snapshot, side, prefix) {
+function coverageFor(snapshot, side, prefix, registry) {
   if (!snapshot) return [];
   const relevant = requiredSources(snapshot, prefix);
   const ignoredSet = new Set(snapshot.omissions.filter(item => item.reason === 'ignored-by-policy').map(item => item.file));
@@ -112,9 +90,9 @@ function coverageFor(snapshot, side, prefix) {
       const contract = file.classes.some(cls => [cls.extendsName, ...cls.implementsNames]
         .some(name => name && imp.bindings.includes(name.split('.')[0])));
       if (imp.isTypeOnly && !typePolicy && !contract) continue;
-      const extension = path.posix.extname(imp.specifier);
-      if (/^\.(?:css|s[ac]ss|less|svg|json|wasm|png|jpe?g|gif|webp|html|txt|md|woff2?)$/i.test(extension)) continue;
-      const excludedByIgnorePolicy = findIgnoredTarget(file.path, imp.specifier, ignoredSet);
+      const paths = registry.resolveForFile(file.path).paths;
+      if (paths?.isAsset?.(imp.specifier)) continue;
+      const excludedByIgnorePolicy = paths?.findIgnoredTarget?.(file.path, imp.specifier, ignoredSet);
       add('unresolved-local-import', 'resolution', true, {
         line: imp.line,
         specifier: imp.specifier,
@@ -224,14 +202,13 @@ function resolvedRuntimeBindingDeltas(baseIR, headIR, renameMap = new Map()) {
   return result.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.specifier.localeCompare(b.specifier));
 }
 
-const REUSABLE_INPUT = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
-function reusableInputsMatch(base, head, scope) {
+function reusableInputsMatch(base, head, scope, registry) {
   if (base.compilerInputs?.sha256 !== head.compilerInputs?.sha256) return false;
   if (base.reference || scope.deletedFiles.length || scope.renameMap.size) return false;
   if (base.evaluatedAt !== head.evaluatedAt || JSON.stringify(base.expired) !== JSON.stringify(head.expired)) return false;
   if (JSON.stringify(base.config) !== JSON.stringify(head.config)) return false;
   if (base.omissions.some(item => item.required) || head.omissions.some(item => item.required)) return false;
-  if (scope.changedFiles.some(file => REUSABLE_INPUT.test(file) || file.endsWith('.json'))) return false;
+  if (scope.changedFiles.some(file => registry.canAnalyzeFile(file) || file.endsWith('.json'))) return false;
   if (base.sources.size !== head.sources.size) return false;
   for (const [file, source] of base.sources) {
     if (head.sources.get(file) !== source) return false;
@@ -242,9 +219,9 @@ function reusableInputsMatch(base, head, scope) {
 function coverageStatus({ head, base, scope, registry, rules }) {
   const inTarget = file => file.startsWith(scope.targetPrefix);
   const omissions = [
-    ...coverageFor(head, 'head', scope.targetPrefix),
-    ...coverageFor(base, 'base', scope.targetPrefix),
-    ...coverageFor(base?.reference, 'base-with-head-policy', scope.targetPrefix).filter(item => item.required),
+    ...coverageFor(head, 'head', scope.targetPrefix, registry),
+    ...coverageFor(base, 'base', scope.targetPrefix, registry),
+    ...coverageFor(base?.reference, 'base-with-head-policy', scope.targetPrefix, registry).filter(item => item.required),
   ];
   const supportedRules = rules.filter(rule => head.config.rules[rule.id] !== 'off').map(rule => rule.id);
   for (const omission of omissions) {
@@ -274,7 +251,7 @@ async function analyzePair({ head, base, scope, registry, headTime, baseEvaluate
       ? runGit(scope.gitRoot, ['show', '-s', '--format=%cI', scope.baseCommit]).trim()
       : headTime);
     policyAt(base, baseTime);
-    const checkReuse = reuseIdenticalSnapshots && reusableInputsMatch(base, head, scope);
+    const checkReuse = reuseIdenticalSnapshots && reusableInputsMatch(base, head, scope, registry);
     const probes = checkReuse ? new Set() : undefined;
     await analyzeSnapshot(base, scope.rootForFiles, registry, probes);
     if (checkReuse) {
@@ -324,7 +301,7 @@ export async function runSolidCheck({
   const reusedBaseAnalysis = await analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots });
   const { coverage, analysisStatus, unsupported } = coverageStatus({ head, base, scope, registry, rules });
   const { items, resolved, policyImpacts } = compareSnapshots({
-    head, base, scope, rules, complete: analysisStatus === 'complete',
+    head, base, scope, rules, registry, complete: analysisStatus === 'complete',
     reuseIdenticalInputs: reusedBaseAnalysis,
   });
   const inTarget = file => file.startsWith(scope.targetPrefix);
@@ -363,7 +340,7 @@ export async function runSolidCheck({
   if (includePrepareContext) {
     result.reviewPolicy = departurePolicy(head, disabledRuleIds, inTarget);
     result.prepareContext = await prepareContextBuilder({
-      scope: { ...scope, allFiles: scope.allFiles.filter(inTarget), changedFiles, deletedFiles, renameMap }, headIR: head.ir, headSources: head.sources,
+      registry, scope: { ...scope, allFiles: scope.allFiles.filter(inTarget), changedFiles, deletedFiles, renameMap }, headIR: head.ir, headSources: head.sources,
       baseSources: fullSource ? base?.sources : undefined,
       unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings, analysisStatus,
       runtimeBindingChanges: base && !reusedBaseAnalysis ? resolvedRuntimeBindingDeltas(base.ir, head.ir, scope.renameMap) : [],

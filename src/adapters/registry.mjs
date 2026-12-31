@@ -37,6 +37,11 @@ export class AdapterRegistry {
     return this.#fallback;
   }
 
+  // The current compiler-input format describes a single project per snapshot.
+  get project() {
+    return this.listAdapters().find(adapter => adapter.project)?.project;
+  }
+
   listAdapters() {
     return [...this.#adapters, ...(this.#fallback ? [this.#fallback] : [])];
   }

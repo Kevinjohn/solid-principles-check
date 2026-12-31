@@ -22,7 +22,8 @@
     "src/",
     "pnpm-lock.yaml",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "vision.md"
   ],
   "scripts": {
     "test": "node --test tests/*.test.mjs",

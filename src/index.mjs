@@ -12,9 +12,17 @@ export function createDefaultRegistry() {
   return new AdapterRegistry().register(tsJsAdapter);
 }
 
+function defaultRulesFor(registry) {
+  const adapters = registry.listAdapters?.() ?? [];
+  // Registries predating capability declarations retain the full default set.
+  if (!adapters.length || adapters.some(adapter => !adapter.mechanicalRuleIds)) return DEFAULT_RULES;
+  const supported = new Set(adapters.flatMap(adapter => adapter.mechanicalRuleIds));
+  return DEFAULT_RULES.filter(rule => supported.has(rule.id));
+}
+
 export async function checkSolid(options = {}) {
   const registry = options.registry ?? createDefaultRegistry();
-  const rules = options.rules ?? DEFAULT_RULES;
+  const rules = options.rules ?? defaultRulesFor(registry);
   return runSolidCheck({
     repoRoot: options.repoRoot ?? process.cwd(),
     diffSpec: options.diffSpec ?? null,

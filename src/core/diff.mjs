@@ -1,3 +1,4 @@
+import { dependencyDirectory } from '../profiles/default.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -27,7 +28,7 @@ export async function listRepoFiles(rootDir, ignorePatterns = [], targetPrefix =
       const fullPath = path.join(currentDir, entry.name);
       const relPath = normalizePath(path.relative(rootDir, fullPath));
       if (entry.isDirectory()) {
-        if (entry.name === '.git' || entry.name === 'node_modules') continue;
+        if (entry.name === '.git' || entry.name === dependencyDirectory) continue;
         if (matchesAnyGlob(`${relPath}/`, ignorePatterns) || matchesAnyGlob(relPath, ignorePatterns)) {
           continue;
         }
