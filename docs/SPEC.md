@@ -4,9 +4,9 @@
 
 | Revision | Behavior |
 |---|---|
-| [Numbered release v0.5.0](https://github.com/Kevinjohn/solid-principles-check/tree/f113040132dccefc8f62f41101af3d0b40b98831) | Included a generic text-based adapter for languages outside TypeScript and JavaScript. |
+| [Historical v0.5.0 snapshot](https://github.com/Kevinjohn/solid-principles-check/tree/f113040132dccefc8f62f41101af3d0b40b98831) | Included a generic text-based adapter for languages outside TypeScript and JavaScript. |
 | [Previous main checkpoint](https://github.com/Kevinjohn/solid-principles-check/tree/ab55fb3b0a40b47679ce45bd156249119b26029e) | The generic adapter was already removed. The moving `v0` tag reached this commit while package metadata still read 0.5.0. |
-| This branch | Compares effective findings across snapshots, adds coverage and a versioned preparation bundle, changes exception matching and makes commenting opt-in. The package version is unchanged pending a release decision. |
+| v0.6.0 | Compares effective findings across snapshots, reports coverage, adds versioned preparation bundles, changes exception matching and makes commenting opt-in. The CLI and Action run five mechanical checks. The portable skill handles twelve contextual assessments. |
 
 For a trial, record the exact Git SHA, consumer lockfile and checksum of the installed archive. Pin the Action to the reviewed SHA. A tag, a version printed by the tool or an existing SARIF baseline cannot identify all three revisions.
 
