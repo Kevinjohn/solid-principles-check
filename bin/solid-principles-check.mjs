@@ -28,6 +28,7 @@ Usage:
   solid-principles-check explain <RULE-ID>
   solid-principles-check rules
   solid-principles-check init [--target <dir>] [--force]
+  solid-principles-check gate --review <run/result/findings.json> [--target <repo>]
 
 Options:
   --target <dir>          Repository root or subdirectory to analyze (default: cwd)
@@ -139,6 +140,7 @@ const COMMAND_OPTIONS = {
   init: new Set(['target', 'force', 'help']),
   explain: new Set(['help']),
   rules: new Set(['help']),
+  gate: new Set(['review', 'target', 'help']),
 };
 
 function validateCommandOptions(command, explicitOptions) {
@@ -163,6 +165,7 @@ function parseCliArgs() {
     options: {
       target: { type: 'string', default: process.cwd() },
       diff: { type: 'string' },
+      review: { type: 'string' },
       all: { type: 'boolean', default: false },
       'compiler-inputs': { type: 'string' },
       config: { type: 'string' },
@@ -288,6 +291,13 @@ async function main() {
   if (!validateCommandOptions(command, explicitOptions)) return;
   for (const [option, value] of Object.entries(values)) {
     if (typeof value === 'string' && !value.trim()) throw new Error('Empty option --' + option + ' is invalid.');
+  }
+  if (command === 'gate') {
+    const { gate } = await import('./gate.mjs');
+    const result = gate(values.review, values.target);
+    process.stdout.write(JSON.stringify(result) + '\n');
+    process.exitCode = result.exitCode;
+    return;
   }
   if (command === 'rules') {
     process.stdout.write(formatRulesTable());

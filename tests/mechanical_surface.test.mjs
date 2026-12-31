@@ -20,7 +20,7 @@ function invoke(args, status) {
 test('the help, public exports and installed dependency surface stay mechanical', async () => {
   const help = invoke(['--help'], 0).stdout;
   assert.deepEqual([...help.matchAll(/^  solid-principles-check (\w+)/gm)].map(m => m[1]),
-    ['check', 'prepare', 'explain', 'rules', 'init']);
+    ['check', 'prepare', 'explain', 'rules', 'init', 'gate']);
   assert.match(invoke(['review'], 2).stderr, /Unknown command "review"/);
   const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
   assert.deepEqual(Object.keys(pkg.dependencies), ['typescript']);

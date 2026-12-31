@@ -220,6 +220,7 @@ jobs:
           assert.equal(review.groups.length, 1);
           const [group] = review.groups;
           group.reviewer = "constant-fixture";
+          group.filesRead = [...group.files];
           assert.equal(group.items.length, 12);
           for (const item of group.items) {
             item.status = "n/a";

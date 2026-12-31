@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const workflow = fileURLToPath(new URL('../skills/solid-pr-review/scripts/workflow.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../bin/solid-principles-check.mjs', import.meta.url));
 const checker = 'a'.repeat(40);
 const read = async file => JSON.parse(await fs.readFile(file, 'utf8'));
 const write = async (file, value) => fs.writeFile(file, JSON.stringify(value));
@@ -51,6 +52,7 @@ async function fixture(run) {
 function completeReview(review) {
   for (const group of review.groups) {
     group.reviewer = 'reviewer';
+    group.filesRead = [...group.files];
     for (const item of group.items) {
       item.status = 'pass';
       item.reason = 'Reviewed the supplied source and contracts.';
@@ -60,12 +62,90 @@ function completeReview(review) {
 
 const source = 'export function quote(amount: number) {\n  const gateway = new Gateway();\n  return gateway.quote(amount);\n}\n';
 
+function gate(project, findings, expectedExit) {
+  const result = spawnSync(process.execPath, [cli, 'gate', '--review', findings], { cwd: project, encoding: 'utf8' });
+  assert.equal(result.status, expectedExit, result.stderr + result.stdout);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.exitCode, expectedExit);
+  assert.equal(output.ready, expectedExit === 0);
+  return output;
+}
+
+test('gate requires a complete, unchanged review of the current branch and effective base', async () => {
+  await fixture(async ({ project, git, put, stage }) => {
+    git('switch', '-qc', 'feature');
+    await put('entry.js', 'export const version = 1;\n');
+    await put('solid.config.json', '{"ignore":["generated/**"]}');
+    await put('generated/version.js', 'export const build = 2;\n');
+    git('add', '.');
+    git('commit', '-qm', 'change');
+    const started = stage('--branch', '--checker', checker);
+    const findings = path.join(started.directory, 'result/findings.json');
+    gate(project, findings, 2);
+    await assert.rejects(fs.access(path.dirname(findings)), { code: 'ENOENT' });
+    const review = await read(started.record);
+    completeReview(review);
+    await write(started.record, review);
+    const complete = stage('--resume', started.directory);
+    assert.equal(complete.stage, 'complete');
+    assert.ok((await read(findings)).omissions.some(o => o.reason === 'ignored-by-policy'));
+    const result = gate(project, findings, 0);
+    assert.equal(result.reviewedHead, git('rev-parse', 'HEAD'));
+    assert.deepEqual(result.reasons, []);
+    const base = git('rev-parse', 'main');
+    git('branch', '-f', 'main', 'HEAD');
+    assert.equal(gate(project, findings, 1).currentRevision, false);
+    git('branch', '-f', 'main', base);
+    await put('entry.js', 'export const version = 2;\n');
+    git('commit', '-qam', 'update after review');
+    assert.deepEqual(gate(project, findings, 1).reasons, ['stale-or-out-of-scope']);
+    assert.equal((await read(findings)).diff.headCommit, result.reviewedHead);
+  });
+});
+
+test('gate blocks an unclear assessment and rejects a rewritten result', async () => {
+  await fixture(async ({ project, git, put, stage }) => {
+    await put('price.ts', source);
+    git('add', '.');
+    git('commit', '-qm', 'change');
+    const started = stage('--diff', 'HEAD^..HEAD', '--checker', checker);
+    const review = await read(started.record);
+    completeReview(review);
+    Object.assign(review.groups[0].items[0], { status: 'unclear', question: 'Which caller owns this policy?' });
+    await write(started.record, review);
+    const { findings } = stage('--resume', started.directory);
+    assert.deepEqual(gate(project, findings, 1).reasons, ['unclear']);
+    const report = await read(findings);
+    report.summary.unclear = 0;
+    await write(findings, report);
+    gate(project, findings, 2);
+  });
+});
+
+test('a clean JavaScript assessment cannot clear an unreviewed language in the same diff', async () => {
+  await fixture(async ({ project, git, put, stage }) => {
+    await put('client.js', 'export const version = 1;\n');
+    await put('worker.py', 'def run():\n    return 1\n');
+    git('add', '.');
+    git('commit', '-qm', 'client and worker');
+    const started = stage('--diff', 'HEAD^...HEAD', '--checker', checker);
+    const review = await read(started.record);
+    completeReview(review);
+    await write(started.record, review);
+    const { findings } = stage('--resume', started.directory);
+    const result = gate(project, findings, 1);
+    assert.equal(result.coverageComplete, false);
+    assert.deepEqual(result.reasons, ['incomplete-coverage']);
+  });
+});
+
 test('clean working tree completes and a mechanically clean working change reaches review', async () => {
   await fixture(async ({ project, put, stage }) => {
     const target = ['--target', project, '--checker', checker];
     const clean = stage(...target);
     assert.equal(clean.stage, 'complete');
     assert.equal(clean.exitCode, 0);
+    assert.equal(gate(project, clean.findings, 1).currentRevision, false);
     await put('price.ts', source);
     const started = stage(...target);
     assert.equal(started.stage, 'review');
@@ -138,6 +218,7 @@ test('branch review survives interruption and requires an independent verifier',
     const result = await read(path.join(started.directory, 'result/findings.json'));
     assert.deepEqual(result.findings.map(finding => finding.ruleId), ['SOLID-D03']);
     assert.equal(result.summary.verified, 1);
+    assert.deepEqual(gate(project, complete.findings, 1).reasons, ['verified-violations']);
     await write(complete.findings, {});
     assert.match(invoke('--resume', started.directory).stderr, /Completed review changed/);
     assert.match(await fs.readFile(path.join(started.directory, 'result/report.md'), 'utf8'), /SOLID-D03/);
@@ -261,6 +342,7 @@ test('branch uses the default base even when the feature is already pushed, then
     await write(original, prior);
     const final = stage('--resume', next.directory);
     assert.equal(final.stage, 'complete');
+    assert.deepEqual(gate(project, final.findings, 1).reasons, ['verified-violations']);
     const result = await read(final.findings);
     const resolved = result.history.records.find(entry => entry.key === prior.findings[0].key);
     assert.equal(resolved?.state, 'resolved');
