@@ -555,7 +555,8 @@ test('workflow --branch supplies matching workspace node_modules presets and ski
   await put('.gitignore', 'node_modules/\n');
   await put('package.json', '{"name":"mono","private":true}\n');
   await put('apps/api/package.json', '{"name":"api","type":"module"}\n');
-  await put('apps/api/tsconfig.json', '{"extends":"@adonisjs/tsconfig/tsconfig.app.json"}\n');
+  await put('apps/api/tsconfig.json', '{"extends":"./config/base"}\n');
+  await put('apps/api/config/base.json', '{"extends":"@adonisjs/tsconfig/tsconfig.app.json"}\n');
   await put('apps/api/src/a.ts', 'export const a = 1;\n');
   await put('apps/api/node_modules/@adonisjs/tsconfig/package.json', '{"name":"@adonisjs/tsconfig"}\n');
   await put('apps/api/node_modules/@adonisjs/tsconfig/tsconfig.app.json', '{"compilerOptions":{"module":"NodeNext"}}\n');

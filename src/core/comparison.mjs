@@ -211,7 +211,7 @@ function classRenames(base, head, scope) {
   return names;
 }
 
-export function compareSnapshots({ head, base, rules, scope, complete, reuseIdenticalInputs = false }) {
+export function compareSnapshots({ head, base, registry, rules, scope, complete, reuseIdenticalInputs = false }) {
   const renamed = new Map([...scope.renameMap].map(([to, from]) => [from, to]));
   const changedFileSet = new Set(scope.changedFiles);
   const touched = new Set([...scope.changedFiles, ...scope.deletedFiles]);
@@ -238,7 +238,7 @@ export function compareSnapshots({ head, base, rules, scope, complete, reuseIden
     return previous ? { ...item, departure: previous.departure } : item;
   });
   const cycles = compareCycles(baseline.filter(cycle), current.filter(cycle), {
-    renamed, changedFiles: changedFileSet, deletedFiles: context.deletedFileSet, base, head,
+    registry, renamed, changedFiles: changedFileSet, deletedFiles: context.deletedFileSet, base, head,
   });
   // A cycle in a diff is anchored to the triggering edge, which can differ
   // from its full-scan anchor. Apply directives only at that final location.

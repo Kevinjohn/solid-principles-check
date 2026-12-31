@@ -9,9 +9,9 @@ import { mergeConfig } from '../src/core/config.mjs';
 import { loadSnapshots } from '../src/core/snapshots.mjs';
 import { listFilesAtRef, readFilesAtRefBatch, resolveScope } from '../src/core/diff.mjs';
 import { getGitRoot, resolveAutoBaseRef } from '../src/core/git.mjs';
-import { checkSolid } from '../src/index.mjs';
+import { checkSolid, createDefaultRegistry } from '../src/index.mjs';
 
-const registry = { canAnalyzeFile: (file) => /\.(?:[cm]?[jt]sx?)$/i.test(file) };
+const registry = createDefaultRegistry();
 const CLI = fileURLToPath(new URL('../bin/solid-principles-check.mjs', import.meta.url));
 
 async function fixture(t) {

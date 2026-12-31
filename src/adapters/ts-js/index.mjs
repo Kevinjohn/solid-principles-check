@@ -2,13 +2,9 @@ import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
 import { parseInlineIgnoresFromComments } from '../../core/departures.mjs';
-import {
-  createFileIR,
-  createStructuralIR,
-  isGeneratedSource,
-  isMinifiedSource,
-  isTestFilePath,
-} from '../../core/ir.mjs';
+import { createFileIR, createStructuralIR } from '../../core/ir.mjs';
+import { isGeneratedSource, isMinifiedSource, isTestFilePath, paths, TS_JS_EXTENSIONS } from './paths.mjs';
+import { project } from './snapshot.mjs';
 import {
   countCodeLines, extractCommentsFromSource, getLineNumber, getScriptKind, unwrapParens, unwrapTypeExprs,
 } from './ast_utils.mjs';
@@ -19,8 +15,6 @@ import { analyzeClassNode } from './class_analyzer.mjs';
 import { buildResolverContext, resolveEmittedTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
 import { resolveDirectoryEntry } from './directory_entry.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
-
-const TS_JS_EXTENSIONS = Object.freeze(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 
 function commonJsExport(node, checker) {
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return null;
@@ -402,6 +396,9 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
 export const tsJsAdapter = Object.freeze({
   id: 'ts-js',
   extensions: TS_JS_EXTENSIONS,
+  mechanicalRuleIds: Object.freeze(['SOLID-S04', 'SOLID-L01', 'SOLID-L02', 'SOLID-D01', 'SOLID-D02']),
+  paths,
+  project,
   isFallback: false,
   async analyze({ files, allRepoFiles, sourceMap, probedPaths, compilerPresets, projectContext = null, config = null, configPath = null }) {
     const sharedResolver = buildResolverContext(allRepoFiles, sourceMap, probedPaths);

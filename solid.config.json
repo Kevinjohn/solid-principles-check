@@ -14,7 +14,8 @@
       "disallow": [
         "adapters",
         "rules",
-        "reporters"
+        "reporters",
+        "profiles"
       ]
     },
     {
@@ -24,7 +25,8 @@
       ],
       "disallow": [
         "rules",
-        "reporters"
+        "reporters",
+        "profiles"
       ]
     },
     {
@@ -34,7 +36,8 @@
       ],
       "disallow": [
         "adapters",
-        "reporters"
+        "reporters",
+        "profiles"
       ]
     },
     {
@@ -44,7 +47,33 @@
       ],
       "disallow": [
         "adapters",
-        "rules"
+        "rules",
+        "profiles"
+      ]
+    },
+    {
+      "name": "profile-defaults",
+      "include": [
+        "src/profiles/default.mjs"
+      ],
+      "disallow": [
+        "core",
+        "adapters",
+        "rules",
+        "reporters"
+      ]
+    },
+    {
+      "name": "profiles",
+      "include": [
+        "src/profiles/ts-js.mjs"
+      ],
+      "disallow": [
+        "core",
+        "adapters",
+        "rules",
+        "reporters",
+        "profile-defaults"
       ]
     }
   ]

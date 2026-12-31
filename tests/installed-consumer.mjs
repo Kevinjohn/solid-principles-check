@@ -50,7 +50,7 @@ const sourceManifest = JSON.parse(readFileSync(new URL('../package.json', import
 assert.equal('pnpm@' + pnpmVersion, sourceManifest.packageManager);
 assert.equal(manifest.version, sourceManifest.version);
 assert.ok(installedPackageRoot.startsWith(realpathSync(projectRoot) + path.sep));
-for (const file of ['action.yml', 'pnpm-lock.yaml', 'docs/RULES.md', 'skills/solid-pr-review/SKILL.md', 'skills/solid-pr-review/rubrics.md',
+for (const file of ['action.yml', 'pnpm-lock.yaml', 'vision.md', 'docs/USAGE.md', 'skills/solid-pr-review/languages/ts-js.md', 'docs/RULES.md', 'skills/solid-pr-review/SKILL.md', 'skills/solid-pr-review/rubrics.md',
   'skills/solid-pr-review/cookbook.md', 'skills/solid-pr-review/checklist.json']) {
   await fs.access(path.join(installedPackageRoot, file));
 }

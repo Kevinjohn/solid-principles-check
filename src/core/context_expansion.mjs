@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { isGeneratedSource, isMinifiedSource, isTestFilePath } from './ir.mjs';
 
 const MAX_AVAILABLE_FILES = 100;
 const MAX_RANGES = 6;
@@ -36,16 +35,18 @@ function splitSourceLines(text) {
   return lines;
 }
 
-function availableFiles(scope, headIR, headSources, production, affected, { fullSource = false } = {}) {
-  const eligibleSupport = file => {
-    if (!file || (!fullSource && !file.startsWith(scope.targetPrefix)) || !headSources.has(file) || isTestFilePath(file)) return false;
-    if (/\.d\.[cm]?ts$/i.test(file) && isTestFilePath(file.replace(/\.d\.[cm]?ts$/i, '.ts'))) return false;
+function availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource = false } = {}) {
+  const eligibleSupport = (file, importerPaths) => {
+    if (!file || (!fullSource && !file.startsWith(scope.targetPrefix)) || !headSources.has(file)) return false;
+    // An imported declaration may have no standalone analysis extension.
+    const paths = registry?.canAnalyzeFile(file) ? registry.resolveForFile(file).paths : importerPaths;
+    if (paths?.isTestSupport?.(file)) return false;
     const ir = headIR.byPath.get(file);
     if (ir) return !ir.isTest && !ir.isGenerated && !ir.isMinified;
     // Declarations excluded from standalone analysis can still be resolved
     // contracts. Only sources admitted by snapshot policy are present here.
     const source = headSources.get(file);
-    return /\.d\.[cm]?ts$/i.test(file) && !isGeneratedSource(source) && !isMinifiedSource(source);
+    return paths?.isDeclaration?.(file) && !paths.isGenerated?.(source);
   };
   const eligibleRoot = file => Boolean(file?.startsWith(scope.targetPrefix)) && eligibleSupport(file);
   const eligibleTest = file => {
@@ -61,9 +62,10 @@ function availableFiles(scope, headIR, headSources, production, affected, { full
   const roots = new Set(entries.keys());
   const candidates = [];
   for (const file of roots) {
+    const importerPaths = registry?.canAnalyzeFile(file) && registry.resolveForFile(file).paths;
     for (const imp of headIR.byPath.get(file)?.imports ?? []) {
-      if (imp.resolvedPath && eligibleSupport(imp.resolvedPath)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
-      if (imp.declarationPath && eligibleSupport(imp.declarationPath)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
+      if (imp.resolvedPath && eligibleSupport(imp.resolvedPath, importerPaths)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
+      if (imp.declarationPath && eligibleSupport(imp.declarationPath, importerPaths)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
     }
   }
   const importers = new Map();
@@ -168,9 +170,9 @@ function validateRequest(request, id, allowed, sources) {
   return additional;
 }
 
-export function buildReviewExpansion({ scope, headIR, headSources, production, affected = [], policy, compilerInputs, request, analysisStatus, fullSource = false }) {
+export function buildReviewExpansion({ registry, scope, headIR, headSources, production, affected = [], policy, compilerInputs, request, analysisStatus, fullSource = false }) {
   const id = snapshotId({ scope, headSources, policy, compilerInputs });
-  const { availableContext, omittedContextFiles, roots } = availableFiles(scope, headIR, headSources, production, affected, { fullSource });
+  const { availableContext, omittedContextFiles, roots } = availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource });
   if (fullSource && request === undefined) {
     const { additionalContext, omittedSupportingFiles } = buildLocalSupportingContext(availableContext, roots, headSources);
     return { snapshotId: id, availableContext, omittedContextFiles,

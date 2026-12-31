@@ -1,6 +1,6 @@
 # Review cookbook
 
-These examples illustrate evidence to seek. Mechanical findings come from the checker. For assessments, verify the supplied contract, caller and change context before reporting harm. Examples are not detection patterns.
+These examples illustrate evidence to seek. Mechanical findings come from the checker. For assessments, verify the supplied contract, caller and change context before reporting harm. See the [JavaScript and TypeScript guide](languages/ts-js.md) for concrete syntax and exceptions.
 
 ### SOLID-S04
 
@@ -10,25 +10,25 @@ Trace branches such as validation and persistence in `submit(order)`. Extract a 
 
 ### SOLID-L01
 
-`interface Writer { write(s: string): void }` implemented by `write() { throw new Error('Unsupported operation'); }` refuses a required operation. A conditional rejection of invalid input is a different case.
+A writer promises to store a value. Its implementation rejects every valid write as unsupported. Rejecting an invalid input alone does not show refusal of a required operation.
 
 Implement the required write or expose a read-only contract. Verify the resolved interface and invoke the operation with valid input through the declared contract.
 
 ### SOLID-L02
 
-An override marked `// @ts-expect-error` returns a number where the base returns a string. A suppression for an unrelated diagnostic does not establish a mismatch.
+An override returns a different type from the one its contract requires. Check that removing a suppression exposes that exact incompatibility. An unrelated diagnostic is insufficient.
 
 Align the return type and implementation with the base contract. Remove the suppression and compile the override, checking the diagnostic before the correction and the result afterward.
 
 ### SOLID-D01
 
-`a.ts` eagerly imports `b`, while `b.ts` eagerly imports `a`. A type-only import erased at runtime does not close an eager cycle.
+Two modules each load the other during initialisation. Trace the dependency in both directions. A reference that disappears before runtime cannot close the cycle.
 
 Trace the resolved runtime edges. Move a shared contract or invert one edge if initialization or ownership warrants it. Verify the graph and exercise module initialization.
 
 ### SOLID-D02
 
-A configured layer forbids domain imports from storage, and `order.ts` imports the resolved storage module. A similar directory name without a configured restriction establishes no violation.
+A domain module depends directly on storage despite an explicit policy forbidding that dependency. Similar directory names alone cannot establish a restriction.
 
 Inject the required storage contract or revise the policy if the boundary is wrong. Verify the configured match and rerun the check on the import.
 
@@ -58,7 +58,7 @@ Apply the tenant restriction or narrow the contract. Test through the repository
 
 ### SOLID-L04
 
-A caller checks `store instanceof ReadOnlyStore` before invoking a required `write` operation. Checking a capability explicitly negotiated by the contract can be appropriate.
+A caller checks for a particular read-only implementation before invoking a required write. Checking a capability explicitly negotiated by the contract can be appropriate.
 
 Give the caller a writer contract or make capability negotiation explicit. Exercise the caller with each supported implementation.
 
@@ -94,7 +94,7 @@ Supply the needed storage operation through a contract and construct the client 
 
 ### SOLID-D05
 
-A pricing function reads `process.env.RATE` without receiving configuration, so callers cannot independently test two rates. A locally bound variable named `process` may have no ambient effect.
+A pricing function reads a rate from the process environment, so two callers cannot independently test different rates. Check whether the value really comes from shared state.
 
 Pass the rate or an explicit configuration value. Test two rates in the same process and verify configuration loading at the boundary.
 
