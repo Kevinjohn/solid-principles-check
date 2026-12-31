@@ -198,10 +198,11 @@ function confirmations(value, previous, scope, review, origin, entries, omission
   requireThat(previous && value.generation === scope.generation && value.previousReportHash === digest(previous) &&
     Array.isArray(value.resolutions), 'Stale or invalid resolutions');
   const result = new Map();
-  for (const row of value.resolutions) {
+  for (const [index, row] of value.resolutions.entries()) {
+    const label = 'resolutions[' + index + '] — ';
     record(row, ['key', 'reviewer', 'reason', 'citations'], 'resolution');
     const entry = entries.find(item => item.key === row.key);
-    requireThat(entry && !result.has(row.key), 'Unknown or duplicate resolution key');
+    requireThat(entry && !result.has(row.key), label + 'Unknown or duplicate resolution key');
     words(row.reviewer, 'resolution reviewer');
     words(row.reason, 'resolution reason');
     const file = currentFileFor(entry, origin, scope.context);
@@ -210,22 +211,30 @@ function confirmations(value, previous, scope, review, origin, entries, omission
     const assessment = reviewGroup?.items.find(i => i.id === entry.ruleId);
     const source = scope.context.changedContext[file];
     const covered = source && !limited(omissions, file);
-    requireThat(Array.isArray(row.citations) && row.citations.length, 'Resolution needs citations');
-    for (const citation of row.citations.slice(1)) {
-      checkCitation(scope.context, citation);
-      requireThat(reviewGroup?.filesRead?.includes(citation.file), 'filesRead must include cited resolution evidence');
+    const needs = label + 'Resolution needs ';
+    requireThat(entry.verdict === 'verified' || entry.previouslyVerified, needs + 'a previously verified finding.');
+    requireThat(lineage(entry.origin, origin) && entry.origin.snapshotId !== origin.snapshotId,
+      needs + 'a different snapshot in the same review history.');
+    requireThat(scope.bundle.analysisStatus === 'complete' && covered && group && reviewGroup,
+      needs + 'complete coverage of the original or renamed file.');
+    requireThat(reviewGroup.reviewer === row.reviewer, needs + 'the current group reviewer.');
+    requireThat(passesFile(assessment, file), needs + 'a passing assessment for this file.');
+    requireThat(Array.isArray(row.citations) && row.citations.length, needs + 'citations.');
+    for (const [i, citation] of row.citations.entries()) {
+      if (!i) continue;
+      checkCitation(scope.context, citation, label + 'citations[' + i + ']');
+      requireThat(reviewGroup.filesRead?.includes(citation.file), label + 'filesRead must include cited resolution evidence');
     }
     const primary = row.citations[0];
-    record(primary, ['file', 'line', 'text'], 'resolution citation');
+    record(primary, ['file', 'line', 'text'], label + 'resolution citation');
+    requireThat(primary.file === file && typeof primary.text === 'string' && primary.text.trim() &&
+      source.sourceLines.some(line => line.line === primary.line && line.text === primary.text),
+    needs + 'an exact first citation from the same file, including indentation.');
     const anchor = primaryAnchor(source, primary.line);
-    requireThat((entry.verdict === 'verified' || entry.previouslyVerified) && lineage(entry.origin, origin) &&
-      entry.origin.snapshotId !== origin.snapshotId && typeof primary.text === 'string' &&
-      anchorOf(primary.text) !== entry.anchor && scope.bundle.analysisStatus === 'complete' && covered && anchor && anchor !== 'affected' &&
-      group && reviewGroup.reviewer === row.reviewer && passesFile(assessment, file) &&
-      primary.file === file && primary.text.trim() &&
-      source.sourceLines.some(line => line.line === primary.line && line.text === primary.text) &&
+    requireThat(anchor && anchor !== 'affected', needs + 'a changed line, deletion boundary or inventory line.');
+    requireThat(anchorOf(primary.text) !== entry.anchor &&
       changedSinceReview(previous, entry, origin, source, primary, anchor, scope.context.evidenceMode),
-    'Resolution needs complete in-scope review, a passing assessment and exact same-file evidence on a changed line');
+    needs + 'new correction evidence since the prior review. Leave it open if the change cannot be shown.');
     result.set(row.key, row);
   }
   return result;

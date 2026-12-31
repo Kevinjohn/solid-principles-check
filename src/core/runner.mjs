@@ -369,6 +369,8 @@ export async function runSolidCheck({
     result.prepareContext = await prepareContextBuilder({
       registry, scope: { ...scope, allFiles: scope.allFiles.filter(inTarget), changedFiles, deletedFiles, renameMap }, headIR: head.ir, headSources: head.sources,
       baseSources: fullSource ? base?.sources : undefined,
+      baseFiles: fullSource && base ? new Set(base.files) : undefined,
+      baseUnderHeadPolicy: fullSource && base?.reference ? new Set(base.reference.files) : undefined,
       unsupportedChangedFiles: unsupported.filter(file => !deletedFiles.includes(file)), summary, findings, analysisStatus,
       runtimeBindingChanges: base && !reusedBaseAnalysis ? resolvedRuntimeBindingDeltas(base.ir, head.ir, scope.renameMap) : [],
       policy: { config: head.config, expired: head.expired }, compilerInputs: head.compilerInputs, contextRequest: prepareContextRequest, fullSource,

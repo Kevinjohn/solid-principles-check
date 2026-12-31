@@ -191,9 +191,11 @@ export function markdown(report) {
     }
     lines.push('');
   }
+  const count = state => report.history.records.filter(entry => entry.state === state).length;
   lines.push('## Review history', '',
     report.history.previousReportHash === null ? 'No earlier report supplied.' :
-    `${carriedVerifiedCount} verified and ${carriedPendingCount} pending carried from earlier reviews.`, '');
+    `${count('new')} new, ${count('persisting')} persisting, ${count('resolved')} resolved, ${count('dismissed')} dismissed. ` +
+    `Unassessed from earlier reviews: ${carriedVerifiedCount} verified, ${carriedPendingCount} pending.`, '');
   for (const entry of report.history.records) {
     lines.push('- ' + entry.state + ' ' + entry.ruleId + ' ' + codeSpan(`${entry.file}:${entry.line}`) +
       ' (' + codeSpan(entry.key) + ') ' + literal(entry.reason));

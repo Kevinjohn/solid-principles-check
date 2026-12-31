@@ -61,6 +61,15 @@ function validateContextMap(map, label, { requireNonEmpty = false, requireRanges
   }
 }
 
+function validBaseHunks(value) {
+  return isPlainObject(value) && Number.isSafeInteger(value.omitted) && value.omitted >= 0 &&
+    Array.isArray(value.hunks) && value.hunks.every(h => isPlainObject(h) &&
+      Number.isSafeInteger(h.baseStart) && h.baseStart > 0 &&
+      Number.isSafeInteger(h.headStart) && h.headStart >= 0 &&
+      Number.isSafeInteger(h.headCount) && h.headCount >= 0 &&
+      Array.isArray(h.lines) && h.lines.length && h.lines.every(line => typeof line === 'string'));
+}
+
 function validateBundle(bundle) {
   const context = bundle.prepareContext;
   requireThat(bundle.tool === 'solid-principles-check' && bundle.reportType === 'preparation' &&
@@ -77,6 +86,11 @@ function validateBundle(bundle) {
   validateContextMap(context.changedContext, 'changedContext', { requireNonEmpty: true });
   validateContextMap(context.additionalContext, 'additionalContext', { requireRanges: true });
   validateContextMap(context.deletedContext, 'deletedContext');
+  for (const entry of Object.values(context.changedContext)) {
+    if (entry.baseHunks === undefined) continue;
+    requireThat(context.evidenceMode === 'full-local' && entry.sourceKind === 'changed' && validBaseHunks(entry.baseHunks),
+      'Invalid base hunks in preparation bundle');
+  }
   const mode = context.recommendedReviewMode;
   const count = Object.keys(context.changedContext).length;
   const hasDeleted = Boolean(context.deletedContext && Object.keys(context.deletedContext).length > 0);

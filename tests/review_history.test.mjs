@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assemble, unclear } from '../skills/solid-pr-review/scripts/result.mjs';
+import { assemble, unclear, markdown } from '../skills/solid-pr-review/scripts/result.mjs';
 import { validateResolutions } from '../skills/solid-pr-review/scripts/history.mjs';
 import { digest } from '../skills/solid-pr-review/scripts/scope.mjs';
 import { run } from '../skills/solid-pr-review/scripts/report.mjs';
@@ -47,6 +47,7 @@ test('stable keys survive line shifts, changed review wording and a verified ren
   secondFixture.decisions[0].harm = 'A different description of the same risk.';
   const second = build(secondFixture, { previous: first });
   assert.equal(second.history.records[0].state, 'persisting');
+  assert.match(markdown(second), /1 persisting, 0 resolved, 0 dismissed. Unassessed from earlier reviews: 0 verified/);
   assert.equal(second.findings[0].key, first.findings[0].key);
   const renamed = build(fixture({ path: 'src/new.ts', rename: { 'src/new.ts': file },
     snapshot: 'c', base: 'c', head: 'd' }), { previous: second });
@@ -75,13 +76,16 @@ test('only explicit current, passing same-file evidence can resolve a verified f
   const resolutions = confirm(first, current);
   const resolved = build(current, { previous: first, resolutions });
   assert.equal(resolved.history.records[0].state, 'resolved');
+  assert.match(markdown(resolved), /0 persisting, 1 resolved, 0 dismissed/);
   assert.equal(readiness(resolved, true).ready, true);
   assert.match(resolved.history.records[0].reason, /injected/);
   assert.equal(resolved.history.records[0].resolution.reviewer, 'reviewer');
   assert.equal(resolved.history.records[0].resolution.citations[0].text, 'return gateway.quote();');
   assert.match(resolved.history.previousReportHash, /^[a-f0-9]{64}$/);
   assert.equal(build(current, { previous: resolved }).history.records.length, 0);
-  for (const change of [{ reviewer: 'other' }, { citations: [{ file, line: 2, text: 'wrong' }] },
+  assert.throws(() => build(current, { previous: first, resolutions: confirm(first, current, { reviewer: 'other' }) }),
+    /resolutions\[0\].*current group reviewer/);
+  for (const change of [{ citations: [{ file, line: 2, text: 'wrong' }] },
     { citations: [{ file: 'src/other.ts', line: 2, text: 'return gateway.quote();' }] }]) {
     assert.throws(() => build(current, { previous: first, resolutions: confirm(first, current, change) }), /Resolution needs/);
   }
@@ -420,6 +424,7 @@ test('a previously verified finding cannot vanish through a pending downgrade an
   const fixed = fixture({ found: false, source: 'return gateway.quote();', snapshot: 'b', base: 'b', head: 'c' });
   const resolved = build(fixed, { previous: downgraded, resolutions: confirm(downgraded, fixed) });
   assert.equal(resolved.history.records[0].state, 'resolved');
+  assert.match(markdown(resolved), /0 persisting, 1 resolved, 0 dismissed/);
   assert.equal(resolved.history.records[0].key, first.findings[0].key);
 });
 
@@ -439,6 +444,7 @@ test('an intermediate incomplete review preserves complete comparison evidence f
   const fixed = makeInv({ found: false, source: 'return gateway.quote();', snapshot: 'b' });
   const resolved = build(fixed, { previous: incomplete, resolutions: confirm(incomplete, fixed) });
   assert.equal(resolved.history.records[0].state, 'resolved');
+  assert.match(markdown(resolved), /0 persisting, 1 resolved, 0 dismissed/);
   assert.equal(resolved.history.records[0].key, first.findings[0].key);
 
   // An intermediate incomplete run where a new line was ALREADY added must not manufacture fix credit on run 3.

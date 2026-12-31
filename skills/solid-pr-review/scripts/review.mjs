@@ -1,36 +1,39 @@
 import { assessments, digest, primaryAnchor, record, requireThat, words } from './scope.mjs';
 
-export function checkPrimaryCitation(context, citation) {
-  record(citation, ['file', 'line', 'text'], 'citation');
+function matchCitation(maps, citation, label) {
+  record(citation, ['file', 'line', 'text'], label);
   const { file, line, text } = citation;
-  words(file, 'citation path');
-  requireThat(Number.isSafeInteger(line) && line > 0 && typeof text === 'string' && text.trim() &&
-    Object.hasOwn(context.changedContext, file) &&
-    context.changedContext[file].sourceLines.some(row => row.line === line && row.text === text),
-  'Citation must match a supplied source line exactly');
+  words(file, label + ' path');
+  const hint = label + ' — Citation must match a supplied source line exactly. ';
+  requireThat(Number.isSafeInteger(line) && line > 0 && typeof text === 'string' && text.trim(),
+    hint + 'Supply a positive line number and nonblank text.');
+  const entries = maps.filter(map => map && Object.hasOwn(map, file)).map(map => map[file]);
+  requireThat(entries.length, hint + (maps.length === 1 ? 'Choose a changedContext path.' : 'Use a supplied file path.'));
+  const rows = entries.flatMap(entry => entry.sourceLines.filter(row => row.line === line));
+  requireThat(rows.length, hint + 'Line ' + line + ' is outside the supplied lines for that file.');
+  requireThat(rows.some(row => row.text === text), hint + 'Copy line ' + line + ' including indentation, without markers.');
 }
 
-export function checkCitation(context, citation) {
-  record(citation, ['file', 'line', 'text'], 'citation');
-  const { file, line, text } = citation;
-  words(file, 'citation path');
-  requireThat(Number.isSafeInteger(line) && line > 0 && typeof text === 'string' && text.trim() &&
-    [context.changedContext, context.additionalContext, context.deletedContext].some(entries =>
-      entries && Object.hasOwn(entries, file) && entries[file].sourceLines.some(row =>
-        row.line === line && row.text === text)), 'Citation must match a supplied source line exactly');
+export function checkPrimaryCitation(context, citation, label = 'Primary citation') {
+  matchCitation([context.changedContext], citation, label);
 }
 
-function checkCandidate(scope, group, item, candidate) {
+export function checkCitation(context, citation, label = 'Supporting citation') {
+  matchCitation([context.changedContext, context.additionalContext, context.deletedContext], citation, label);
+}
+
+function checkCandidate(scope, group, item, candidate, index) {
+  const label = item.id + ' candidates[' + index + ']';
   record(candidate, ['citations', 'harm', 'correction', 'departureId'], 'candidate');
   const { citations, harm, correction, departureId } = candidate;
   words(harm, 'practical harm');
   words(correction, 'minimal correction');
   requireThat(Array.isArray(citations) && citations.length, 'A candidate needs citations');
-  checkPrimaryCitation(scope.context, citations[0]);
-  for (const citation of citations.slice(1)) checkCitation(scope.context, citation);
+  checkPrimaryCitation(scope.context, citations[0], label + '.citations[0]');
+  citations.slice(1).forEach((citation, i) => checkCitation(scope.context, citation, label + '.citations[' + (i + 1) + ']'));
   const { file, line } = citations[0];
   const anchorKind = group.files.includes(file) && primaryAnchor(scope.context.changedContext[file], line);
-  requireThat(anchorKind, 'Primary citation must be a supplied change, deletion boundary, affected finding or inventory line in this group');
+  requireThat(anchorKind, label + ' — Primary citation must be a supplied change, deletion boundary, affected finding or inventory line in this group');
   const exception = scope.departures.find(d => d.ruleId === item.id && d.file === file && d.line === line);
   requireThat(exception ? departureId === exception.id : departureId === undefined,
     'Departure must match the approved assessment and location');
@@ -47,7 +50,7 @@ function checkItem(scope, group, item) {
   'Invalid assessment status or candidate count for ' + item.id);
   if (status === 'unclear') words(item.question, 'unclear question');
   else requireThat(item.question === undefined, 'Only unclear assessments have a question');
-  const checked = candidates.map(candidate => checkCandidate(scope, group, item, candidate));
+  const checked = candidates.map((candidate, index) => checkCandidate(scope, group, item, candidate, index));
   if (checked.length) {
     const allCovered = checked.every(candidate => candidate.departureId !== undefined);
     requireThat(allCovered === (status === 'departure'), 'Incorrect departure status');
@@ -55,17 +58,23 @@ function checkItem(scope, group, item) {
   return checked;
 }
 
-function checkFilesRead(scope, group, groupCandidates) {
+function checkFilesRead(scope, group) {
   requireThat(Array.isArray(group.filesRead) && group.filesRead.every(file => typeof file === 'string' && file.trim()),
     'filesRead must list supplied file paths');
   const unique = new Set(group.filesRead);
   requireThat(unique.size === group.filesRead.length, 'Duplicate entry in filesRead');
   const allowed = [scope.context.changedContext, scope.context.additionalContext, scope.context.deletedContext];
-  const citedFiles = new Set(groupCandidates.flatMap(candidate => candidate.citations.map(c => c.file)));
-  requireThat(group.files.every(file => unique.has(file)) &&
-    [...citedFiles].every(file => unique.has(file)) &&
-    group.filesRead.every(file => allowed.some(entries => entries && Object.hasOwn(entries, file))),
-  'filesRead must cover every assigned group file and cited supporting file using supplied bundle paths');
+  const hint = 'filesRead must cover every assigned group file and cited supporting file. ';
+  const missing = group.files.findIndex(file => !unique.has(file));
+  requireThat(missing < 0, hint + 'Add the path from files[' + missing + '].');
+  for (const item of group.items) {
+    item.candidates.forEach((candidate, i) => {
+      const index = candidate.citations.findIndex(c => !unique.has(c.file));
+      requireThat(index < 0, hint + 'Add the path from ' + item.id + ' candidates[' + i + '].citations[' + index + '].');
+    });
+  }
+  const unknown = group.filesRead.findIndex(file => !allowed.some(entries => entries && Object.hasOwn(entries, file)));
+  requireThat(unknown < 0, hint + 'Check the supplied path at filesRead[' + unknown + '].');
 }
 
 function checkGroup(scope, group, expected) {
@@ -77,7 +86,7 @@ function checkGroup(scope, group, expected) {
     digest(group.items.map(item => item.id).sort()) === digest([...assessments].sort()),
   'Each group needs all twelve assessments exactly once');
   const candidates = group.items.flatMap(item => checkItem(scope, group, item));
-  checkFilesRead(scope, group, candidates);
+  checkFilesRead(scope, group);
   return candidates;
 }
 
@@ -92,7 +101,13 @@ export function checkReview(scope, review) {
   record(review, ['generation', 'groups'], 'review');
   requireThat(review.generation === scope.generation, 'Stale review generation');
   requireThat(Array.isArray(review.groups) && review.groups.length === scope.groups.length, 'Missing or extra review group');
-  const candidates = review.groups.flatMap((group, i) => checkGroup(scope, group, scope.groups[i]));
+  const candidates = review.groups.flatMap((group, i) => {
+    try {
+      return checkGroup(scope, group, scope.groups[i]);
+    } catch (error) {
+      throw new Error('review.json groups[' + i + '] — ' + error.message);
+    }
+  });
   requireThat(new Set(candidates.map(candidate => candidate.id)).size === candidates.length, 'Duplicate candidate');
   const referenced = new Set(candidates.map(candidate => candidate.departureId));
   const unused = scope.departures.filter(entry => !referenced.has(entry.id));

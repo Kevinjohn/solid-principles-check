@@ -197,6 +197,7 @@ function readDiffHunks(gitRoot, diffArgs, changedPaths) {
     const changedLinesByFile = new Map();
     const deletionBoundariesByFile = new Map();
     const replacementsByFile = new Map();
+    const baseRangesByFile = new Map();
     let pathIndex = -1;
     let currentFile = null;
     let previousHeader = null;
@@ -220,6 +221,11 @@ function readDiffHunks(gitRoot, diffArgs, changedPaths) {
       const oldCount = match[2] === undefined ? 1 : Number(match[2]);
       const start = Number(match[3]);
       const count = match[4] === undefined ? 1 : Number(match[4]);
+      const status = changedPaths.changes[pathIndex]?.status;
+      if (oldCount && (status === 'M' || status?.startsWith('R'))) {
+        if (!baseRangesByFile.has(currentFile)) baseRangesByFile.set(currentFile, []);
+        baseRangesByFile.get(currentFile).push({ baseStart: Number(match[1]), oldCount, headStart: start, headCount: count });
+      }
       if (oldCount && count) {
         if (!replacementsByFile.has(currentFile)) replacementsByFile.set(currentFile, []);
         replacementsByFile.get(currentFile).push({ start, count });
@@ -252,7 +258,7 @@ function readDiffHunks(gitRoot, diffArgs, changedPaths) {
       if (code !== 0) {
         reject(new Error(`git diff failed${signal ? ` (${signal})` : ''}: ${stderr.trim() || `exit ${code}`}`));
       } else {
-        resolve({ changedLinesByFile, deletionBoundariesByFile, replacementsByFile });
+        resolve({ changedLinesByFile, deletionBoundariesByFile, replacementsByFile, baseRangesByFile });
       }
     });
   });
@@ -318,6 +324,7 @@ async function resolveExplicitDiffScope({ gitRoot, diffSpec, targetPrefix, ignor
     changedLinesByFile: meta.changedLinesByFile,
     deletionBoundariesByFile: meta.deletionBoundariesByFile,
     replacementsByFile: meta.replacementsByFile,
+    baseRangesByFile: meta.baseRangesByFile,
     untrackedFiles: [],
   };
 }
@@ -376,6 +383,7 @@ async function resolveWorktreeDiffScope({ gitRoot, targetPrefix, ignorePatterns 
     changedLinesByFile: meta.changedLinesByFile,
     deletionBoundariesByFile: meta.deletionBoundariesByFile,
     replacementsByFile: meta.replacementsByFile,
+    baseRangesByFile: meta.baseRangesByFile,
     untrackedFiles,
   };
 }
