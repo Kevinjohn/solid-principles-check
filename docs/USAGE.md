@@ -45,6 +45,8 @@ After completing a whole-repository branch review, run this from the same checko
 node /path/to/solid-principles-check/bin/solid-principles-check.mjs gate --review "$directory/result/findings.json"
 ```
 
+Automation can pass `--expected-base BASE_SHA --expected-head HEAD_SHA` from trusted PR metadata to check the intended comparison. For rechecks in fresh checkouts, configure [portable PR history](SPEC.md#portable-pr-history) from the first run. Store eligible results even when they contain blockers.
+
 Use the JSON `ready` field or exit code. Only exit 0 clears the reviewed commit. Exit 1 means blocked and exit 2 means the review or Git comparison could not be validated. Keep the private run directory intact. A new commit needs a fresh review. The [readiness policy](SPEC.md#branch-readiness) leaves the existing `check` command and GitHub Action unchanged.
 
 ---

@@ -57,6 +57,7 @@ export function assemble(scope, review, reviewHash, decisions, options = {}) {
   const evidenceMode = context.evidenceMode ?? 'bounded';
   const report = {
     schemaVersion: '1.0', reportType: 'external-review', checkerCommit, generation, reviewHash,
+    ...(bundle.reviewIdentity !== undefined && { reviewIdentity: bundle.reviewIdentity }),
     projectId: bundle.repoRoot ? digest(bundle.repoRoot) : null,
     mode, evidenceMode, status: mode, summary, diff: bundle.diff, snapshotId: context.snapshotId, targetPrefix: bundle.targetPrefix,
     mechanical: observations(bundle), coverage: bundle.coverage, omissions, departures, groups: review.groups,

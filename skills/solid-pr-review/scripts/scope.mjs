@@ -68,7 +68,9 @@ function validateBundle(bundle) {
     typeof bundle.reviewPolicy.hasLayerPolicy === 'boolean' && /^[a-f0-9]{64}$/.test(context.snapshotId) &&
     (context.evidenceMode === undefined || ['bounded', 'full-local'].includes(context.evidenceMode)) &&
     ['complete', 'unsupported', 'incomplete'].includes(bundle.analysisStatus) &&
-    Number.isInteger(bundle.exitCode) && typeof bundle.shouldFail === 'boolean' &&
+    [0, 1, 2].includes(bundle.exitCode) &&
+    (bundle.analysisStatus !== 'complete' || bundle.exitCode === Number(bundle.shouldFail)) &&
+    typeof bundle.shouldFail === 'boolean' &&
     Array.isArray(bundle.coverage?.omissions) && Array.isArray(bundle.coverage?.unsupportedCodeFiles) &&
     Array.isArray(context.omittedFiles) && isPlainObject(context.changedContext),
   'Expected a compatible preparation bundle from the pinned checker');
