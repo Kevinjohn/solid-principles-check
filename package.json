@@ -1,6 +1,6 @@
 {
   "name": "solid-principles-check",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Deterministic SOLID checks for TypeScript and JavaScript with Git comparisons, SARIF reports and a portable pull request review skill.",
   "type": "module",
   "license": "MIT",
