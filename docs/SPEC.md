@@ -8,6 +8,7 @@
 | [Previous main checkpoint](https://github.com/Kevinjohn/solid-principles-check/tree/ab55fb3b0a40b47679ce45bd156249119b26029e) | The generic adapter was already removed. The moving `v0` tag reached this commit while package metadata still read 0.5.0. |
 | v0.6.0 | Compares effective findings across snapshots, reports coverage, adds versioned preparation bundles, changes exception matching and makes commenting opt-in. The CLI and Action run five mechanical checks. The portable skill handles twelve contextual assessments. |
 | v0.7.0 | Adds an opt-in branch readiness gate. Each review group must record `filesRead`. Start a fresh review if an older record lacks this field. The floating `v0` tag follows the highest stable 0.x GitHub release. |
+| v0.8.0 | Separates the shared review procedure from JS/TS evidence and examples. Keep the [language guide](../skills/solid-pr-review/languages/ts-js.md) with the skill. The five mechanical checks, twelve contextual assessments and branch readiness criteria are unchanged. |
 
 For a trial, record the exact Git SHA, consumer lockfile and checksum of the installed archive. Pin the Action to the reviewed SHA. A tag, a version printed by the tool or an existing SARIF baseline cannot identify all three revisions.
 
