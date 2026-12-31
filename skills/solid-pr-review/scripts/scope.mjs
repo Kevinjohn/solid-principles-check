@@ -61,13 +61,38 @@ function validateContextMap(map, label, { requireNonEmpty = false, requireRanges
   }
 }
 
-function validBaseHunks(value) {
-  return isPlainObject(value) && Number.isSafeInteger(value.omitted) && value.omitted >= 0 &&
-    Array.isArray(value.hunks) && value.hunks.every(h => isPlainObject(h) &&
-      Number.isSafeInteger(h.baseStart) && h.baseStart > 0 &&
-      Number.isSafeInteger(h.headStart) && h.headStart >= 0 &&
-      Number.isSafeInteger(h.headCount) && h.headCount >= 0 &&
-      Array.isArray(h.lines) && h.lines.length && h.lines.every(line => typeof line === 'string'));
+// Imported preparations must stay within the same comparison limits as local generation.
+function validateBaseHunks(context) {
+  const invalid = 'Invalid base hunks in preparation bundle';
+  let total = 0;
+  for (const entry of Object.values(context.changedContext)) {
+    const value = entry.baseHunks;
+    if (value === undefined) continue;
+    requireThat(context.evidenceMode === 'full-local' && entry.sourceKind === 'changed' &&
+      isPlainObject(value) && Number.isSafeInteger(value.omitted) && value.omitted >= 0 && Array.isArray(value.hunks) &&
+      entry.sourceLines.every((row, i) => row.line === i + 1), invalid);
+    let bytes = 0;
+    let lastBase = 0;
+    let lastHead = -1;
+    requireThat(Array.isArray(entry.changeRanges), invalid);
+    const changes = new Map(entry.changeRanges.map(range => [range?.start, range?.end]));
+    for (const h of value.hunks) {
+      requireThat(isPlainObject(h) && Number.isSafeInteger(h.baseStart) && h.baseStart > lastBase &&
+        Number.isSafeInteger(h.headStart) && Number.isSafeInteger(h.headCount) && h.headCount >= 0 &&
+        Array.isArray(h.lines) && h.lines.length && h.lines.every(line => typeof line === 'string' && !line.includes('\n')), invalid);
+      // For deletions Git gives the number of surviving lines before the gap, possibly zero.
+      const before = h.headCount ? h.headStart - 1 : h.headStart;
+      lastBase = h.baseStart + (h.lines.length - 1);
+      // Distinct zero-context hunks have at least one surviving line between them.
+      requireThat(Number.isSafeInteger(lastBase) && before > lastHead && before + h.headCount <= entry.sourceLines.length, invalid);
+      lastHead = before + h.headCount;
+      if (h.headCount) requireThat(changes.get(h.headStart) === lastHead, invalid);
+      const size = Buffer.byteLength(JSON.stringify(h));
+      bytes += size;
+      total += size;
+      requireThat(bytes <= 50_000 && total <= 250_000, invalid + ' — comparison byte limit exceeded');
+    }
+  }
 }
 
 function validateBundle(bundle) {
@@ -86,11 +111,7 @@ function validateBundle(bundle) {
   validateContextMap(context.changedContext, 'changedContext', { requireNonEmpty: true });
   validateContextMap(context.additionalContext, 'additionalContext', { requireRanges: true });
   validateContextMap(context.deletedContext, 'deletedContext');
-  for (const entry of Object.values(context.changedContext)) {
-    if (entry.baseHunks === undefined) continue;
-    requireThat(context.evidenceMode === 'full-local' && entry.sourceKind === 'changed' && validBaseHunks(entry.baseHunks),
-      'Invalid base hunks in preparation bundle');
-  }
+  validateBaseHunks(context);
   const mode = context.recommendedReviewMode;
   const count = Object.keys(context.changedContext).length;
   const hasDeleted = Boolean(context.deletedContext && Object.keys(context.deletedContext).length > 0);

@@ -118,8 +118,8 @@ Each candidate uses `citations`, `harm` and `correction`. Add `departureId` only
 {
   "citations": [
     {"file":"src/total.ts","line":3,"text":"  sharedTotal = amount"},
-    {"file":"src/total.ts","line":1,"text":"sharedTotal = 0"},
-    {"file":"src/total.ts","line":4,"text":"  waitForReceipt()"},
+    {"file":"src/total.ts","line":1,"text":"let sharedTotal = 0"},
+    {"file":"src/total.ts","line":4,"text":"  await waitForReceipt()"},
     {"file":"src/total.ts","line":5,"text":"  return sharedTotal"}
   ],
   "harm":"A second request can replace the first request's total while it waits.",

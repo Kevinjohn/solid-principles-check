@@ -606,7 +606,9 @@ test('documented gate commands resolve a linked skill for both history modes', {
     await fs.symlink(path.dirname(path.dirname(workflow)), skill);
     const doc = await fs.readFile(path.join(skill, 'SKILL.md'), 'utf8');
     const commands = doc.split('## 7.')[1].split('```sh\n')[1].split('\n```')[0];
-    const [setup, local, portable] = commands.split(/^# .*\n/gm);
+    const [setup, ...gates] = commands.split(/(?=^node "\$cli" gate )/m);
+    assert.equal(gates.length, 2);
+    const [local, portable] = gates;
     const missing = spawnSync('sh', ['-c', setup], { cwd: project, encoding: 'utf8', env: { ...process.env, skill: '' } });
     assert.notEqual(missing.status, 0);
     assert.match(missing.stderr, /trusted skill directory/);
@@ -752,5 +754,49 @@ test('base hunks respect the aggregate cap and both snapshots’ ignore policies
       assert.deepEqual(entry.baseHunks, { hunks: [], omitted: 1 });
     }
     assert.doesNotMatch(await fs.readFile(state.context, 'utf8'), /private-first|private-second/);
+  });
+});
+
+test('imported base hunks use valid head coordinates and enforce the local UTF-8 budgets', async () => {
+  await fixture(async ({ put, git, stage, invoke }) => {
+    await put('a.ts', '// old header\nexport const a = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'original');
+    await put('a.ts', 'export const a = 1;\n');
+    const local = stage('--checker', checker);
+    const bundle = await read(path.join(local.directory, 'bundle.json'));
+    const file = path.join(local.directory, 'import.json');
+    const entries = bundle.prepareContext.changedContext;
+    const hunk = entries['a.ts'].baseHunks.hunks[0];
+    assert.equal(hunk.headStart, 0);
+    assert.equal(hunk.headCount, 0);
+    const submit = async (expected, reason) => {
+      await write(file, bundle);
+      const result = invoke('--checker', checker, '--bundle', file);
+      assert.equal(result.status, expected, result.stderr);
+      if (reason) assert.match(result.stderr, reason);
+    };
+    await submit(0);
+    const hunks = entries['a.ts'].baseHunks.hunks;
+    hunks.push({ ...hunk, baseStart: 3, headStart: 1 });
+    await submit(0);
+    hunks[1].headStart = 0;
+    await submit(2, /Invalid base hunks/);
+    hunks.pop();
+    for (const [headStart, headCount] of [[0, 1], [1, 1], [1, 2], [2, 0], [4, 3]]) {
+      Object.assign(hunk, { headStart, headCount });
+      await submit(2, /Invalid base hunks/);
+    }
+    Object.assign(hunk, { headStart: 0, headCount: 0, lines: [''] });
+    const room = 50_000 - Buffer.byteLength(JSON.stringify(hunk));
+    hunk.lines[0] = 'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+    await submit(0);
+    hunk.lines[0] += 'x';
+    await submit(2, /comparison byte limit/);
+    hunk.lines[0] = hunk.lines[0].slice(0, -1);
+    for (const name of ['b.ts', 'c.ts', 'd.ts', 'e.ts']) entries[name] = entries['a.ts'];
+    await submit(0);
+    entries['f.ts'] = entries['a.ts'];
+    await submit(2, /comparison byte limit/);
   });
 });
