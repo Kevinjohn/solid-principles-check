@@ -37,8 +37,8 @@ function readCommitConfigs(repoRoot, commit) {
 
 function touchedManifestOrLockfile(repoRoot, baseCommit, headCommit) {
   const git = (...args) => spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8' });
-  const diffNames = git('diff', '-z', '--name-only', baseCommit, headCommit);
-  const worktreeStatus = git('status', '--porcelain', '-z');
+  const diffNames = git('diff', '-z', '--no-renames', '--name-only', baseCommit, headCommit);
+  const worktreeStatus = git('status', '--porcelain', '-z', '--untracked-files=all');
   if (diffNames.status !== 0 || worktreeStatus.status !== 0) return true;
   const touched = diffNames.stdout.split('\0').filter(Boolean);
   const entries = worktreeStatus.stdout.split('\0').filter(Boolean);
@@ -55,13 +55,15 @@ function touchedManifestOrLockfile(repoRoot, baseCommit, headCommit) {
 
 export async function branchCompilerInputs(repoRoot, diff) {
   const git = (...args) => spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8' });
-  const [baseRef] = String(diff ?? '').split('...');
-  if (!baseRef) return null;
-  const mergeBaseRes = git('merge-base', baseRef, 'HEAD');
-  const headRes = git('rev-parse', 'HEAD');
-  if (mergeBaseRes.status !== 0 || headRes.status !== 0) return null;
-  const baseCommit = mergeBaseRes.stdout.trim();
-  const headCommit = headRes.stdout.trim();
+  const parts = String(diff ?? '').split('...');
+  if (parts.length !== 2 || parts[1] !== 'HEAD' || !parts[0] || parts[0].startsWith('-')) return null;
+  const base = git('rev-parse', '--verify', '--end-of-options', parts[0] + '^{commit}');
+  const head = git('rev-parse', '--verify', 'HEAD^{commit}');
+  if (base.status !== 0 || head.status !== 0) return null;
+  const headCommit = head.stdout.trim();
+  const merge = git('merge-base', '--all', base.stdout.trim(), headCommit);
+  if (merge.status !== 0 || merge.stdout.trim().includes('\n')) return null;
+  const baseCommit = merge.stdout.trim();
   if (touchedManifestOrLockfile(repoRoot, baseCommit, headCommit)) return null;
   const basePresets = await collectWorktreeCompilerPresets(repoRoot, readCommitConfigs(repoRoot, baseCommit));
   const headPresets = await collectWorktreeCompilerPresets(repoRoot, readCommitConfigs(repoRoot, headCommit));

@@ -573,6 +573,44 @@ test('workflow --branch supplies matching workspace node_modules presets and ski
   const cleanState = JSON.parse(clean.stdout);
   assert.equal(cleanState.analysisStatus, 'complete');
 
+  assert.equal(cleanState.compilerInputSource, 'checkout');
+  const compare = (range, ...extra) => {
+    const result = invoke('--diff', range, '--checker', checker, '--out', outDir, ...extra);
+    assert.ok(result.stdout, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const equivalent = compare('main...HEAD');
+  assert.equal(equivalent.compilerInputSource, 'checkout');
+  assert.equal(equivalent.analysisStatus, 'complete');
+  const bundle = state => read(path.join(state.directory, 'bundle.json'));
+  assert.deepEqual((await bundle(equivalent)).coverage, (await bundle(cleanState)).coverage);
+  for (const diff of ['main..HEAD', 'main...feat', 'HEAD...main']) {
+    assert.equal(compare(diff).compilerInputSource, 'none');
+  }
+  for (const alias of ['HEAD', 'WORKTREE']) assert.equal(compare(alias).compilerInputSource, 'local');
+  const empty = path.join(root, 'explicit.json');
+  await write(empty, { schemaVersion: 1, snapshots: { [cleanState.base]: {}, [cleanState.head]: {} } });
+  const explicit = compare('main...HEAD', '--compiler-inputs', empty);
+  assert.equal(explicit.compilerInputSource, 'explicit');
+  assert.equal(explicit.analysisStatus, 'incomplete');
+
+  const { branchCompilerInputs } = await import('../src/adapters/ts-js/branch_inputs.mjs');
+  const reuse = () => branchCompilerInputs(project, 'main...HEAD');
+  await put('nested/package.json', '{}');
+  assert.equal(await reuse(), null);
+  await fs.unlink(path.join(project, 'nested/package.json'));
+  assert.ok(await reuse());
+  git('mv', 'package.json', 'old.json');
+  assert.equal(await reuse(), null);
+  git('commit', '-qm', 'rename manifest');
+  assert.equal(await reuse(), null);
+  git('mv', 'old.json', 'package.json');
+  git('commit', '-qm', 'restore manifest');
+  assert.ok(await reuse());
+  await put('pnpm-lock.yaml', 'lockfileVersion: 9');
+  assert.equal(await reuse(), null);
+  await fs.unlink(path.join(project, 'pnpm-lock.yaml'));
+
   // If package.json changed on the branch, auto-presets must NOT be borrowed.
   await put('apps/api/package.json', '{"name":"api","type":"module","version":"1.0.1"}\n');
   git('add', '.');
