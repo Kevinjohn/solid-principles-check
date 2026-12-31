@@ -9,6 +9,7 @@
 | v0.6.0 | Compares effective findings across snapshots, reports coverage, adds versioned preparation bundles, changes exception matching and makes commenting opt-in. The CLI and Action run five mechanical checks. The portable skill handles twelve contextual assessments. |
 | v0.7.0 | Adds an opt-in branch readiness gate. Each review group must record `filesRead`. Start a fresh review if an older record lacks this field. The floating `v0` tag follows the highest stable 0.x GitHub release. |
 | v0.8.0 | Separates the shared review procedure from JS/TS evidence and examples. Keep the [language guide](../skills/solid-pr-review/languages/ts-js.md) with the skill. The five mechanical checks, twelve contextual assessments and branch readiness criteria are unchanged. |
+| v0.9.0 | Adds optional checks for the intended PR commits and [portable PR history](#portable-pr-history). Finish existing unlabelled review chains in their original checkout. Start portable history with a new PR. Approvals remain tied to their original location. |
 
 For a trial, record the exact Git SHA, consumer lockfile and checksum of the installed archive. Pin the Action to the reviewed SHA. A tag, a version printed by the tool or an existing SARIF baseline cannot identify all three revisions.
 
