@@ -57,7 +57,7 @@ function branchRange(target) {
 }
 
 async function maybeBuildBranchCompilerInputs(values, destination) {
-  if (!values.diff?.endsWith('...HEAD') || values['compiler-inputs'] !== undefined || values.bundle !== undefined) return null;
+  if (!values.diff?.includes('...') || values['compiler-inputs'] !== undefined || values.bundle !== undefined) return null;
   // Keep the analyser out of the launcher. The child CLI loads it separately.
   const helper = new URL('../../../src/adapters/ts-js/branch_inputs.mjs', import.meta.url);
   if (!existsSync(helper)) return null;
