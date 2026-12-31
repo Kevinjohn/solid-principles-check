@@ -37,7 +37,7 @@ export function renderRubrics(checklist) {
   lines.push('', '## Cross-cutting checks', '',
     '- **Performance**. Identify repeated work, allocation, I/O, contention or latency and its frequency. Do not infer a defect from abstraction shape.',
     '- **Compatibility**. Check visible inputs, outputs, errors, timing, ordering and public contracts. State the affected consumers or supported behavior.',
-    '- **Scope and proof**. Cite only supplied lines. If needed caller or contract evidence is missing, mark the candidate pending.');
+    '- **Scope and proof**. Cite only supplied lines. If missing evidence prevents a decision, reviewers use `unclear` and ask a specific question. Only independent verifiers use `pending` for an inconclusive candidate.');
   return lines.join('\n') + '\n';
 }
 
