@@ -21,6 +21,10 @@ test('the help, public exports and installed dependency surface stay mechanical'
   const help = invoke(['--help'], 0).stdout;
   assert.deepEqual([...help.matchAll(/^  solid-principles-check (\w+)/gm)].map(m => m[1]),
     ['check', 'prepare', 'explain', 'rules', 'init', 'gate']);
+  const gateHelp = help.split('Gate options:')[1].split('Check and prepare options:')[0];
+  for (const flag of ['review', 'target', 'expected-base', 'expected-head', 'repository-id', 'review-id', 'expected-previous-hash']) {
+    assert.ok(gateHelp.includes('  --' + flag + ' '), flag);
+  }
   assert.match(invoke(['review'], 2).stderr, /Unknown command "review"/);
   const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
   assert.deepEqual(Object.keys(pkg.dependencies), ['typescript']);

@@ -30,10 +30,17 @@ Usage:
   solid-principles-check init [--target <dir>] [--force]
   solid-principles-check gate --review <run/result/findings.json> [--target <repo>] [--expected-base <SHA> --expected-head <SHA>]
 
-Options:
+Gate options:
+  --review <path>         Completed run's result/findings.json
+  --target <dir>          Reviewed checkout (default: cwd)
+  --expected-base <SHA>   Trusted PR base commit, paired with --expected-head
+  --expected-head <SHA>   Trusted PR head commit, paired with --expected-base
+  Portable history requires both expected commits and all three options below:
   --repository-id <ID>    Trusted repository identity for portable review history
   --review-id <ID>        Trusted PR identity paired with --repository-id
   --expected-previous-hash <SHA256|none>  Require this predecessor, or a first review
+
+Check and prepare options:
   --target <dir>          Repository root or subdirectory to analyze (default: cwd)
   --diff <range>          Git diff range (e.g. origin/main...HEAD, A..B, or "auto")
   --all                   Scan all analyzable files instead of diff scope (cannot combine with --diff)

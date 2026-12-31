@@ -20,9 +20,11 @@ In the project you’re changing, ask your coding agent to run the review.
 
 The skill reads the target without changing it and saves evidence privately outside the repository. It runs inside your coding agent. The checker needs no separate LLM API key.
 
+If you need [portable PR history](docs/SPEC.md#portable-pr-history) across checkouts, give the agent both trusted IDs (`--repository-id` and `--review-id`) **before the first run**.
+
 ## Before marking the PR ready
 
-From the target checkout, use the completed branch review’s directory and the same checker.
+From the target checkout, use the completed branch review’s directory and the same checker. For portable history use the [portable gate command](skills/solid-pr-review/SKILL.md#7-check-branch-readiness). For default checkout history run
 
 ```sh
 node /path/to/solid-principles-check/bin/solid-principles-check.mjs gate --review "$directory/result/findings.json"

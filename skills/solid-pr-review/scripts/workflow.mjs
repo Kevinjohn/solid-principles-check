@@ -333,6 +333,8 @@ function advance(directory, initial) {
   if (previous.length) requireThat(digest(read(previous[1])) === session.previousReportHash, 'Previous report changed.');
   const { analysisStatus, exitCode } = scope.bundle;
   const state = { directory, analysisStatus, exitCode, compilerInputSource: session.compilerInputSource,
+    historyMode: scope.bundle.reviewIdentity ? 'portable' : 'checkout',
+    readiness: scope.bundle.diff?.headCommit && scope.bundle.targetPrefix === '' ? 'not-checked' : 'not-applicable',
     mode: scope.context.recommendedReviewMode,
     evidenceMode: scope.context.evidenceMode ?? 'bounded',
     ...comparisonDetails(scope.bundle.diff, scope.context.recommendedReviewMode),
