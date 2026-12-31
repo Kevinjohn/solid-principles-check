@@ -20,6 +20,9 @@ const location = item => {
     harm: item.harm, correction: item.correction,
     anchor: anchorOf(citation.text), verdict: item.verdict };
 };
+// A unique source line can move between unrelated operations. Stable finding
+// keys may follow text, but an approval still belongs to one exact site.
+const moved = (entry, site) => entry.moved === true || entry.file !== site.file || entry.line !== site.line;
 const fingerprint = item => digest([item.ruleId, item.file, item.anchor]);
 const makeKey = (item, projectId, disambiguator = null) =>
   item.ruleId + '-' + digest([projectId, fingerprint(item), disambiguator]).slice(0, 24);
@@ -65,9 +68,10 @@ export function previousEntries(previous) {
     'Invalid previous history');
   const keys = new Set();
   for (const entry of history.records) {
-    record(entry, ['key', 'ruleId', 'file', 'line', 'anchor', 'verdict', 'state', 'reason', 'origin', 'resolution', 'harm', 'correction', 'evidenceHash', 'latestEvidenceHash', 'anchorCount', 'previouslyVerified'], 'history entry');
+    record(entry, ['key', 'ruleId', 'file', 'line', 'anchor', 'verdict', 'state', 'reason', 'origin', 'resolution', 'harm', 'correction', 'evidenceHash', 'latestEvidenceHash', 'anchorCount', 'previouslyVerified', 'moved'], 'history entry');
     requireThat(typeof entry.key === 'string' && entry.key.startsWith(entry.ruleId + '-') && /^SOLID-[A-Z]\d{2}-[a-f0-9]{24}$/.test(entry.key) &&
       !keys.has(entry.key) && (entry.evidenceHash === null || hex(entry.evidenceHash)) &&
+      (entry.moved === undefined || entry.moved === true) &&
       (entry.latestEvidenceHash === undefined || hex(entry.latestEvidenceHash)) &&
       (entry.anchorCount === undefined || (Number.isSafeInteger(entry.anchorCount) && entry.anchorCount >= 0)) &&
       (entry.previouslyVerified === undefined || entry.previouslyVerified === true) &&
@@ -234,13 +238,15 @@ export function validateResolutions(resolutions, previous, scope, review, omissi
 
 function sameClaim(entry, item, origin, context) {
   const citation = item.citations[0];
+  if (item.departureId !== undefined && moved(entry, citation)) return false;
   return entry.ruleId === item.ruleId && entry.harm === item.harm &&
     currentFileFor(entry, origin, context) === citation.file &&
     entry.anchor === anchorOf(citation.text) && entry.line === citation.line;
 }
 
-function matchesFor(candidate, entries, origin, context) {
+function matchesFor(candidate, entries, origin, context, departureId) {
   const matches = entries.filter(entry => {
+    if (departureId !== undefined && moved(entry, candidate)) return false;
     if (!lineage(entry.origin, origin) || entry.ruleId !== candidate.ruleId || entry.anchor !== candidate.anchor) return false;
     if (entry.origin.snapshotId === origin.snapshotId && entry.line !== candidate.line) return false;
     return currentFileFor(entry, origin, context) === candidate.file;
@@ -281,7 +287,8 @@ export function reconcile(report, scope, { previous = null, resolutions = null }
   const evidenceByFile = new Map();
   const previousReportHash = previous ? digest(previous) : null;
   const confirmationsByKey = confirmations(resolutions, previous, scope, { groups: report.groups }, origin, entries, omissions);
-  const possible = candidates.map(candidate => matchesFor(candidate, entries, origin, scope.context));
+  const possible = candidates.map((candidate, i) => matchesFor(candidate, entries, origin, scope.context,
+    report.findings[i].departureId));
   for (const [index, candidate] of candidates.entries()) {
     const matches = possible[index];
     const prior = uniquePriorMatch(matches, possible, candidate, origin, scope.context);
@@ -314,6 +321,7 @@ export function reconcile(report, scope, { previous = null, resolutions = null }
       Boolean(prior && (prior.verdict === 'verified' || prior.previouslyVerified));
     const count = anchorOccurrences(scope.context, candidate.file, candidate.anchor);
     records.push({ ...candidate, key, evidenceHash, anchorCount: count,
+      ...(prior && moved(prior, candidate) ? { moved: true } : {}),
       ...(keepPriorEvidence ? { latestEvidenceHash: fileEvidence.idxHash } : {}),
       ...(previouslyVerified ? { previouslyVerified: true } : {}),
       state: prior ? 'persisting' : 'new',
