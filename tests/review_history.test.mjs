@@ -497,3 +497,62 @@ test('legacy selection exclusions preserve history evidence, required omissions 
     assert.equal(Boolean(report.history.sources[record.evidenceHash]), required !== true);
   }
 });
+
+function approved(f) {
+  const [candidate] = f.decisions;
+  const { file, line } = candidate.citations[0];
+  f.scope.departures.push({ id: 1, ruleId, file, line, reason: 'Approved only at this site.' });
+  candidate.departureId = 1;
+  f.review.groups[0].items[0].status = 'departure';
+  return f;
+}
+
+test('an approved refund construction cannot absorb the original buy blocker', () => {
+  const first = build(fixture());
+  const next = approved(fixture({ line: 6, head: 'c', snapshot: 'b' }));
+  next.scope.context.changedContext[file].sourceLines.unshift({ line: 2, text: text + ' // buy' });
+  next.decisions[0].harm = 'Coupling in refund.';
+  const result = build(next, { previous: first });
+  assert.deepEqual(result.history.records.map(r => r.state), ['new', 'unassessed']);
+  assert.equal(result.history.records[1].key, first.findings[0].key);
+  assert.deepEqual(readiness(result, true).reasons, ['unassessed-violations']);
+  const repeated = build(next, { previous: result });
+  assert.equal(repeated.summary.carriedVerified, 1);
+  assert.equal(repeated.findings[0].key, result.findings[0].key);
+});
+
+test('an intervening move or pending review cannot transfer approval eligibility', () => {
+  const first = build(fixture());
+  for (const verdict of ['verified', 'pending']) {
+    const moved = build(fixture({ line: 6, head: 'c', snapshot: 'b', verdict }), { previous: first });
+    assert.equal(moved.findings[0].key, first.findings[0].key);
+    const approvedLater = build(approved(fixture({ line: 6, head: 'd', snapshot: 'c' })), { previous: moved });
+    assert.deepEqual(readiness(approvedLater, true).reasons, ['unassessed-violations']);
+  }
+  const disproved = build(approved(fixture({ line: 6, head: 'c', snapshot: 'b', verdict: 'disproved' })), { previous: first });
+  assert.deepEqual(readiness(disproved, true).reasons, ['unassessed-violations']);
+});
+
+test('a same-site approval still covers the matching finding', () => {
+  const first = build(fixture());
+  const second = build(approved(fixture({ head: 'c', snapshot: 'b' })), { previous: first });
+  assert.equal(second.findings[0].key, first.findings[0].key);
+  assert.equal(readiness(second, true).ready, true);
+});
+
+test('a round trip cannot hide an intervening blocker under the first approval', () => {
+  const first = build(approved(fixture()));
+  const away = build(fixture({ line: 6, head: 'c', snapshot: 'b' }), { previous: first });
+  const back = build(fixture({ head: 'd', snapshot: 'c' }), { previous: away });
+  const repeated = build(approved(fixture({ head: 'e', snapshot: 'd' })), { previous: back });
+  assert.deepEqual(readiness(repeated, true).reasons, ['unassessed-violations']);
+});
+
+test('a disproved departure cannot dismiss a pending claim through a rename', () => {
+  const first = build(fixture({ verdict: 'pending' }));
+  const next = approved(fixture({ path: 'src/new.ts', rename: { 'src/new.ts': file },
+    snapshot: 'b', base: 'b', head: 'c', verdict: 'disproved' }));
+  assert.deepEqual(readiness(build(next, { previous: first }), true).reasons, ['pending']);
+  const same = build(approved(fixture({ verdict: 'disproved' })), { previous: first });
+  assert.equal(readiness(same, true).ready, true);
+});
