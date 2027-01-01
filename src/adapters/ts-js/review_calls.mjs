@@ -1,9 +1,13 @@
 import ts from 'typescript';
 import { getReviewLineNumber, unwrapTypeExprs } from './ast_utils.mjs';
 
+function callableInitializer(value) {
+  return value && unwrapTypeExprs(ts.isExportAssignment(value) ? value.expression : value.initializer);
+}
+
 function declarationsForCall(node, symbol, checker) {
   const value = symbol.valueDeclaration;
-  const initializer = unwrapTypeExprs(ts.isExportAssignment(value) ? value.expression : value.initializer);
+  const initializer = callableInitializer(value);
   const declaration = initializer && ts.isClassExpression(initializer) ? initializer : value;
   const declarations = symbol.declarations ?? [value];
   if (symbol.flags & ts.SymbolFlags.Accessor) return declarations.filter(ts.isGetAccessorDeclaration);
@@ -117,13 +121,12 @@ export function reviewCalls(source, checker, targets, implementations, readConst
       if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
       const value = symbol?.valueDeclaration;
       if (sourcePaths && ts.isCallExpression(node)) {
-        const signature = checker.getResolvedSignature(node)?.declaration;
-        // Explicit function types and overload signatures have no body.
-        const initializer = unwrapTypeExprs(value?.initializer);
-        const implementation = signature?.body ? signature
-          : initializer && ts.isFunctionLike(initializer) ? initializer
-          : symbol?.declarations?.find(d => ts.isFunctionLike(d) && d.body);
-        const owner = implementation?.getSourceFile();
+        // A typeof annotation can borrow a different function's signature.
+        const initializer = callableInitializer(value);
+        const implementation = initializer && ts.isFunctionLike(initializer) ? initializer
+          : symbol?.declarations?.find(d => ts.isFunctionLike(d) && d.body)
+            ?? checker.getResolvedSignature(node)?.declaration;
+        const owner = implementation?.body && implementation.getSourceFile();
         const file = sourcePaths.get(owner);
         if (file && owner !== source) {
           callees.push({ file, start: getReviewLineNumber(source, node.getStart(source)),

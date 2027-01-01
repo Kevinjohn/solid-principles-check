@@ -329,7 +329,8 @@ test('field-only callers use spare capacity without displacing imports or creati
 test('local changed calls include implementations through CommonJS and ESM re-exports without expanding dependencies', async t => {
   const { project, put, commit, launch } = await fixture(t);
   await put('overload.ts', 'export function valid(v: string): boolean;\nexport function valid(v: string) { return !!v; }\n');
-  await put('typed.ts', 'export const parse: (v: string) => boolean = v => !!v;\n');
+  await put('shape.ts', 'export function shape(v: string) { return false; }\n');
+  await put('typed.ts', "import { shape } from './shape';\nexport const parse: typeof shape = v => !!v;\n");
   await put('barrel.ts', "export { valid } from './overload';\nexport { parse } from './typed';\n");
   await put('cli.ts', "import { valid, parse } from './barrel';\nvalid('old');\nparse('old');\n");
   await put('helper.js', 'module.exports = value => value;\n');
@@ -350,11 +351,11 @@ test('local changed calls include implementations through CommonJS and ESM re-ex
   const { bundle } = await launch('--diff', 'HEAD^..HEAD');
   const { additionalContext, changedContext } = bundle.prepareContext;
   assert.deepEqual(Object.keys(changedContext).sort(), ['cli.js', 'cli.mjs', 'cli.ts']);
-  assert.match(additionalContext['typed.ts'].sourceLines[0].text, /const parse/);
+  assert.match(additionalContext['typed.ts'].sourceLines[1].text, /const parse/);
   for (const file of ['valid.js', 'valid.mjs', 'overload.ts']) {
     assert.match(additionalContext[file]?.sourceLines[1]?.text ?? '', /function valid/, file);
   }
-  for (const file of ['other.js', 'other.mjs', 'helper.js', 'helper.mjs']) {
+  for (const file of ['other.js', 'other.mjs', 'helper.js', 'helper.mjs', 'shape.ts']) {
     assert.equal(additionalContext[file], undefined, file);
   }
   const options = { repoRoot: project, diffSpec: 'HEAD^..HEAD' };
