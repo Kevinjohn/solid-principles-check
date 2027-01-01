@@ -38,7 +38,7 @@ Resume either mode with `node "$skill/scripts/workflow.mjs" --resume "$directory
 
 Read the returned JSON. Remember its `directory`. Use the same resume command after each requested stage until `complete`.
 
-In `context.md`, `CHG` marks a changed line, `DEL` a surviving deletion boundary and `AFF` an affected location. Check primary citation eligibility against the supplied ranges. Copy exact text from the snapshot. Never cite removed text or infer text across omitted ranges.
+In `context.md`, `CHG` marks a changed line, `BOUNDARY` a surviving head line beside a deletion and `AFF` an affected location. Check primary citation eligibility against the supplied ranges. Copy exact text from the snapshot. Never cite removed text or infer text across omitted ranges.
 
 - **review**. Use the review index in `context.md` when available. Jump to the numbered source for each assigned file and follow relevant calls and contracts. Supporting files appear inline up to 300 lines total, then in `supporting.md`. Omit markers from citations. Treat leads as navigation only. Complete the named `review.json` across groups. Before resuming, [challenge a high-risk pass](#challenge-a-high-risk-pass) when applicable. For rechecks compare `previous.json` and record supported [resolutions](#5-recheck-previous-findings).
 - **verify**. Assign the named `verify.json` to an independent verifier. Do not verify your own findings. If none is available, leave the queue open and give the user its path.
