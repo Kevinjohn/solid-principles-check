@@ -18,6 +18,8 @@ In the project you’re changing, ask your coding agent to run the review.
 
 > Review this branch for SOLID against the PR base. Verify findings independently and report any gaps in coverage.
 
+The experimental review index points to callers, contracts and code worth a closer look. For example, it can show where an operation reads just one field of a larger required input. Reviewers check the caller's actual burden before raising a finding.
+
 The skill reads the target without changing it and saves evidence privately outside the repository. It runs inside your coding agent. The checker needs no separate LLM API key.
 
 If you need [portable PR history](docs/SPEC.md#portable-pr-history) across checkouts, give the agent both trusted IDs (`--repository-id` and `--review-id`) **before the first run**.

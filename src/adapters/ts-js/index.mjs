@@ -15,6 +15,8 @@ import { analyzeClassNode } from './class_analyzer.mjs';
 import { buildResolverContext, resolveEmittedTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
 import { resolveDirectoryEntry } from './directory_entry.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
+import { reviewLeads } from './review_leads.mjs';
+import { reviewCalls } from './review_calls.mjs';
 
 function commonJsExport(node, checker) {
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return null;
@@ -116,6 +118,30 @@ function collectExportFromStatement(stmt, sourceFile, recordImport) {
       isReExport: true, usageNode: stmt.moduleSpecifier });
 }
 
+function enclosingExpression(node) {
+  while (ts.isParenthesizedExpression(node.parent) || ts.isAsExpression(node.parent) ||
+    ts.isTypeAssertionExpression(node.parent) || ts.isSatisfiesExpression(node.parent) ||
+    ts.isNonNullExpression(node.parent)) node = node.parent;
+  return node;
+}
+
+function eagerLoad(node, dynamic) {
+  if (dynamic && !ts.isAwaitExpression(enclosingExpression(node).parent)) return false;
+  for (let child = node; child.parent; child = child.parent) {
+    const parent = child.parent;
+    // Computed keys execute when defining the class, even for instance members.
+    if (ts.isComputedPropertyName(child)) continue;
+    if (ts.isPropertyDeclaration(parent) && child === parent.initializer &&
+        !parent.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword)) return false;
+    if (!ts.isFunctionLike(parent)) continue;
+    if (dynamic || !(ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) ||
+        parent.asteriskToken || parent.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) return false;
+    const expression = enclosingExpression(parent);
+    if (!ts.isCallExpression(expression.parent) || expression.parent.expression !== expression) return false;
+  }
+  return true;
+}
+
 function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
   function walk(node) {
     if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteralLike(node.arguments[0])) {
@@ -138,15 +164,7 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
             }
           }
         }
-        let isDeferred = isDynImport;
-        if (isRequire) {
-          for (let parent = node.parent; parent && parent !== sourceFile; parent = parent.parent) {
-            if (ts.isFunctionLike(parent) || ts.isMethodDeclaration(parent) || ts.isGetAccessor(parent) || ts.isSetAccessor(parent)) {
-              isDeferred = true;
-              break;
-            }
-          }
-        }
+        const isDeferred = !eagerLoad(node, isDynImport);
         recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, isRequire, isRuntimeCall: true, usageNode: node.arguments[0] });
       }
     }
@@ -400,7 +418,7 @@ export const tsJsAdapter = Object.freeze({
   paths,
   project,
   isFallback: false,
-  async analyze({ files, allRepoFiles, sourceMap, probedPaths, compilerPresets, projectContext = null, config = null, configPath = null }) {
+  async analyze({ files, allRepoFiles, sourceMap, probedPaths, compilerPresets, reviewFiles, projectContext = null, config = null, configPath = null }) {
     const sharedResolver = buildResolverContext(allRepoFiles, sourceMap, probedPaths);
     const groups = new Map();
     for (const relPath of files) {
@@ -423,8 +441,20 @@ export const tsJsAdapter = Object.freeze({
       });
       const resolverCtx = { ...sharedResolver, snapshotProject };
       projectDiagnostics.push(...(snapshotProject.projectDiagnostics ?? []));
+      const targets = new Map();
+      if (reviewFiles?.size) {
+        for (const [file, source] of snapshotProject.sourceFiles) {
+          if (reviewFiles.has(file)) targets.set(source, file);
+        }
+      }
       for (const relPath of groupFiles) {
-        fileIRs.push(analyzeSingleFile(relPath, sourceMap.get(relPath), resolverCtx, snapshotProject));
+        const ir = analyzeSingleFile(relPath, sourceMap.get(relPath), resolverCtx, snapshotProject);
+        fileIRs.push(ir);
+        if (!targets.size || ir.isGenerated) continue;
+        const source = snapshotProject.sourceFiles.get(relPath);
+        if (!source) continue;
+        if (targets.has(source) && !ir.isTest) ir.reviewLeads = reviewLeads(source, snapshotProject.checker);
+        if (ir.imports.some(imp => imp.resolvedPath)) ir.reviewCalls = reviewCalls(source, snapshotProject.checker, targets);
       }
     }
     return { ...createStructuralIR(fileIRs), projectDiagnostics };

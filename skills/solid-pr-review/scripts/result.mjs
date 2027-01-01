@@ -154,25 +154,54 @@ function renderCandidate(item) {
   return lines;
 }
 
+function nextAction(report, open, limiting) {
+  if (report.mode === 'skip-unsupported') return 'Use a language-specific review for the unsupported changes.';
+  if (report.mode === 'skip-no-source') return 'No surviving source was available for assessment. Check the scope and deleted files.';
+  if (report.mechanical.shouldFail) return 'Address the mechanical threshold breach detailed below.';
+  if (open) {
+    const { file, line } = open.citations[0];
+    return '**' + open.ruleId + '** at ' + codeSpan(file + ':' + line) + ' — ' + literal(open.harm) + ' ' + literal(open.correction);
+  }
+  if (report.summary.pending || report.summary.unclear || report.summary.carriedPending || report.summary.carriedVerified) {
+    return 'Review the [open questions and carried findings](unclear.md).';
+  }
+  if (limiting || report.mechanical.analysisStatus !== 'complete') return 'Check the [coverage limits](#coverage) before relying on this review.';
+  if (report.diff?.headCommit && report.targetPrefix === '') return 'Check branch readiness separately with the gate.';
+  return 'Confirm the reviewed scope before applying these conclusions.';
+}
+
+function outcomeLines(report, limiting) {
+  const { summary, mechanical, diff } = report;
+  const open = report.findings.filter(item => item.verdict === 'verified' && item.departureId === undefined);
+  const active = mechanical.findings.length;
+  const scope = diff?.headCommit ? 'Base ' + codeSpan(diff.baseCommit) + ' → head ' + codeSpan(diff.headCommit)
+    : diff ? 'Working tree' : 'Inventory';
+  const counts = [open.length + ' verified open', (summary.verified - open.length) + ' approved',
+    summary.pending + ' pending', summary.unclear + ' unclear', summary.disproved + ' disproved'];
+  if (summary.carriedVerified || summary.carriedPending) {
+    counts.push('carried open: ' + summary.carriedVerified + ' verified, ' + summary.carriedPending + ' pending');
+  }
+  return [
+    '## Outcome', '',
+    scope + ' · ' + codeSpan(report.targetPrefix || '.') + ' · ' + report.mode, '',
+    '- **Mechanical** ' + active + ' active, ' + mechanical.analysisStatus + ', exit ' + mechanical.exitCode +
+      '. Threshold ' + codeSpan(mechanical.failOn) + (mechanical.shouldFail ? ' breached.' : ' untriggered.'),
+    '- **Advisory** ' + counts.join(', ') + '.',
+    '- **Coverage** ' + limiting + ' limiting omissions. ' + (report.evidenceMode === 'full-local'
+      ? 'Full snapshot-consistent local source was supplied.' : 'Scope is limited to the supplied excerpts.'), '',
+    nextAction(report, open[0], limiting), '',
+  ];
+}
+
 export function markdown(report) {
   const { summary, mechanical: result } = report;
   const allDecisions = [...report.findings, ...report.dismissed];
-  const carriedPendingCount = carriedPending(report).length;
-  const carriedVerifiedCount = carriedVerified(report).length;
-  const evidenceNote = report.evidenceMode === 'full-local'
-    ? 'Full snapshot-consistent local source was supplied.'
-    : 'Scope is limited to the supplied excerpts.';
-  const lines = ['# SOLID advisory review', '',
-    'Checker ' + codeSpan(report.checkerCommit) + '. Generation ' + codeSpan(report.generation) + '.', '',
-    report.status + ' (' + report.mode + '). ' + evidenceNote, '',
+  const limiting = report.omissions.filter(limitsCoverage);
+  const lines = ['# SOLID advisory review', '', ...outcomeLines(report, limiting.length),
     ...comparisonWarnings(report.diff, report.mode).flatMap(code => [code === 'empty-commit-range'
       ? 'Warning — effective base and head are identical. Check the requested range and comparison operator.'
       : 'Warning — no production source selected for working-tree review. Use a branch comparison to review committed work.', '']),
-    'This review: ' + summary.verified + ' verified, ' + summary.disproved + ' disproved, ' + summary.pending +
-      ' pending, ' + summary.unclear + ' unclear' +
-      (carriedVerifiedCount || carriedPendingCount
-        ? `; carried open: ${carriedVerifiedCount} verified, ${carriedPendingCount} pending` : '') +
-      '. [Follow-up questions](unclear.md)', '',
+    report.status + '. Checker ' + codeSpan(report.checkerCommit) + '. Generation ' + codeSpan(report.generation) + '.', '',
     '## Mechanical result', '', result.analysisStatus + ', exit ' + result.exitCode + '. Advisory decisions cannot change this result.', '',
     '| Check | Status | Active | Departures | Resolved |', '|---|---|---:|---:|---:|',
     ...result.checks.map(c => '| ' + [c.id, c.status, c.active, c.departures, c.resolved].join(' | ') + ' |'), '',
@@ -195,7 +224,7 @@ export function markdown(report) {
   lines.push('## Review history', '',
     report.history.previousReportHash === null ? 'No earlier report supplied.' :
     `${count('new')} new, ${count('persisting')} persisting, ${count('resolved')} resolved, ${count('dismissed')} dismissed. ` +
-    `Unassessed from earlier reviews: ${carriedVerifiedCount} verified, ${carriedPendingCount} pending.`, '');
+    `Unassessed from earlier reviews: ${summary.carriedVerified} verified, ${summary.carriedPending} pending.`, '');
   for (const entry of report.history.records) {
     lines.push('- ' + entry.state + ' ' + entry.ruleId + ' ' + codeSpan(`${entry.file}:${entry.line}`) +
       ' (' + codeSpan(entry.key) + ') ' + literal(entry.reason));
@@ -208,7 +237,6 @@ export function markdown(report) {
   }
   if (!report.history.records.length) lines.push('No open advisory findings or new resolutions.');
   lines.push('');
-  const limiting = report.omissions.filter(limitsCoverage);
   const informational = report.omissions.filter(item => !limitsCoverage(item));
   lines.push('## Coverage', '', report.omissions.length + ' omissions or limits (' + limiting.length +
     ' limiting, ' + informational.length + ' informational). See [full records](findings.json).', '');

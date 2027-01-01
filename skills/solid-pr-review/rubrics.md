@@ -66,7 +66,7 @@ In a **full-repository inventory** (`--all`), there is no diff history: evaluate
 
 - **Criterion**. A narrow operation requires callers to construct unrelated capabilities.
 - **Applies when**. The parameter contract and actual reads or forwarding are supplied.
-- **Evidence**. Cite required members the operation neither reads nor forwards. Show the burden on an existing caller or give an otherwise valid minimal call rejected by the declared type. A focused test that must invent an unrelated value is sufficient, even if existing callers already have the full object.
+- **Evidence**. Compare required members with values read or forwarded. Name the unrelated required member. Show the burden on an existing caller or an otherwise valid minimal call rejected by the declared type. A focused test is sufficient even if existing callers have the full object.
 - **Limits**. Exclude fixed boundary signatures, intentional forwarding and requirements justified by whole-value invariants.
 
 ### I03: Client role divergence
@@ -89,14 +89,14 @@ In a **full-repository inventory** (`--all`), there is no diff history: evaluate
 
 - **Criterion**. Policy silently relies on ambient infrastructure that callers cannot control through the contract.
 - **Applies when**. Resolved bindings and relevant control flow are supplied.
-- **Evidence**. Trace the ambient read or effect and its impact on testing or behavior.
+- **Evidence**. Trace the actual binding and value from ambient read through defaults and overrides to its final use. Demonstrate caller-visible behavior or testing impact, including precedence when inputs conflict.
 - **Limits**. Local values, shadowed bindings and explicit configuration can be appropriate.
 
 ### D06: Shared mutable state and lifecycle coupling
 
 - **Criterion**. Shared state allows callers to interfere or imposes implicit lifecycle ordering.
 - **Applies when**. Reads, writes and state lifetime are supplied.
-- **Evidence**. Trace interfering operations, ordering, invalidation and consequences.
+- **Evidence**. Trace interfering calls or follow setup through failure, cleanup and re-entry. Identify state lifetime and demonstrate interference or an invalid lifecycle consequence.
 - **Limits**. Local memoization and synchronization preserving an invariant can be appropriate.
 
 ## Cross-cutting checks

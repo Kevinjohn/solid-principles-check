@@ -120,6 +120,7 @@ function buildFileContextEntry(relPath, fileIR, scope, excerpt, bindingLines = [
     imports,
     constructions: bounded(constructions, structLimit, 'constructions', value => value),
     structuralOmissions,
+    ...(fullSource && fileIR.reviewLeads?.length && { reviewLeads: fileIR.reviewLeads }),
     ...(bindingLines.length && { bindingLines: [...new Set(bindingLines)].sort((a, b) => a - b) }),
     ...excerpt,
   };
@@ -445,7 +446,7 @@ export function buildPrepareContext({ registry, scope, headIR, headSources, base
   return {
     schemaVersion: '1.0',
     evidenceMode: fullSource ? 'full-local' : 'bounded',
-    ...buildReviewExpansion({ registry, scope, headIR, headSources, production, affected, policy, compilerInputs,
+    ...buildReviewExpansion({ registry, scope, headIR, headSources, production, affected, changedContext, policy, compilerInputs,
       request: contextRequest, analysisStatus, fullSource }),
     recommendedReviewMode,
     changedProductionCodeCount: production.length,

@@ -56,6 +56,8 @@ A repository promises `list(tenantId)`, but an implementation returns all record
 
 Apply the tenant restriction or narrow the contract. Test through the repository contract with records belonging to two tenants.
 
+For an optional `transaction`, `client`, `signal` or scope, find a caller that supplies it and follow that value to the database operation, request, or nested scope. A type-compatible method that drops the value can violate the promised behavior. An omitted optional value, or an explicitly documented hint, does not establish a violation.
+
 ### SOLID-L04
 
 A caller checks for a particular read-only implementation before invoking a required write. Checking a capability explicitly negotiated by the contract can be appropriate.
@@ -80,6 +82,8 @@ A formatter accepts a whole application context although it only reads `locale`,
 
 Pass the locale or a narrow formatting contract if the caller burden is demonstrated. Test formatting with a minimal value and check existing callers.
 
+Compare each required member with what the operation reads or forwards. If a minimal valid call is rejected, identify the unused member the caller must invent. If the value is forwarded to an operation that consumes that member, or a whole-value invariant requires it, the larger input can be valid.
+
 ### SOLID-I03
 
 Reporting clients only call `read` while administration clients call `delete`, and changes to administration operations force reporting clients to change. Different optional methods alone establish no coupling.
@@ -98,8 +102,12 @@ A pricing function reads a rate from the process environment, so two callers can
 
 Pass the rate or an explicit configuration value. Test two rates in the same process and verify configuration loading at the boundary.
 
+Trace precedence through every merge. In one options flow, an explicit command-line log level is saved, then inherited configuration is applied later and overwrites it. A regression test should assert which value wins when both are set. An environment read performed once at the configuration boundary and passed explicitly is a nearby valid case.
+
 ### SOLID-D06
 
 Two requests mutate a shared current tenant, and an awaited operation can resume using the other request's tenant. A private immutable cached value does not create that interference.
 
 Pass tenant state per request or isolate its lifetime. Use a controlled interleaving to verify each request retains its own tenant.
+
+Trace setup through every exit. A factory can subscribe an effect and then throw before returning its disposer, leaving work active after the caller believes creation failed. Check that cleanup runs on failure and that no later callback occurs. Also compare cached and uncached paths: a fast path that preserves an argument does not rule out a cold path that drops it. A disposal path that unsubscribes before releasing shared state can be a valid control.

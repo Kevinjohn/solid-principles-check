@@ -11,6 +11,7 @@ import { checkReview } from './review.mjs';
 import { digest, isCommit, loadScope, requireThat } from './scope.mjs';
 import { limitsCoverage, comparisonDetails, blankFields, missingReviewFields } from './diagnostics.mjs';
 import { reviewIdentity, checkContinuity } from './continuity.mjs';
+import { appendReviewIndex } from './review_index.mjs';
 import { previousEntries } from './history.mjs';
 
 const root = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -225,11 +226,13 @@ function writeReadableContext(directory, scope) {
     }
     lines.push('');
   }
+  const rows = appendReviewIndex(lines, context, groups);
   for (const group of groups) {
     lines.push(`## Group: ${group.name}`, '');
     for (const file of group.files) {
       const entry = context.changedContext[file];
       if (!entry) continue;
+      if (rows.has(file)) lines[rows.get(file)] += ' — context.md line ' + (lines.length + 1);
       lines.push(`### ${file} (${entry.sourceKind}, omittedLines=${entry.omittedLines})`, '');
       appendBaseHunks(lines, entry);
       for (const row of entry.sourceLines) {
@@ -263,7 +266,7 @@ function writeReadableContext(directory, scope) {
       const supportLines = ['# Supporting Context (read-only view of prepareContext.additionalContext)', ''];
       lines.push('Full numbered supporting files are in `supporting.md` (and `bundle.json` under `prepareContext.additionalContext`):', '');
       for (const file of addFiles) {
-        lines.push(`- \`${file}\` (${additional[file].sourceLines.length} lines)`);
+        lines.push(`- \`${file}\` (${additional[file].sourceLines.length} lines) — supporting.md line ${supportLines.length + 1}`);
         supportLines.push(`## ${file}`, '');
         for (const row of additional[file].sourceLines) supportLines.push(`${row.line}: ${row.text}`);
         supportLines.push('');

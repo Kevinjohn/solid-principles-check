@@ -32,11 +32,11 @@ A caller checks `store instanceof ReadOnlyStore` before invoking a required `wri
 
 ### SOLID-D05
 
-A pricing function reads `process.env.RATE` without receiving configuration, so callers cannot independently test two rates. A locally bound variable named `process` may have no ambient effect.
+A pricing function reads `process.env.RATE` without receiving configuration, so callers cannot independently test two rates. Trace the actual binding, then follow defaults and merges to the final read. Try setting both a CLI option and inherited config to expose precedence inversions, such as a later inherited value replacing an explicit CLI choice. A locally bound variable named `process`, or an environment read confined to a configuration boundary whose result is passed explicitly, may have no ambient policy dependency.
 
 ### SOLID-L03
 
-For an optional control parameter such as `trx?`, `client?`, `signal?` or a scope, check the declared semantics and follow the supplied value into the implementation. Optionality permits omission by the caller. It says nothing on its own about what happens when a caller supplies a value.
+For an optional control parameter such as `trx?`, `client?`, `signal?` or a scope, check the declared semantics and find a caller that supplies it. Follow the value through wrappers to the operation that must honor it. Optionality permits omission by the caller. It says nothing on its own about what happens when a caller supplies a value. A parameter explicitly documented as a best-effort hint is a valid case for ignoring it.
 
 ### SOLID-S01
 
@@ -48,7 +48,7 @@ A `switch` over a discriminated union can deliberately cover a closed protocol. 
 
 ### SOLID-I02
 
-TypeScript checks the required fields structurally. If a formatter reads only `locale`, ask whether a value with just that property satisfies the signature. A `Pick` type can help test that question. Check for a framework callback signature, forwarding or an invariant that needs the whole value.
+TypeScript checks the required fields structurally. If a formatter reads only `locale`, ask whether a value with just that property satisfies the signature. A `Pick` type can help test that question. Then check every forward: a permission check that only reads `permissions` may still need the whole token if it forwards it to a callee that reads `app`. Framework callback signatures and whole-value invariants can also justify the larger input. Report the rejected minimal call and unused required member only when no such use or contract explains them.
 
 ### SOLID-D03
 
@@ -56,4 +56,4 @@ Trace a concrete import from policy code to an external effect. A test that must
 
 ### SOLID-D06
 
-Trace two invocations across an `await`. Identify the write, the suspension and the later read. Module variables may be shared across requests. Per-invocation bindings can still point to the same mutable object, so check identity and lifetime.
+Trace two invocations across an `await`. Identify the write, suspension and later read. Module variables may be shared across requests. Per-invocation bindings can still point to the same mutable object, so check identity and lifetime. Follow failure and disposal paths as well as successful setup. If construction subscribes before it can return a disposer, make a call sequence that throws between those steps and check for a later callback. Compare cached and uncached branches independently because only one may preserve an argument or cleanup invariant.
