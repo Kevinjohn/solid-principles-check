@@ -111,10 +111,18 @@ export function reviewCalls(source, checker, targets, implementations, readConst
   function visit(node) {
     if (ts.isCallExpression(node) || ts.isNewExpression(node) ||
         ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const callee = runtimeExpression(node.expression ?? node.tagName);
+      const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+      let symbol = checker.getSymbolAtLocation(name);
+      if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      const value = symbol?.valueDeclaration;
       if (sourcePaths && ts.isCallExpression(node)) {
-        const declaration = checker.getResolvedSignature(node)?.declaration;
-        const implementation = declaration?.body ? declaration : declaration?.name &&
-          checker.getSymbolAtLocation(declaration.name)?.declarations?.find(d => ts.isFunctionLike(d) && d.body);
+        const signature = checker.getResolvedSignature(node)?.declaration;
+        // Explicit function types and overload signatures have no body.
+        const initializer = unwrapTypeExprs(value?.initializer);
+        const implementation = signature?.body ? signature
+          : initializer && ts.isFunctionLike(initializer) ? initializer
+          : symbol?.declarations?.find(d => ts.isFunctionLike(d) && d.body);
         const owner = implementation?.getSourceFile();
         const file = sourcePaths.get(owner);
         if (file && owner !== source) {
@@ -122,11 +130,6 @@ export function reviewCalls(source, checker, targets, implementations, readConst
             end: getReviewLineNumber(source, node.end) });
         }
       }
-      const callee = runtimeExpression(node.expression ?? node.tagName);
-      const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
-      let symbol = checker.getSymbolAtLocation(name);
-      if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-      const value = symbol?.valueDeclaration;
       if (value && targets.has(value.getSourceFile())) {
         for (const declaration of declarationsForCall(node, symbol, checker)) record(name, declaration);
       }

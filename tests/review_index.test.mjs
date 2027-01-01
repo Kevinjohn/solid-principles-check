@@ -329,8 +329,9 @@ test('field-only callers use spare capacity without displacing imports or creati
 test('local changed calls include implementations through CommonJS and ESM re-exports without expanding dependencies', async t => {
   const { project, put, commit, launch } = await fixture(t);
   await put('overload.ts', 'export function valid(v: string): boolean;\nexport function valid(v: string) { return !!v; }\n');
-  await put('barrel.ts', "export { valid } from './overload';\n");
-  await put('cli.ts', "import { valid } from './barrel';\nvalid('old');\n");
+  await put('typed.ts', 'export const parse: (v: string) => boolean = v => !!v;\n');
+  await put('barrel.ts', "export { valid } from './overload';\nexport { parse } from './typed';\n");
+  await put('cli.ts', "import { valid, parse } from './barrel';\nvalid('old');\nparse('old');\n");
   await put('helper.js', 'module.exports = value => value;\n');
   await put('valid.js', "const helper = require('./helper');\nmodule.exports = function valid(value, options) { return helper(value); };\n");
   await put('other.js', 'module.exports = function other() { return 1; };\n');
@@ -342,13 +343,14 @@ test('local changed calls include implementations through CommonJS and ESM re-ex
   await put('index.mjs', "export { valid } from './valid.mjs';\nexport { other } from './other.mjs';\n");
   await put('cli.mjs', "import * as api from './index.mjs';\napi.valid(\n  value,\n  options\n);\n");
   commit();
-  await put('cli.ts', "import { valid } from './barrel';\nvalid('new');\n");
+  await put('cli.ts', "import { valid, parse } from './barrel';\nvalid('new');\nparse('new');\n");
   await put('cli.js', "const api = require('./index.js');\napi.other();\napi.valid(value);\n");
   await put('cli.mjs', "import * as api from './index.mjs';\napi.valid(\n  value\n);\n");
   commit();
   const { bundle } = await launch('--diff', 'HEAD^..HEAD');
   const { additionalContext, changedContext } = bundle.prepareContext;
   assert.deepEqual(Object.keys(changedContext).sort(), ['cli.js', 'cli.mjs', 'cli.ts']);
+  assert.match(additionalContext['typed.ts'].sourceLines[0].text, /const parse/);
   for (const file of ['valid.js', 'valid.mjs', 'overload.ts']) {
     assert.match(additionalContext[file]?.sourceLines[1]?.text ?? '', /function valid/, file);
   }
