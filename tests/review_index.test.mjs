@@ -28,9 +28,12 @@ test('full branch review indexes exact callers, inherited contracts and leads fr
     'export class Worker {',
     '  run() { return 0; }',
     '}',
+    'export const Task = class {',
+    '  run() { return 2; }',
+    '};',
   ].join('\n'));
-  await put('mixed.ts', "export { parse, Worker } from './types.js';\nexport const flag = false;");
-  await put('overloads.ts', "import { parse, Worker } from './mixed.js';\nparse('text');\nparse(2);\nnew Worker();");
+  await put('mixed.ts', "export { parse, Worker, Task } from './types.js';\nexport const flag = false;");
+  await put('overloads.ts', "import { parse, Worker, Task } from './mixed.js';\nparse('text');\nparse(2);\nnew Worker();\nnew Task();");
   await put('base.ts', 'export interface Base { save(signal?: string): void }\n');
   await put('store.ts', "import { Base } from './base.js';\nexport interface Store extends Base {}\n");
   await put('api.ts', "export { Store } from './store.js';\n");
@@ -53,7 +56,8 @@ test('full branch review indexes exact callers, inherited contracts and leads fr
   commit();
   git('switch', '-qc', 'feature');
   const original = await read(path.join(project, 'types.ts'));
-  await put('types.ts', original.replace('value: number):', 'value: number, flag?: boolean):').replace('return 0', 'return 1'));
+  await put('types.ts', original.replace('value: number):', 'value: number, flag?: boolean):')
+    .replace('return 0', 'return 1').replace('return 2', 'return 3'));
   if (process.platform !== 'win32') await put('a\nx.ts', 'export const n = 1;\n');
   // Explicit command-line choices can be overwritten by inherited settings.
   const after = [...before];

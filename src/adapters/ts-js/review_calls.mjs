@@ -2,7 +2,9 @@ import ts from 'typescript';
 import { getLineNumber, unwrapTypeExprs } from './ast_utils.mjs';
 
 function declarationsForCall(node, symbol, checker) {
-  const declaration = symbol.valueDeclaration;
+  const value = symbol.valueDeclaration;
+  const initializer = unwrapTypeExprs(ts.isExportAssignment(value) ? value.expression : value.initializer);
+  const declaration = initializer && ts.isClassExpression(initializer) ? initializer : value;
   const isClass = ts.isClassDeclaration(declaration) || ts.isClassExpression(declaration);
   if (!isClass && symbol.declarations.length === 1) return [declaration];
 

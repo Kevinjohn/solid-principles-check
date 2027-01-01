@@ -56,7 +56,7 @@ A repository promises `list(tenantId)`, but an implementation returns all record
 
 Apply the tenant restriction or narrow the contract. Test through the repository contract with records belonging to two tenants.
 
-For an optional `transaction`, `client`, `signal` or scope, find a caller that supplies it and follow that value to the database operation, request, or nested scope. A type-compatible method that drops the value can violate the promised behavior. An omitted optional value, or an explicitly documented hint, does not establish a violation.
+For an optional `transaction`, `client`, `signal` or scope, use an existing caller or construct a minimal call that supplies it under the contract. Follow the value to the database operation, request, or nested scope. A type-compatible method that drops the value can violate the promised behavior. An omitted optional value, or an explicitly documented hint, does not establish a violation.
 
 ### SOLID-L04
 
