@@ -318,6 +318,7 @@ test('D01 distinguishes module initialization from deferred require calls', asyn
     ["class A { static b = require('./b.cjs'); }", true],
     ["class A { [require('./b.cjs')] = 1; }", true],
     ["class A { b = require('./b.cjs'); } module.exports = new A();", true],
+    ["class A { b = require('./b.cjs'); static instance = new this(); }", true],
     ["class A { a = new A(); b = require('./b.cjs'); }", false],
     ["const A = class { b = require('./b.cjs'); }; new A();", true],
     ["new (function () { require('./b.cjs'); })()", true],
@@ -334,15 +335,47 @@ test('D01 distinguishes module initialization from deferred require calls', asyn
   }
 });
 
+test('D01 follows long chains of deferred instance fields without recursing', async () => {
+  const chain = Array.from({ length: 5000 }, (_, i) => `class A${i+1} { a = new A${i}(); }`).join('\n');
+  await withProject({ 'a.cjs': "class A0 { b = require('./b.cjs'); }\n" + chain,
+    'b.cjs': "require('./a.cjs');" }, async repoRoot => {
+    const report = await checkSolid({ repoRoot, scanAll: true });
+    assert.equal(report.analysisStatus, 'complete');
+    assert.deepEqual(cycles(report), []);
+  });
+});
+
 test('D01 skips an immediate-call default when a definite argument supplies the parameter', async () => {
   for (const [expression, eager] of [
     ["((b = require('./b.cjs')) => b)(42)", false],
+    ["((b = require('./b.cjs')) => b)(-1)", false],
+    ["((b = require('./b.cjs')) => b)(1n)", false],
+    ["((b = require('./b.cjs')) => b)(/b/)", false],
+    ["((b = require('./b.cjs')) => b)(`x${42}`)", false],
+    ["((b = require('./b.cjs')) => b)(typeof 42)", false],
     ["((b = require('./b.cjs')) => b)()", true],
     ["((b = require('./b.cjs')) => b)(undefined)", true],
     ["((b = require('./b.cjs')) => b)({})", false],
     ["((a, b = require('./b.cjs')) => b)(...[], 42)", true],
   ]) {
     await withProject({ 'a.cjs': expression, 'b.cjs': "require('./a.cjs');" }, async repoRoot => {
+      const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
+      assert.deepEqual([report.analysisStatus, cycles(report).length, report.exitCode],
+        ['complete', Number(eager), Number(eager)], expression);
+    });
+  }
+});
+
+test('D01 follows runtime expressions after TypeScript erases wrappers and this parameters', async () => {
+  for (const [expression, eager] of [
+    ["class A { b = require('./b.cjs'); } new (A!)()", true],
+    ["class A<T> { b = require('./b.cjs'); } new (A<string>)()", true],
+    ["namespace S { export class A { b = require('./b.cjs'); } } new S.A()", true],
+    ["((<T>() => require('./b.cjs'))<string>)()", true],
+    ["(function(this: void, b = require('./b.cjs'), ...rest: any[]) {})(undefined, 42)", true],
+    ["(function(this: void, b = require('./b.cjs')) {})(42!)", false],
+  ]) {
+    await withProject({ 'a.cts': expression, 'b.cjs': "require('./a.cjs');" }, async repoRoot => {
       const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
       assert.deepEqual([report.analysisStatus, cycles(report).length, report.exitCode],
         ['complete', Number(eager), Number(eager)], expression);
