@@ -103,6 +103,24 @@ test('full-local preparation exposes lead facts only for the supported source fi
   ]);
 });
 
+test('D05 survives foreign JavaScript process references in full-local preparation', async t => {
+  const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'solid-review-process-'));
+  t.after(() => fs.rm(repoRoot, { recursive: true, force: true }));
+  await fs.writeFile(path.join(repoRoot, 'node-gyp.js'), "process.title = 'node-gyp';\n");
+  await fs.writeFile(path.join(repoRoot, 'consumer.js'), [
+    'const setting = process.env.RATE;',
+    "process.env.WRITE = 'value';",
+    "import proc from 'node:process';",
+    'proc.env.IMPORTED;',
+    '',
+  ].join('\n'));
+  const result = await checkSolid({ repoRoot, scanAll: true, includePrepareContext: true, fullSource: true });
+  assert.deepEqual(result.prepareContext.changedContext['consumer.js'].reviewLeads, [
+    { ruleId: 'SOLID-D05', line: 1 },
+    { ruleId: 'SOLID-D05', line: 4 },
+  ]);
+});
+
 test('destructuring writes are distinct from reads in computed keys and defaults', () => {
   const facts = collect(`
 let counter = 0;

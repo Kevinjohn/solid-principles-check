@@ -61,7 +61,9 @@ function environmentRead(node, checker) {
   if (!ts.isPropertyAccessExpression(node) || node.name.text !== 'env' ||
       !ts.isIdentifier(node.expression) || accessKind(node) === 'write') return false;
   const symbol = checker.getSymbolAtLocation(node.expression);
-  const local = symbol?.declarations?.find(decl => !decl.getSourceFile().isDeclarationFile);
+  const local = symbol?.declarations?.find(decl =>
+    !decl.getSourceFile().isDeclarationFile &&
+    (!ts.isIdentifier(decl) || ts.isDeclarationName(decl)));
   // A snapshot can omit Node ambient types. Only accept a local binding
   // when it comes from Node's process module.
   if (!local) return node.expression.text === 'process';
