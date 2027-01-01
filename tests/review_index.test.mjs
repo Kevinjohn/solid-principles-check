@@ -113,13 +113,14 @@ test('imported bundles ignore invalid optional hints without losing the source',
   commit();
   const { bundle } = await launch('--all');
   const service = bundle.prepareContext.changedContext['service.ts'];
-  service.callSites = {};
+  const site = { file: 'service.ts', line: 1, declarationLine: 1, constructorWriteLine: 1 };
+  service.callSites = [null, site, { ...site, fieldReadLine: 1, viaContract: true }];
   service.classes = [null, { line: 1, contracts: {} }];
   service.reviewLeads = [null, { ruleId: 'SOLID-D05', line: 999 }, { ruleId: 'SOLID-D06', line: 1 }];
   const imported = path.join(root, 'malformed.json');
   await fs.writeFile(imported, JSON.stringify(bundle));
   const { md: view } = await launch('--bundle', imported);
-  assert.doesNotMatch(view, /Environment|Shared bindings|undefined/);
+  assert.doesNotMatch(view, /Environment|Shared bindings|undefined|Calls to|Possible calls/);
   assert.match(view, /return process.env.LOG_LEVEL/);
 });
 
@@ -254,4 +255,73 @@ test('fixed base receivers do not suggest unrelated override callers', async t =
     { file: 'use.ts', line: 5, declarationLine: 2 },
   ]);
   assert.deepEqual(files['base.ts'].callSites.map(site => site.line), [2, 3, 5]);
+});
+
+test('local diff navigates from changed constructor assignments to callers of instance methods that read the field', async t => {
+  const { project, put, commit, launch } = await fixture(t);
+  const model = [
+    'export class Scope {',
+    '  parent: number;',
+    '  counter: number;',
+    '  constructor() {',
+    '    this.parent = 1;',
+    '    this.counter = 0;',
+    '  }',
+    '  restore() {',
+    '    return this.parent;',
+    '  }',
+    '  reset() { this.parent! = 0; }',
+    '  count() { return this.counter; }',
+    '  increment() { this.parent++; } run() {',
+    '    return 0;',
+    '  }',
+    '}',
+  ].join('\n');
+  await put('scope.ts', model);
+  await put('component.ts', "import type { Scope } from './scope.js';\nexport interface Component { scope: Scope }");
+  await put('restore.ts', "import type { Component } from './component.js';\nexport function restore(vm: Component) { return vm.scope.restore(); }\nexport function increment(vm: Component) { vm.scope.increment(); vm.scope.run(); }");
+  await put('other.ts', "import type { Component } from './component.js';\nexport function reset(vm: Component) { vm.scope.reset(); vm.scope.count(); }");
+  commit();
+  await put('scope.ts', model.replace('this.parent = 1', 'this.parent = 2').replace('return 0', 'return 1'));
+  commit();
+  const { bundle, md } = await launch('--diff', 'HEAD^..HEAD');
+  const { changedContext, additionalContext } = bundle.prepareContext;
+  assert.deepEqual(changedContext['scope.ts'].callSites, [{
+    file: 'restore.ts', line: 3, declarationLine: 13,
+  }, {
+    file: 'restore.ts', line: 2, declarationLine: 8, fieldReadLine: 9, constructorWriteLine: 5,
+  }, {
+    file: 'restore.ts', line: 3, declarationLine: 13, fieldReadLine: 13, constructorWriteLine: 5,
+  }]);
+  assert.match(additionalContext['restore.ts'].sourceLines[1].text, /vm\.scope\.restore/);
+  assert.equal(additionalContext['other.ts'], undefined);
+  assert.match(md, /Calls to methods reading fields assigned by changed constructors.*"restore.ts":2 → L8 \(reads L9, constructor assignment L5\)/);
+  assert.match(md, /Calls to declarations.*"restore.ts":3 → L13/);
+  assert.doesNotMatch(md, /Calls to declarations.*"restore.ts":2/);
+  const options = { repoRoot: project, diffSpec: 'HEAD^..HEAD' };
+  const mechanical = await checkSolid(options);
+  const bounded = await checkSolid({ ...options, includePrepareContext: true });
+  assert.equal(mechanical.exitCode, bundle.exitCode);
+  assert.deepEqual(mechanical.findings, bundle.findings);
+  assert.equal(bounded.prepareContext.changedContext['scope.ts'].callSites, undefined);
+  assert.ok(!bounded.prepareContext.availableContext.some(entry => entry.file === 'restore.ts'));
+});
+
+test('field-only callers use spare capacity without displacing imports or creating required omissions', async t => {
+  const { put, commit, launch } = await fixture(t);
+  const model = 'export class Scope {\n  parent: number;\n  constructor() { this.parent = 1; }\n  restore() { return this.parent; }\n}';
+  await put('scope.ts', model);
+  await put('component.ts', "import type { Scope } from './scope.js';\nexport interface Component { scope: Scope }");
+  for (let i = 0; i < 200; i++) {
+    await put(`client${i}.ts`, "import type { Component } from './component.js';\nexport function read(vm: Component) { return vm.scope.restore(); }");
+  }
+  commit();
+  await put('scope.ts', model.replace('parent = 1', 'parent = 2'));
+  commit();
+  const { bundle } = await launch('--diff', 'HEAD^..HEAD');
+  const { changedContext, additionalContext, omittedSupportingFiles } = bundle.prepareContext;
+  assert.ok(additionalContext['component.ts']);
+  assert.equal(changedContext['scope.ts'].callSites.length, 199);
+  assert.equal(changedContext['scope.ts'].omittedCallSites, 1);
+  assert.equal(omittedSupportingFiles, undefined);
 });

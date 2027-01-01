@@ -33,18 +33,78 @@ function runtimeExpression(node) {
   return current;
 }
 
+function visitInstanceFields(owner, body, checker, record) {
+  function visit(node) {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+    if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword) {
+      const symbol = checker.getSymbolAtLocation(node.name);
+      const field = symbol?.valueDeclaration;
+      if (field?.parent === owner && ts.isPropertyDeclaration(field) && !ts.hasStaticModifier(field)) {
+        record(node, symbol);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(body);
+}
+
+// Resolve a single link from constructor assignments to direct reads in methods
+// of the same class. Only inspect methods that have a resolved call site.
+export function createConstructorFieldReader(checker) {
+  const classWrites = new Map();
+  const methodReads = new Map();
+  return method => {
+    if (methodReads.has(method)) return methodReads.get(method);
+    const owner = method.parent;
+    if (!ts.isMethodDeclaration(method) || !method.body || !ts.isClassLike(owner) || ts.hasStaticModifier(method)) return;
+
+    const source = owner.getSourceFile();
+    const lineOf = node => getReviewLineNumber(source, node.getStart(source));
+    if (!classWrites.has(owner)) {
+      const writes = new Map();
+      classWrites.set(owner, writes);
+      for (const member of owner.members) {
+        if (!ts.isConstructorDeclaration(member) || !member.body) continue;
+        visitInstanceFields(owner, member.body, checker, (access, symbol) => {
+          const assignment = access.parent;
+          if (!ts.isBinaryExpression(assignment) || assignment.left !== access ||
+              assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return;
+          if (!writes.has(symbol)) writes.set(symbol, []);
+          writes.get(symbol).push({ start: lineOf(assignment), end: getReviewLineNumber(source, assignment.end) });
+        });
+      }
+    }
+    const writes = classWrites.get(owner);
+    const reads = new Map();
+    if (writes.size) {
+      visitInstanceFields(owner, method.body, checker, (access, symbol) => {
+        if (!writes.has(symbol) || reads.has(symbol)) return;
+        let target = access;
+        while (ts.isOuterExpression(target.parent)) target = target.parent;
+        if (ts.isWriteOnlyAccess(target) || ts.isDeleteExpression(target.parent)) return;
+        reads.set(symbol, { line: lineOf(access), writes: writes.get(symbol) });
+      });
+    }
+    const result = reads.size ? [...reads.values()] : undefined;
+    methodReads.set(method, result);
+    return result;
+  };
+}
+
 // A declaration is a navigation aid, not proof of a particular runtime dispatch.
-export function reviewCalls(source, checker, targets, implementations) {
+export function reviewCalls(source, checker, targets, implementations, readConstructorFields) {
   const calls = [];
   function record(name, declaration, viaContract = false) {
     const owner = declaration.getSourceFile();
     const file = targets.get(owner);
     if (!file || owner === source) return;
+    const fieldReads = viaContract ? undefined : readConstructorFields(declaration);
     calls.push({
       file, line: getReviewLineNumber(source, name.getStart(source)),
       declarationLine: getReviewLineNumber(owner, declaration.getStart(owner)),
       endLine: getReviewLineNumber(owner, declaration.end),
       ...(viaContract && { viaContract }),
+      ...(fieldReads && { fieldReads }),
     });
   }
   function visit(node) {
