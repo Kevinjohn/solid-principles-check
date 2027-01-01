@@ -125,7 +125,7 @@ export function reviewCalls(source, checker, targets, implementations, readConst
         const initializer = callableInitializer(value);
         const implementation = initializer && ts.isFunctionLike(initializer) ? initializer
           : symbol?.declarations?.find(d => ts.isFunctionLike(d) && d.body)
-            ?? checker.getResolvedSignature(node)?.declaration;
+            ?? (value?.type ? undefined : checker.getResolvedSignature(node)?.declaration);
         const owner = implementation?.body && implementation.getSourceFile();
         const file = sourcePaths.get(owner);
         if (file && owner !== source) {

@@ -331,8 +331,9 @@ test('local changed calls include implementations through CommonJS and ESM re-ex
   await put('overload.ts', 'export function valid(v: string): boolean;\nexport function valid(v: string) { return !!v; }\n');
   await put('shape.ts', 'export function shape(v: string) { return false; }\n');
   await put('typed.ts', "import { shape } from './shape';\nexport const parse: typeof shape = v => !!v;\n");
-  await put('barrel.ts', "export { valid } from './overload';\nexport { parse } from './typed';\n");
-  await put('cli.ts', "import { valid, parse } from './barrel';\nvalid('old');\nparse('old');\n");
+  await put('alias.ts', "import { shape } from './shape';\nconst other = (v: string) => !!v;\nexport const alias: typeof shape = other;\n");
+  await put('barrel.ts', "export { alias } from './alias';\nexport { valid } from './overload';\nexport { parse } from './typed';\n");
+  await put('cli.ts', "import { valid, parse, alias } from './barrel';\nvalid('old');\nparse('old');\nalias('old');\n");
   await put('helper.js', 'module.exports = value => value;\n');
   await put('valid.js', "const helper = require('./helper');\nmodule.exports = function valid(value, options) { return helper(value); };\n");
   await put('other.js', 'module.exports = function other() { return 1; };\n');
@@ -344,7 +345,7 @@ test('local changed calls include implementations through CommonJS and ESM re-ex
   await put('index.mjs', "export { valid } from './valid.mjs';\nexport { other } from './other.mjs';\n");
   await put('cli.mjs', "import * as api from './index.mjs';\napi.valid(\n  value,\n  options\n);\n");
   commit();
-  await put('cli.ts', "import { valid, parse } from './barrel';\nvalid('new');\nparse('new');\n");
+  await put('cli.ts', "import { valid, parse, alias } from './barrel';\nvalid('new');\nparse('new');\nalias('new');\n");
   await put('cli.js', "const api = require('./index.js');\napi.other();\napi.valid(value);\n");
   await put('cli.mjs', "import * as api from './index.mjs';\napi.valid(\n  value\n);\n");
   commit();
