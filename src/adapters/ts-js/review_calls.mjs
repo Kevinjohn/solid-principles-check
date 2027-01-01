@@ -25,6 +25,14 @@ function declarationsForCall(node, symbol, checker) {
   return result;
 }
 
+function runtimeExpression(node) {
+  let current = unwrapTypeExprs(node);
+  while (ts.isNonNullExpression(current) || ts.isExpressionWithTypeArguments(current)) {
+    current = unwrapTypeExprs(current.expression);
+  }
+  return current;
+}
+
 // A declaration is a navigation aid, not proof of a particular runtime dispatch.
 export function reviewCalls(source, checker, targets, implementations) {
   const calls = [];
@@ -42,8 +50,7 @@ export function reviewCalls(source, checker, targets, implementations) {
   function visit(node) {
     if (ts.isCallExpression(node) || ts.isNewExpression(node) ||
         ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      let callee = unwrapTypeExprs(node.expression ?? node.tagName);
-      while (ts.isNonNullExpression(callee)) callee = unwrapTypeExprs(callee.expression);
+      const callee = runtimeExpression(node.expression ?? node.tagName);
       const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
       let symbol = checker.getSymbolAtLocation(name);
       if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
@@ -51,7 +58,12 @@ export function reviewCalls(source, checker, targets, implementations) {
       if (value && targets.has(value.getSourceFile())) {
         for (const declaration of declarationsForCall(node, symbol, checker)) record(name, declaration);
       }
-      for (const implementation of implementations.get(value) ?? []) record(name, implementation, true);
+      if (implementations.has(value) && ts.isPropertyAccessExpression(callee)) {
+        const receiver = runtimeExpression(callee.expression);
+        if (receiver.kind !== ts.SyntaxKind.SuperKeyword && !ts.isNewExpression(receiver)) {
+          for (const implementation of implementations.get(value)) record(name, implementation, true);
+        }
+      }
     }
     ts.forEachChild(node, visit);
   }

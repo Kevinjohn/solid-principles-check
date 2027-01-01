@@ -99,7 +99,7 @@ Before proposing a correction, try to disprove the concern. Check negotiated cap
 - **S01.** When a caller asks for a value, trace writes triggered by that read, including deferred effects. Can it obtain the value without triggering an independently changing policy? Show the caller or focused test affected. A write that maintains the read's own invariant is a nearby valid case.
 - **L03.** What does the contract promise when the caller supplies a value? Trace an actual or permitted call to the operation that must honor it. Show the observable consequence. Optional inputs may still carry a promise.
 - **I02.** Compare required members with those read or forwarded. Show an affected caller or a minimal input the type rejects for lack of an unrelated member. Check fixed signatures and whole-value invariants.
-- **D05.** Trace configuration from each source through defaults and overrides to the final read. Use conflicting inputs to check precedence.
+- **D05.** Trace ambient configuration through defaults and overrides. Show how the hidden dependency defeats caller control.
 - **D06.** Trace two invocations through writes, suspension, reads, cleanup, and re-entry. Check failure and uncached paths as well as the normal or cached path. Show the sequence that causes interference.
 
 For each item supply a specific `reason` and one `status`. If missing evidence prevents a decision, use `unclear`. Only verifiers use `pending`.
@@ -112,11 +112,13 @@ For each item supply a specific `reason` and one `status`. If missing evidence p
 | `fail` | One or more candidates lack an approved departure. Include all candidates, including covered ones. |
 | `departure` | All candidates have exact approved departures. Include each `departureId` on its candidate. |
 
-Leave `candidates` empty for the first three statuses. Keep each distinct candidate as its own record, even when candidates share a rule, location or consequence. Record unanswered evidence gaps only in the assessment's `question`, separately from supported candidates. Each candidate needs a specific consequence, the smallest useful correction and exact citations. Use a nonblank first citation from this group's supplied `sourceLines`.
+Leave `candidates` empty for the first three statuses. Only `unclear` accepts a `question`. If the same rule has both supported candidates and a separate evidence gap, keep the candidates and describe the gap in `reason` and in the handoff. It will not appear in the automatic question count.
+
+Record each distinct candidate separately. When two share a rule and location, identify the distinct operation or causal path in `harm`. Give the smallest useful correction and exact citations. Use a nonblank first citation from this group's supplied `sourceLines`.
 
 - In changed files use `changeRanges`, including new untracked files. A deletion, including replacement with only whitespace, can instead use either nonblank endpoint of a range in `deletionRanges`. Explain the consequence from the remaining behavior. Do not quote deleted text.
 - For an affected location, use a mechanical site in `affectedLines` or a runtime import in `bindingLines`. Check `runtimeBindingChanges` for the previous and current targets. A move or configuration edit may redirect a binding without editing its import. Trace the behavior before claiming harm.
-- In an inventory use any supplied source line. Surrounding lines and `additionalContext` can support a candidate. If no eligible primary citation exists, use `unclear`.
+- In an inventory use any supplied source line. Surrounding lines and `additionalContext` can support a candidate. If no candidate has an eligible primary citation, use `unclear`.
 
 Each candidate uses `citations`, `harm` and `correction`. Add `departureId` only for an approved departure. Copy the exact source text for each citation.
 

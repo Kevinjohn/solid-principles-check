@@ -194,8 +194,10 @@ function outcomeLines(report, limiting) {
       '. Threshold ' + codeSpan(mechanical.failOn) + (mechanical.shouldFail ? ' breached.' : ' untriggered.') +
       (mechanical.analysisStatus === 'complete' ? '' : ' This is the observed threshold result with incomplete analysis.'),
     '- **Advisory** ' + counts.join(', ') + '. [Follow-up questions](unclear.md)',
-    '- **Coverage** ' + limiting + (limiting === 1 ? ' limiting omission. ' : ' limiting omissions. ') +
-      'Evidence mode is ' + codeSpan(report.evidenceMode) + '.', '',
+    '- **Coverage** ' + limiting + (limiting === 1 ? ' limiting omission record. ' : ' limiting omission records. ') +
+      (report.evidenceMode === 'full-local' && report.groups.length
+        ? 'Full snapshot-consistent local source was supplied for assigned files.'
+        : 'Evidence mode is ' + codeSpan(report.evidenceMode) + '.'), '',
     nextAction(report, open, limiting), '',
   ];
 }
@@ -252,7 +254,8 @@ export function markdown(report) {
     const filePart = omission.file ? codeSpan(omission.file) : null;
     const ignoredHint = omission.excludedByIgnorePolicy
       ? 'excluded by ignore policy: ' + codeSpan(omission.excludedByIgnorePolicy) : null;
-    const parts = [omission.side, filePart, omission.reason ? literal(omission.reason) : null,
+    const count = Number.isSafeInteger(omission.count) ? ' (' + omission.count + (omission.count === 1 ? ' file)' : ' files)') : '';
+    const parts = [omission.side, filePart, omission.reason ? literal(omission.reason) + count : null,
       omission.specifier ? codeSpan(omission.specifier) : null, ignoredHint].filter(Boolean);
     lines.push('- ' + parts.join(' / '));
   }

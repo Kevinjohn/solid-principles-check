@@ -108,7 +108,7 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       // inside the declaration is evidence that its own body changed.
       const inside = range => range.start < range.end && range.start >= call.declarationLine && range.end <= call.endLine;
       if (entry.sourceKind !== 'snapshot' && !entry.changeRanges.some(overlaps) && !entry.deletionRanges.some(inside)) continue;
-      const key = JSON.stringify([call.file, call.line, call.declarationLine]);
+      const key = JSON.stringify([call.file, call.line, call.declarationLine, Boolean(call.viaContract)]);
       if (seenSites.has(key)) continue;
       seenSites.add(key);
       calls.push({ file, call, test: !productionFile });

@@ -42,13 +42,16 @@ const report = () => ({
 });
 
 test('separates breaches, verified approvals, dismissed claims, uncertainty and coverage', () => {
-  const output = markdown(report());
+  const value = report();
+  value.omissions = [{ reason: 'supporting context omitted', count: 100 }];
+  const output = markdown(value);
   const outcome = output.slice(0, output.indexOf('## Mechanical result'));
   assert.ok(outcome.includes(base) && outcome.includes(head));
   assert.match(outcome, /1 active, complete, exit 1.*threshold .warning. breached/i);
   assert.match(outcome, /1 verified open, 1 approved, 1 pending, 1 unclear, 1 disproved/);
   assert.match(outcome, /carried open: 1 verified, 1 pending/);
-  assert.match(outcome, /1 limiting omission/);
+  assert.match(outcome, /1 limiting omission record/);
+  assert.match(output, /supporting context omitted .100 files./);
   assert.ok(outcome.includes('[Follow-up questions](unclear.md)'));
   assert.match(outcome, /Address the mechanical threshold breach/);
   assert.match(outcome, /Address 1 carried verified finding/);

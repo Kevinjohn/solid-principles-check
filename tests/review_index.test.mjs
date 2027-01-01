@@ -238,3 +238,20 @@ test('index keeps direct contracts ahead of inherited members and marks unresolv
   assert.match(md, /Contract gaps — 1 unresolved/);
   assert.match(md, /\[escaped, cite bundle.json\].*hidden\\rtext/);
 });
+
+test('fixed base receivers do not suggest unrelated override callers', async t => {
+  const { put, commit, launch } = await fixture(t);
+  await put('base.ts', 'export class Base { save() {} }');
+  await put('disk.ts', "import { Base } from './base.js';\nexport class Disk extends Base { save() {} }");
+  await put('use.ts', ["import { Base } from './base.js';", 'new Base().save();',
+    'class Other extends Base { flush() { super.save(); } }', "import { Disk } from './disk.js';",
+    'export function save(b: Base, d: Disk) { b.save(); d.save(); d.save(); }'].join('\n'));
+  commit();
+  const { bundle } = await launch('--all');
+  const files = bundle.prepareContext.changedContext;
+  assert.deepEqual(files['disk.ts'].callSites, [
+    { file: 'use.ts', line: 5, declarationLine: 2, viaContract: true },
+    { file: 'use.ts', line: 5, declarationLine: 2 },
+  ]);
+  assert.deepEqual(files['base.ts'].callSites.map(site => site.line), [2, 3, 5]);
+});
