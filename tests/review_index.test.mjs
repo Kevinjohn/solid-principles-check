@@ -255,3 +255,48 @@ test('fixed base receivers do not suggest unrelated override callers', async t =
   ]);
   assert.deepEqual(files['base.ts'].callSites.map(site => site.line), [2, 3, 5]);
 });
+
+test('local diff navigates from changed constructor assignments to callers of instance methods that read the field', async t => {
+  const { project, put, commit, launch } = await fixture(t);
+  const model = [
+    'export class Scope {',
+    '  parent: number;',
+    '  counter: number;',
+    '  constructor() {',
+    '    this.parent = 1;',
+    '    this.counter = 0;',
+    '  }',
+    '  restore() {',
+    '    return this.parent;',
+    '  }',
+    '  reset() { this.parent! = 0; }',
+    '  count() { return this.counter; }',
+    '  increment() { this.parent++; }',
+    '}',
+  ].join('\n');
+  await put('scope.ts', model);
+  await put('component.ts', "import type { Scope } from './scope.js';\nexport interface Component { scope: Scope }");
+  await put('restore.ts', "import type { Component } from './component.js';\nexport function restore(vm: Component) { return vm.scope.restore(); }\nexport function increment(vm: Component) { vm.scope.increment(); }");
+  await put('other.ts', "import type { Component } from './component.js';\nexport function reset(vm: Component) { vm.scope.reset(); vm.scope.count(); }");
+  commit();
+  await put('scope.ts', model.replace('this.parent = 1', 'this.parent = 2'));
+  commit();
+  const { bundle, md } = await launch('--diff', 'HEAD^..HEAD');
+  const { changedContext, additionalContext } = bundle.prepareContext;
+  assert.deepEqual(changedContext['scope.ts'].callSites, [{
+    file: 'restore.ts', line: 2, declarationLine: 8, fieldReadLine: 9, constructorWriteLine: 5,
+  }, {
+    file: 'restore.ts', line: 3, declarationLine: 13, fieldReadLine: 13, constructorWriteLine: 5,
+  }]);
+  assert.match(additionalContext['restore.ts'].sourceLines[1].text, /vm\.scope\.restore/);
+  assert.equal(additionalContext['other.ts'], undefined);
+  assert.match(md, /Calls to methods reading fields assigned by changed constructors.*"restore.ts":2 → L8 \(reads L9, constructor assignment L5\)/);
+  assert.doesNotMatch(md, /Calls to declarations.*"restore.ts"/);
+  const options = { repoRoot: project, diffSpec: 'HEAD^..HEAD' };
+  const mechanical = await checkSolid(options);
+  const bounded = await checkSolid({ ...options, includePrepareContext: true });
+  assert.equal(mechanical.exitCode, bundle.exitCode);
+  assert.deepEqual(mechanical.findings, bundle.findings);
+  assert.equal(bounded.prepareContext.changedContext['scope.ts'].callSites, undefined);
+  assert.ok(!bounded.prepareContext.availableContext.some(entry => entry.file === 'restore.ts'));
+});

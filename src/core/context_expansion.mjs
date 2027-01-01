@@ -35,6 +35,14 @@ function splitSourceLines(text) {
   return lines;
 }
 
+function changeTouches(entry, start, end) {
+  const overlaps = range => range.start <= end && range.end >= start;
+  // Deleting a sibling leaves anchors in both neighbours. Only a gap
+  // inside the declaration is evidence that its own body changed.
+  const inside = range => range.start < range.end && range.start >= start && range.end <= end;
+  return entry.changeRanges.some(overlaps) || entry.deletionRanges.some(inside);
+}
+
 function availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource = false, changedContext } = {}) {
   const eligibleSupport = (file, importerPaths) => {
     if (!file || (!fullSource && !file.startsWith(scope.targetPrefix)) || !headSources.has(file)) return false;
@@ -100,20 +108,31 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
     } else continue;
     if (!fullSource) continue;
     const seenSites = new Set();
+    let preferredCall;
     for (const call of ir.reviewCalls ?? []) {
       const entry = changedContext[call.file];
       if (!entry || !roots.has(call.file)) continue;
-      const overlaps = range => range.start <= call.endLine && range.end >= call.declarationLine;
-      // Deleting a sibling leaves anchors in both neighbours. Only a gap
-      // inside the declaration is evidence that its own body changed.
-      const inside = range => range.start < range.end && range.start >= call.declarationLine && range.end <= call.endLine;
-      if (entry.sourceKind !== 'snapshot' && !entry.changeRanges.some(overlaps) && !entry.deletionRanges.some(inside)) continue;
+      const direct = entry.sourceKind === 'snapshot' || changeTouches(entry, call.declarationLine, call.endLine);
+      let fieldLink;
+      if (!direct && !call.viaContract) {
+        for (const read of call.fieldReads ?? []) {
+          const write = read.writes.find(({ start, end }) => changeTouches(entry, start, end));
+          if (!write) continue;
+          fieldLink = { fieldReadLine: read.line, constructorWriteLine: write.start };
+          break;
+        }
+      }
+      if (!direct && !fieldLink) continue;
       const key = JSON.stringify([call.file, call.line, call.declarationLine, Boolean(call.viaContract)]);
       if (seenSites.has(key)) continue;
       seenSites.add(key);
-      calls.push({ file, call, test: !productionFile });
-      if (seenSites.size === 1) candidates.push({ file, relation: productionFile ? 'caller' : 'test', via: call.file, directCall: true });
+      calls.push({ file, call, test: !productionFile, fieldLink });
+      const callPriority = direct ? 2 : 1;
+      if (callPriority > (preferredCall?.callPriority ?? 0)) {
+        preferredCall = { file, relation: productionFile ? 'caller' : 'test', via: call.file, callPriority };
+      }
     }
+    if (preferredCall) candidates.push(preferredCall);
   }
   // Follow only modules consisting entirely of re-exports. Ordinary callers
   // are useful context but do not extend the search to their own callers.
@@ -132,7 +151,7 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
   const relationOrder = { import: 0, contract: 1, caller: 2, test: 3 };
   candidates.sort((a, b) =>
     (fullSource ? (relationOrder[a.relation] ?? 9) - (relationOrder[b.relation] ?? 9) : 0) ||
-    Number(Boolean(b.directCall)) - Number(Boolean(a.directCall)) ||
+    (b.callPriority ?? 0) - (a.callPriority ?? 0) ||
     a.file.localeCompare(b.file) || a.relation.localeCompare(b.relation) || a.via.localeCompare(b.via));
   for (const { file, relation, via } of candidates) if (!entries.has(file)) entries.set(file, { file, relation, via });
   const all = [...entries.values()];
@@ -210,9 +229,10 @@ export function buildReviewExpansion({ registry, scope, headIR, headSources, pro
   if (fullSource && request === undefined) {
     const { additionalContext, omittedSupportingFiles } = buildLocalSupportingContext(availableContext, roots, headSources);
     const navigation = new Map();
-    calls.sort((a, b) => Number(a.test) - Number(b.test) || a.file.localeCompare(b.file) ||
+    calls.sort((a, b) => Number(a.test) - Number(b.test) || Number(Boolean(a.fieldLink)) - Number(Boolean(b.fieldLink)) ||
+      a.file.localeCompare(b.file) ||
       a.call.line - b.call.line || a.call.declarationLine - b.call.declarationLine);
-    for (const { file, call } of calls) {
+    for (const { file, call, fieldLink } of calls) {
       if (!navigation.has(call.file)) navigation.set(call.file, {});
       const entry = navigation.get(call.file);
       if (!changedContext[file] && !additionalContext?.[file]) {
@@ -220,7 +240,7 @@ export function buildReviewExpansion({ registry, scope, headIR, headSources, pro
         continue;
       }
       (entry.callSites ??= []).push({ file, line: call.line, declarationLine: call.declarationLine,
-        ...(call.viaContract && { viaContract: true }) });
+        ...(call.viaContract && { viaContract: true }), ...fieldLink });
     }
     return { snapshotId: id, availableContext, omittedContextFiles, navigation,
       ...(omittedSupportingFiles && { omittedSupportingFiles }),

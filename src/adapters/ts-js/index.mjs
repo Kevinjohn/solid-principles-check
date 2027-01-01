@@ -17,7 +17,7 @@ import { buildResolverContext, resolveEmittedTarget, isLocalProjectAlias, resolv
 import { resolveDirectoryEntry } from './directory_entry.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
 import { reviewLeads } from './review_leads.mjs';
-import { reviewCalls } from './review_calls.mjs';
+import { createConstructorFieldReader, reviewCalls } from './review_calls.mjs';
 
 function commonJsExport(node, checker) {
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return null;
@@ -436,9 +436,10 @@ export const tsJsAdapter = Object.freeze({
         if (targets.has(source) && !ir.isTest) ir.reviewLeads = reviewLeads(source, snapshotProject.checker);
         if (ir.imports.some(imp => imp.resolvedPath)) callers.push({ ir, source });
       }
+      const readConstructorFields = createConstructorFieldReader(snapshotProject.checker);
       // Contract implementations may be declared after their consumers.
       for (const { ir, source } of callers) {
-        ir.reviewCalls = reviewCalls(source, snapshotProject.checker, targets, implementations);
+        ir.reviewCalls = reviewCalls(source, snapshotProject.checker, targets, implementations, readConstructorFields);
       }
     }
     return { ...createStructuralIR(fileIRs), projectDiagnostics };
