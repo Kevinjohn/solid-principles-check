@@ -155,6 +155,8 @@ The eligible path list is metadata. It includes changed files and files affected
 
 The reporting script records each check and each group's twelve assessments separately. It validates complete coverage, exact line evidence, mandatory `filesRead` paths (every assigned file and every cited supporting file, including resolution evidence), scoped exceptions, verifier identity labels, independent single-line factual `observed` summaries (while withholding Pass 1's proposed correction, reviewer identity and group label from `verify.json`) and candidate decisions. Advisory approvals must have unique numbers and unique assessment, file and primary line combinations. An unused approval blocks the queue and final report until the operator supplies applicable approvals in a fresh run. The generation binds records to supplied data. Object key order is immaterial. Array order and values are significant. Trust in reviewer independence and the origin of the installed checker and preparation comes from the operator. A verified advisory finding is a contextual judgment. It supplies no additional enforcement evidence for a mechanical check.
 
+The optional group `correctness` array uses the same evidence and independent verification for incidental non-SOLID bugs, with `ruleId: null` in the queue and no departures. Only verified cases appear in the separate `correctness` field and report section. They do not enter SOLID counts, history or readiness decisions.
+
 ### Branch readiness
 
 Run `solid-principles-check gate --review <run/result/findings.json> [--target <repo>]` after the launcher finishes. The command reads the private run and validates the original inputs, assessments, verification decisions, recheck evidence and generated results. It never advances an unfinished run or changes a PR. Use a trusted local run. These checks establish consistency of the supplied records and cannot authenticate a reviewer or prove the quality of a judgement.
@@ -164,7 +166,7 @@ The gate covers committed branch changes only. Use a full repository `--branch` 
 | Exit | JSON status | Decision |
 |---|---|---|
 | 0 | `ready` | Current comparison, complete coverage and no outstanding blockers. Exact approved advisory departures are allowed. |
-| 1 | `blocked` | Stale or inapplicable scope, incomplete coverage (including unsupported code), mechanical threshold breach, verified findings without approval, pending decisions, unclear assessments or carried open findings. |
+| 1 | `blocked` | Stale or inapplicable scope, incomplete coverage (including unsupported code), mechanical threshold breach, verified SOLID findings without approval, pending SOLID decisions, unclear assessments or carried open findings. |
 | 2 | `error` | Missing, invalid or inconsistent run, or unavailable Git comparison. |
 
 For promotion, pass `--expected-base BASE_SHA --expected-head HEAD_SHA` together from fresh, trusted PR metadata. Use full lowercase commit IDs. The gate checks the reviewed and checked-out head, then computes the unique merge base of those expected tips independently. A different effective base or head blocks readiness. Shallow checkouts, missing history or multiple merge bases prevent validation. Equivalent comparisons are accepted, including two-dot comparisons from the correct merge base. This verifies the effective comparison, not which branch name produced it. Without these options the gate checks only the recorded comparison.

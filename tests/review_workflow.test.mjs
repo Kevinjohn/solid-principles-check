@@ -108,6 +108,8 @@ test('a mechanically clean production change reaches review and a benign assessm
     const result = await read(path.join(directory, 'result', 'findings.json'));
     assert.deepEqual(result.findings, []);
     assert.deepEqual(result.dismissed, []);
+    assert.equal(result.correctness, undefined);
+    assert.doesNotMatch(await fs.readFile(path.join(directory, 'result', 'report.md'), 'utf8'), /non-SOLID correctness/);
   });
 });
 
@@ -443,5 +445,49 @@ test('a failed report rename removes the staged private files and allows retry',
     assert.match(failure.stderr, /Error: injected rename failure/);
     assert.deepEqual((await fs.readdir(directory)).sort(), ['review.json', 'verify.json']);
     ok('build');
+  });
+});
+
+test('only confirmed correctness findings appear separately from SOLID results', async () => {
+  const text = 'export const frame = data => "data:" + data + "\\n\\n";';
+  await fixture({ 'events.js': text }, async ({ directory, ok, rejected }) => {
+    ok('init');
+    const file = path.join(directory, 'review.json');
+    const review = await read(file);
+    completeReview(review);
+    const [group] = review.groups;
+    const citation = { file: 'events.js', line: 1, text };
+    group.correctness = ['Multiline data loses its second line.', 'Uncertain claim', 'Rejected claim']
+      .map(harm => ({ citations: [citation], harm, correction: 'Prefix each data line.' }));
+    group.correctness[0].departureId = 1;
+    await write(file, review);
+    rejected('queue', /Departure/);
+    delete group.correctness[0].departureId;
+    await write(file, review);
+    ok('queue');
+    const verifyFile = path.join(directory, 'verify.json');
+    const verification = await read(verifyFile);
+    assert.equal(verification.decisions.length, 3);
+    verification.decisions.forEach((decision, i) => {
+      assert.equal(decision.candidate.ruleId, null);
+      assert.equal(decision.candidate.correction, undefined);
+      Object.assign(decision, { verifier: 'reviewer', observed: 'Only the first line has a data prefix.',
+        verdict: ['verified', 'pending', 'disproved'][i], note: 'A receiver ignores unprefixed continuation lines.' });
+    });
+    await write(verifyFile, verification);
+    rejected('build', /independent/);
+    for (const decision of verification.decisions) decision.verifier = 'second';
+    await write(verifyFile, verification);
+    ok('build');
+    const result = await read(path.join(directory, 'result', 'findings.json'));
+    assert.equal(result.groups[0].correctness, undefined);
+    assert.deepEqual(result.correctness.map(item => item.harm), [group.correctness[0].harm]);
+    assert.deepEqual(result.history.records, []);
+    assert.equal(result.summary.assessments, 12);
+    assert.equal(result.summary.verified, 0);
+    assert.equal(readiness(result, true).ready, true);
+    const md = await fs.readFile(path.join(directory, 'result', 'report.md'), 'utf8');
+    assert.match(md, /## Confirmed non-SOLID correctness findings[^]*Multiline data[^]*Prefix each data line[^]*events.js:1/);
+    assert.doesNotMatch(md, /Uncertain claim|Rejected claim/);
   });
 });

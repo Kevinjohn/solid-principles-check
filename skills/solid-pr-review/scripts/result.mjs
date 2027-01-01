@@ -45,7 +45,9 @@ function carriedVerified(report) {
     entry.state === 'unassessed' && (entry.verdict === 'verified' || entry.previouslyVerified));
 }
 
-export function assemble(scope, review, reviewHash, decisions, options = {}) {
+export function assemble(scope, review, reviewHash, allDecisions, options = {}) {
+  const decisions = allDecisions.filter(item => item.ruleId !== null);
+  const correctness = allDecisions.filter(item => item.ruleId === null && item.verdict === 'verified');
   const { bundle, context, checkerCommit, generation, departures } = scope;
   const questions = review.groups.flatMap(group => group.items.filter(item => item.status === 'unclear')
     .map(({ id, question, reason }) => ({ group: group.name, id, question, reason })));
@@ -60,7 +62,9 @@ export function assemble(scope, review, reviewHash, decisions, options = {}) {
     ...(bundle.reviewIdentity !== undefined && { reviewIdentity: bundle.reviewIdentity }),
     projectId: bundle.repoRoot ? digest(bundle.repoRoot) : null,
     mode, evidenceMode, status: mode, summary, diff: bundle.diff, snapshotId: context.snapshotId, targetPrefix: bundle.targetPrefix,
-    mechanical: observations(bundle), coverage: bundle.coverage, omissions, departures, groups: review.groups,
+    mechanical: observations(bundle), coverage: bundle.coverage, omissions, departures,
+    groups: review.groups.map(({ correctness, ...group }) => group),
+    ...(correctness.length && { correctness }),
     supportingRanges: Object.fromEntries(Object.entries(context.additionalContext ?? {}).map(([file, value]) => [file, value.ranges])),
     findings: decisions.filter(item => item.verdict !== 'disproved'),
     dismissed: decisions.filter(item => item.verdict === 'disproved'), questions,
@@ -194,6 +198,7 @@ function outcomeLines(report, limiting) {
       '. Threshold ' + codeSpan(mechanical.failOn) + (mechanical.shouldFail ? ' breached.' : ' untriggered.') +
       (mechanical.analysisStatus === 'complete' ? '' : ' This is the observed threshold result with incomplete analysis.'),
     '- **Advisory** ' + counts.join(', ') + '. [Follow-up questions](unclear.md)',
+    ...(report.correctness ? ['- **Confirmed non-SOLID correctness findings** ' + report.correctness.length] : []),
     '- **Coverage** ' + limiting + (limiting === 1 ? ' limiting omission record. ' : ' limiting omission records. ') +
       (report.evidenceMode === 'full-local' && report.groups.length
         ? 'Full snapshot-consistent local source was supplied for assigned files.'
@@ -218,6 +223,9 @@ export function markdown(report) {
     ...result.findings.map(item => '- ' + item.ruleId + ' ' + codeSpan(`${item.file}:${item.line}`) + ' ' + literal(item.message)),
     '', '## Advisory decisions', '', ...report.findings.flatMap(renderCandidate), ...report.dismissed.flatMap(renderCandidate)];
   if (!report.findings.length && !report.dismissed.length) lines.push('No candidates recorded.', '');
+  if (report.correctness?.length) {
+    lines.push('## Confirmed non-SOLID correctness findings', '', ...report.correctness.flatMap(renderCandidate));
+  }
   for (const group of report.groups) {
     lines.push('## ' + codeSpan(group.name) + ' / ' + literal(group.reviewer), '',
       'Assigned files: ' + group.files.map(codeSpan).join(', '), '');
