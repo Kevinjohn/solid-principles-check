@@ -140,7 +140,7 @@
     "title": "Hidden ambient infrastructure dependencies",
     "criterion": "Policy silently relies on ambient infrastructure that callers cannot control through the contract.",
     "appliesWhen": "Resolved bindings and relevant control flow are supplied.",
-    "evidence": "Trace the actual binding and value from ambient read through defaults and overrides to its final use. Demonstrate caller-visible behavior or testing impact, including precedence when inputs conflict.",
+    "evidence": "Trace the ambient read or effect to its binding and show the impact on callers or tests. For competing inputs, follow defaults and overrides to the final value.",
     "exclusions": "Local values, shadowed bindings and explicit configuration can be appropriate."
   },
   {

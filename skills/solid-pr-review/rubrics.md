@@ -89,7 +89,7 @@ In a **full-repository inventory** (`--all`), there is no diff history: evaluate
 
 - **Criterion**. Policy silently relies on ambient infrastructure that callers cannot control through the contract.
 - **Applies when**. Resolved bindings and relevant control flow are supplied.
-- **Evidence**. Trace the actual binding and value from ambient read through defaults and overrides to its final use. Demonstrate caller-visible behavior or testing impact, including precedence when inputs conflict.
+- **Evidence**. Trace the ambient read or effect to its binding and show the impact on callers or tests. For competing inputs, follow defaults and overrides to the final value.
 - **Limits**. Local values, shadowed bindings and explicit configuration can be appropriate.
 
 ### D06: Shared mutable state and lifecycle coupling

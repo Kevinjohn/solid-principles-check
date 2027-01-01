@@ -49,6 +49,7 @@ test('separates breaches, verified approvals, dismissed claims, uncertainty and 
   assert.match(outcome, /1 verified open, 1 approved, 1 pending, 1 unclear, 1 disproved/);
   assert.match(outcome, /carried open: 1 verified, 1 pending/);
   assert.match(outcome, /1 limiting omission/);
+  assert.ok(outcome.includes('[Follow-up questions](unclear.md)'));
   assert.match(outcome, /Address the mechanical threshold breach/);
   assert.match(output, /### candidate-disproved \/ disproved/);
 });

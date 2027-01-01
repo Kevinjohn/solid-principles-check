@@ -102,3 +102,21 @@ test('full-local preparation exposes lead facts only for the supported source fi
     { ruleId: 'SOLID-D06', line: 5, binding: 'level', declarationLine: 2, access: 'read' },
   ]);
 });
+
+test('destructuring writes are distinct from reads in computed keys and defaults', () => {
+  const facts = collect(`
+let counter = 0;
+function reset(input: { a: string, b: string }) {
+  [counter] = [1];
+  ({ counter } = { counter: 2 });
+  [process.env.TEST] = ['1'];
+  [input.a] = ['1'];
+  let value;
+  ({ [counter]: value = process.env.DEFAULT } = {});
+}
+`);
+  assert.deepEqual(facts.map(f => [f.ruleId, f.line, f.access]), [
+    ['SOLID-D06', 4, 'write'], ['SOLID-D06', 5, 'write'],
+    ['SOLID-D05', 9, undefined], ['SOLID-D06', 9, 'read'],
+  ]);
+});

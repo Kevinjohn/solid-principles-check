@@ -36,7 +36,7 @@ A pricing function reads `process.env.RATE` without receiving configuration, so 
 
 ### SOLID-L03
 
-For an optional control parameter such as `trx?`, `client?`, `signal?` or a scope, check the declared semantics and find a caller that supplies it. Follow the value through wrappers to the operation that must honor it. Optionality permits omission by the caller. It says nothing on its own about what happens when a caller supplies a value. A parameter explicitly documented as a best-effort hint is a valid case for ignoring it.
+For an optional control parameter such as `trx?`, `client?`, `signal?` or a scope, check the declared semantics. Use a caller that supplies the parameter or construct a minimal call allowed by the contract. Follow the value through wrappers to the operation that must honor it. Optionality permits omission by the caller. It says nothing on its own about what happens when a caller supplies a value. A parameter explicitly documented as a best-effort hint is a valid case for ignoring it.
 
 ### SOLID-S01
 

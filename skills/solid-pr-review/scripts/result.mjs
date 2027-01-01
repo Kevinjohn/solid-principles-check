@@ -163,7 +163,7 @@ function nextAction(report, open, limiting) {
     return '**' + open.ruleId + '** at ' + codeSpan(file + ':' + line) + ' — ' + literal(open.harm) + ' ' + literal(open.correction);
   }
   if (report.summary.pending || report.summary.unclear || report.summary.carriedPending || report.summary.carriedVerified) {
-    return 'Review the [open questions and carried findings](unclear.md).';
+    return 'Resolve the outstanding questions before relying on this review.';
   }
   if (limiting || report.mechanical.analysisStatus !== 'complete') return 'Check the [coverage limits](#coverage) before relying on this review.';
   if (report.diff?.headCommit && report.targetPrefix === '') return 'Check branch readiness separately with the gate.';
@@ -186,8 +186,8 @@ function outcomeLines(report, limiting) {
     scope + ' · ' + codeSpan(report.targetPrefix || '.') + ' · ' + report.mode, '',
     '- **Mechanical** ' + active + ' active, ' + mechanical.analysisStatus + ', exit ' + mechanical.exitCode +
       '. Threshold ' + codeSpan(mechanical.failOn) + (mechanical.shouldFail ? ' breached.' : ' untriggered.'),
-    '- **Advisory** ' + counts.join(', ') + '.',
-    '- **Coverage** ' + limiting + ' limiting omissions. ' + (report.evidenceMode === 'full-local'
+    '- **Advisory** ' + counts.join(', ') + '. [Follow-up questions](unclear.md)',
+    '- **Coverage** ' + limiting + (limiting === 1 ? ' limiting omission. ' : ' limiting omissions. ') + (report.evidenceMode === 'full-local'
       ? 'Full snapshot-consistent local source was supplied.' : 'Scope is limited to the supplied excerpts.'), '',
     nextAction(report, open[0], limiting), '',
   ];

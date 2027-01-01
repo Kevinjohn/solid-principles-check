@@ -99,13 +99,17 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       for (const imp of ir.imports ?? []) addImporter(testImporters, imp.resolvedPath, file);
     } else continue;
     if (!fullSource) continue;
+    const seenSites = new Set();
     for (const call of ir.reviewCalls ?? []) {
       const entry = changedContext[call.file];
       if (!entry || !roots.has(call.file)) continue;
       const overlaps = range => range.start <= call.endLine && range.end >= call.declarationLine;
       if (entry.sourceKind !== 'snapshot' && !entry.changeRanges.some(overlaps) && !entry.deletionRanges.some(overlaps)) continue;
+      const key = JSON.stringify([call.file, call.line, call.declarationLine]);
+      if (seenSites.has(key)) continue;
+      seenSites.add(key);
       calls.push({ file, call });
-      candidates.push({ file, relation: productionFile ? 'caller' : 'test', via: call.file, directCall: true });
+      if (seenSites.size === 1) candidates.push({ file, relation: productionFile ? 'caller' : 'test', via: call.file, directCall: true });
     }
   }
   // Follow only modules consisting entirely of re-exports. Ordinary callers

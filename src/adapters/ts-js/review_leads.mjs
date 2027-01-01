@@ -12,8 +12,8 @@ function accessKind(node) {
   }
   if ((ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
       [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(parent.operator)) return 'read/write';
-  if (ts.isDeleteExpression(parent) ||
-      ((ts.isForInStatement(parent) || ts.isForOfStatement(parent)) && parent.initializer === node)) return 'write';
+  // TypeScript follows nested assignment patterns but excludes computed keys and defaults.
+  if (ts.isDeleteExpression(parent) || ts.isAssignmentTarget(node)) return 'write';
   return 'read';
 }
 

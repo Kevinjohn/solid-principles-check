@@ -21,12 +21,22 @@ test('full branch review indexes exact callers, inherited contracts and leads fr
   const put = (name, text) => fs.writeFile(path.join(project, name), text);
   const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); };
   git('init', '-q', '-b', 'main');
+  await put('types.ts', [
+    'export function parse(value: string): string;',
+    'export function parse(value: number): number;',
+    'export function parse(value: string | number) { return value; }',
+    'export class Worker {',
+    '  run() { return 0; }',
+    '}',
+  ].join('\n'));
+  await put('mixed.ts', "export { parse, Worker } from './types.js';\nexport const flag = false;");
+  await put('overloads.ts', "import { parse, Worker } from './mixed.js';\nparse('text');\nparse(2);\nnew Worker();");
   await put('base.ts', 'export interface Base { save(signal?: string): void }\n');
   await put('store.ts', "import { Base } from './base.js';\nexport interface Store extends Base {}\n");
   await put('api.ts', "export { Store } from './store.js';\n");
   await put('index.ts', "export { configure as options, unrelated } from './service.js';\n");
   await put('entry.ts', "export * from './index.js';\nexport const version = 1;\n");
-  await put('caller.ts', "import { options as load } from './entry.js';\nload({ level: 'debug', app: {} });\n");
+  await put('caller.ts', "import { options as load } from './entry.js';\nload({ level: 'debug', app: {} }); load({ level: 'info', app: {} });\n");
   await put('other.ts', "import { unrelated } from './service.js';\nunrelated();\n");
   await put('shadow.ts', "import { configure } from './service.js';\nfunction f(configure: () => void) { configure(); }\n");
   await put('generated.ts', "// @generated\nimport { configure } from './service.js';\nconfigure();\n");
@@ -42,6 +52,9 @@ test('full branch review indexes exact callers, inherited contracts and leads fr
   await put('service.ts', before.join('\n'));
   commit();
   git('switch', '-qc', 'feature');
+  const original = await read(path.join(project, 'types.ts'));
+  await put('types.ts', original.replace('value: number):', 'value: number, flag?: boolean):').replace('return 0', 'return 1'));
+  if (process.platform !== 'win32') await put('a\nx.ts', 'export const n = 1;\n');
   // Explicit command-line choices can be overwritten by inherited settings.
   const after = [...before];
   after.splice(4, 1, '  level = input.level;', '  return process.env.LOG_LEVEL ?? level;');
@@ -54,6 +67,9 @@ test('full branch review indexes exact callers, inherited contracts and leads fr
   assert.equal(review.stage, 'review');
   assert.deepEqual(bundle.findings, []);
   const { changedContext, additionalContext } = bundle.prepareContext;
+  assert.deepEqual(changedContext['types.ts'].callSites, [
+    { file: 'overloads.ts', line: 3, declarationLine: 2 },
+  ]);
   const service = changedContext['service.ts'];
   assert.deepEqual(service.callSites, [{ file: 'caller.ts', line: 2, declarationLine: 4 }]);
   assert.match(additionalContext['caller.ts'].sourceLines[1].text, /debug/);
@@ -77,4 +93,14 @@ test('full branch review indexes exact callers, inherited contracts and leads fr
     assert.doesNotMatch(JSON.stringify(result), /"reviewLeads"|"callSites"/);
   }
   assert.ok(!bounded.prepareContext.availableContext.some(row => ['base.ts', 'caller.ts'].includes(row.file)));
+
+  service.callSites = {};
+  service.classes = [null, { line: 1, contracts: {} }];
+  service.reviewLeads = [null, { ruleId: 'SOLID-D05', line: 999 }, { ruleId: 'SOLID-D06', line: 1 }];
+  const imported = path.join(root, 'malformed.json');
+  await fs.writeFile(imported, JSON.stringify(bundle));
+  const second = JSON.parse(run(process.execPath, [launcher, '--bundle', imported, '--checker', 'a'.repeat(40), '--out', root]));
+  const view = await read(second.context);
+  assert.doesNotMatch(view, /SOLID-D05|SOLID-D06|undefined/);
+  assert.match(view, /return process.env.LOG_LEVEL/);
 });

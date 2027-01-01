@@ -196,6 +196,11 @@ function appendBaseHunks(lines, entry) {
   lines.push('', 'Head source');
 }
 
+// Each entry must occupy one physical line so paths cannot shift the index.
+function renderLines(lines) {
+  return lines.map(line => line.replaceAll('\r', '\\r').replaceAll('\n', '\\n')).join('\n');
+}
+
 function writeReadableContext(directory, scope) {
   const { bundle, context, groups } = scope;
   const lines = [
@@ -272,10 +277,10 @@ function writeReadableContext(directory, scope) {
         supportLines.push('');
       }
       lines.push('');
-      writeFileSync(join(directory, 'supporting.md'), supportLines.join('\n'), { flag: 'wx', mode: 0o600 });
+      writeFileSync(join(directory, 'supporting.md'), renderLines(supportLines), { flag: 'wx', mode: 0o600 });
     }
   }
-  writeFileSync(join(directory, 'context.md'), lines.join('\n'), { flag: 'wx', mode: 0o600 });
+  writeFileSync(join(directory, 'context.md'), renderLines(lines), { flag: 'wx', mode: 0o600 });
 }
 
 function checkLauncherResolutions(directory, session, verification) {
