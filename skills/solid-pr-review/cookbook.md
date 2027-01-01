@@ -56,6 +56,8 @@ A repository promises `list(tenantId)`, but an implementation returns all record
 
 Apply the tenant restriction or narrow the contract. Test through the repository contract with records belonging to two tenants.
 
+A repository promises to use a supplied `transaction`. A wrapper drops it. Roll back a permitted call and check whether the write survives. A caller may omit an optional argument and still rely on its effect when supplied.
+
 ### SOLID-L04
 
 A caller checks for a particular read-only implementation before invoking a required write. Checking a capability explicitly negotiated by the contract can be appropriate.
@@ -80,6 +82,8 @@ A formatter accepts a whole application context although it only reads `locale`,
 
 Pass the locale or a narrow formatting contract if the caller burden is demonstrated. Test formatting with a minimal value and check existing callers.
 
+Try a call with just `locale`. Does the type require a database client too? Follow forwarded arguments before deciding. A callee that needs the client can justify the larger input.
+
 ### SOLID-I03
 
 Reporting clients only call `read` while administration clients call `delete`, and changes to administration operations force reporting clients to change. Different optional methods alone establish no coupling.
@@ -98,8 +102,12 @@ A pricing function reads a rate from the process environment, so two callers can
 
 Pass the rate or an explicit configuration value. Test two rates in the same process and verify configuration loading at the boundary.
 
+A CLI promises to honor an explicit log level. Change `process.env.LOG_LEVEL` while holding the flag fixed. Does a hidden read inside the logger defeat that choice? A precedence bug between two explicit inputs alone falls outside D05.
+
 ### SOLID-D06
 
 Two requests mutate a shared current tenant, and an awaited operation can resume using the other request's tenant. A private immutable cached value does not create that interference.
 
 Pass tenant state per request or isolate its lifetime. Use a controlled interleaving to verify each request retains its own tenant.
+
+A factory subscribes to a shared event bus and then throws before returning a disposer. Emit an event after the failed call. Show that the abandoned callback still runs, then test cleanup on the failure path.

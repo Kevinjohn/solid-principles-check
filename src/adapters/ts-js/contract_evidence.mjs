@@ -229,6 +229,13 @@ export function extractContractEvidence(node, ctx) {
           (ts.isMethodDeclaration(candidate) || ts.isGetAccessorDeclaration(candidate) ||
             ts.isSetAccessorDeclaration(candidate) || isCallableProperty(candidate, checker)),
         );
+        if (callable && ctx.reviewImplementations) {
+          for (const own of ownDeclarations) {
+            if (ts.isSetAccessorDeclaration(own) || (ts.isMethodDeclaration(own) && !own.body)) continue;
+            if (!ctx.reviewImplementations.has(declaration)) ctx.reviewImplementations.set(declaration, []);
+            ctx.reviewImplementations.get(declaration).push(own);
+          }
+        }
         const incompatibilities = [];
         for (const own of ownDeclarations) {
           const allDiagnostics = getSuppressedContractDiagnostics(own);

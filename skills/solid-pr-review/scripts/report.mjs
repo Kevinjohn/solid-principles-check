@@ -63,7 +63,7 @@ export function run([command, bundle, pin, directory, ...options], { resume = fa
     requireThat(digest(read(join(result, 'findings.json'))) === digest(report) &&
       readFileSync(join(result, 'report.md'), 'utf8') === markdown(report) &&
       readFileSync(join(result, 'unclear.md'), 'utf8') === unclear(report),
-    'Completed review changed. Use a fresh run directory.');
+    'Completed review changed. Check the original checker version or use a fresh run directory.');
     return report;
   }
   requireThat(!existsSync(result), 'This review is already built. Use a fresh run directory.');

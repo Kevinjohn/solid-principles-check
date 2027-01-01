@@ -7,10 +7,12 @@ import { basename, dirname as pathDirname, isAbsolute, join, relative, resolve, 
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { run } from './report.mjs';
+import { codeSpan } from './result.mjs';
 import { checkReview } from './review.mjs';
 import { digest, isCommit, loadScope, requireThat } from './scope.mjs';
 import { limitsCoverage, comparisonDetails, blankFields, missingReviewFields } from './diagnostics.mjs';
 import { reviewIdentity, checkContinuity } from './continuity.mjs';
+import { appendReviewIndex } from './review_index.mjs';
 import { previousEntries } from './history.mjs';
 
 const root = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -195,6 +197,17 @@ function appendBaseHunks(lines, entry) {
   lines.push('', 'Head source');
 }
 
+// Each entry must occupy one physical line so paths cannot shift the index.
+function renderLines(lines) {
+  return lines.map(line => line.replaceAll('\r', '\\r').replaceAll('\n', '\\n')).join('\n');
+}
+
+function sourceRow(row, tags = '') {
+  const text = row.text;
+  const notice = /[\r\n]/.test(text) ? ' [escaped, cite bundle.json]' : '';
+  return `${row.line}${tags}${notice}: ${text}`;
+}
+
 function writeReadableContext(directory, scope) {
   const { bundle, context, groups } = scope;
   const lines = [
@@ -225,15 +238,18 @@ function writeReadableContext(directory, scope) {
     }
     lines.push('');
   }
+  lines.push('CHG marks changed lines, DEL surviving deletion boundaries and AFF affected lines. Omit these tags from citations.', '');
+  const rows = appendReviewIndex(lines, context, groups);
   for (const group of groups) {
     lines.push(`## Group: ${group.name}`, '');
     for (const file of group.files) {
       const entry = context.changedContext[file];
       if (!entry) continue;
+      if (rows.has(file)) lines[rows.get(file)] += ' — context.md line ' + (lines.length + 1);
       lines.push(`### ${file} (${entry.sourceKind}, omittedLines=${entry.omittedLines})`, '');
       appendBaseHunks(lines, entry);
       for (const row of entry.sourceLines) {
-        lines.push(`${row.line}${renderAnchorTag(entry, row.line)}: ${row.text}`);
+        lines.push(sourceRow(row, renderAnchorTag(entry, row.line)));
       }
       lines.push('');
     }
@@ -244,7 +260,7 @@ function writeReadableContext(directory, scope) {
     lines.push(`## Deleted base files (${deletedFiles.length})`, '');
     for (const file of deletedFiles) {
       lines.push(`### ${file} (deleted)`, '');
-      for (const row of deleted[file].sourceLines) lines.push(`${row.line}: ${row.text}`);
+      for (const row of deleted[file].sourceLines) lines.push(sourceRow(row));
       lines.push('');
     }
   }
@@ -256,23 +272,23 @@ function writeReadableContext(directory, scope) {
     if (totalSupportLines <= 300) {
       for (const file of addFiles) {
         lines.push(`### ${file} (supporting)`, '');
-        for (const row of additional[file].sourceLines) lines.push(`${row.line}: ${row.text}`);
+        for (const row of additional[file].sourceLines) lines.push(sourceRow(row));
         lines.push('');
       }
     } else {
       const supportLines = ['# Supporting Context (read-only view of prepareContext.additionalContext)', ''];
       lines.push('Full numbered supporting files are in `supporting.md` (and `bundle.json` under `prepareContext.additionalContext`):', '');
       for (const file of addFiles) {
-        lines.push(`- \`${file}\` (${additional[file].sourceLines.length} lines)`);
+        lines.push(`- ${codeSpan(file)} (${additional[file].sourceLines.length} lines) — supporting.md line ${supportLines.length + 1}`);
         supportLines.push(`## ${file}`, '');
-        for (const row of additional[file].sourceLines) supportLines.push(`${row.line}: ${row.text}`);
+        for (const row of additional[file].sourceLines) supportLines.push(sourceRow(row));
         supportLines.push('');
       }
       lines.push('');
-      writeFileSync(join(directory, 'supporting.md'), supportLines.join('\n'), { flag: 'wx', mode: 0o600 });
+      writeFileSync(join(directory, 'supporting.md'), renderLines(supportLines), { flag: 'wx', mode: 0o600 });
     }
   }
-  writeFileSync(join(directory, 'context.md'), lines.join('\n'), { flag: 'wx', mode: 0o600 });
+  writeFileSync(join(directory, 'context.md'), renderLines(lines), { flag: 'wx', mode: 0o600 });
 }
 
 function checkLauncherResolutions(directory, session, verification) {
@@ -392,7 +408,7 @@ function advance(directory, initial) {
       review.groups.every(group => group && typeof group === 'object' && !Array.isArray(group) &&
         Array.isArray(group.items) && group.items.every(item => item && typeof item === 'object' && !Array.isArray(item))),
     'Malformed review.json record.');
-    requireThat(review.generation === scope.generation, 'Stale review generation');
+    requireThat(review.generation === scope.generation, 'Stale review generation. Resume with the original checker or start a fresh review.');
     const missingFields = missingReviewFields(review.groups);
     if (scope.groups.length && (initial || missingFields.length)) return { ...reviewing, missingFields };
     const launcherResolutionHash = session.previousReportHash ? digest(read(file('resolutions.json'))) : undefined;

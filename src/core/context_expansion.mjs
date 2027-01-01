@@ -35,7 +35,7 @@ function splitSourceLines(text) {
   return lines;
 }
 
-function availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource = false } = {}) {
+function availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource = false, changedContext } = {}) {
   const eligibleSupport = (file, importerPaths) => {
     if (!file || (!fullSource && !file.startsWith(scope.targetPrefix)) || !headSources.has(file)) return false;
     // An imported declaration may have no standalone analysis extension.
@@ -61,11 +61,27 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
   }
   const roots = new Set(entries.keys());
   const candidates = [];
+  const calls = [];
   for (const file of roots) {
     const importerPaths = registry?.canAnalyzeFile(file) && registry.resolveForFile(file).paths;
-    for (const imp of headIR.byPath.get(file)?.imports ?? []) {
+    const ir = headIR.byPath.get(file);
+    for (const imp of ir?.imports ?? []) {
       if (imp.resolvedPath && eligibleSupport(imp.resolvedPath, importerPaths)) candidates.push({ file: imp.resolvedPath, relation: 'import', via: file });
       if (imp.declarationPath && eligibleSupport(imp.declarationPath, importerPaths)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
+    }
+    if (fullSource) {
+      // A barrel or inherited interface can put the actual contract several imports away.
+      const paths = new Set();
+      for (const cls of ir?.classes ?? []) {
+        for (const target of cls.contractEvidence?.targets ?? []) {
+          if (!target.resolved) continue;
+          paths.add(target.file);
+          for (const member of target.members) paths.add(member.file);
+        }
+      }
+      for (const path of paths) {
+        if (eligibleSupport(path, importerPaths)) candidates.push({ file: path, relation: 'contract', via: file });
+      }
     }
   }
   const importers = new Map();
@@ -76,10 +92,27 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
     map.get(target).push(value);
   };
   for (const [file, ir] of headIR.byPath) {
-    if (eligibleSupport(file)) {
+    const productionFile = eligibleSupport(file);
+    if (productionFile) {
       for (const imp of ir.imports ?? []) addImporter(importers, imp.resolvedPath, { file, isPureReExport: imp.isPureReExport });
     } else if (eligibleTest(file)) {
       for (const imp of ir.imports ?? []) addImporter(testImporters, imp.resolvedPath, file);
+    } else continue;
+    if (!fullSource) continue;
+    const seenSites = new Set();
+    for (const call of ir.reviewCalls ?? []) {
+      const entry = changedContext[call.file];
+      if (!entry || !roots.has(call.file)) continue;
+      const overlaps = range => range.start <= call.endLine && range.end >= call.declarationLine;
+      // Deleting a sibling leaves anchors in both neighbours. Only a gap
+      // inside the declaration is evidence that its own body changed.
+      const inside = range => range.start < range.end && range.start >= call.declarationLine && range.end <= call.endLine;
+      if (entry.sourceKind !== 'snapshot' && !entry.changeRanges.some(overlaps) && !entry.deletionRanges.some(inside)) continue;
+      const key = JSON.stringify([call.file, call.line, call.declarationLine, Boolean(call.viaContract)]);
+      if (seenSites.has(key)) continue;
+      seenSites.add(key);
+      calls.push({ file, call, test: !productionFile });
+      if (seenSites.size === 1) candidates.push({ file, relation: productionFile ? 'caller' : 'test', via: call.file, directCall: true });
     }
   }
   // Follow only modules consisting entirely of re-exports. Ordinary callers
@@ -96,13 +129,14 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       }
     }
   }
-  const relationOrder = { import: 0, caller: 1, test: 2 };
+  const relationOrder = { import: 0, contract: 1, caller: 2, test: 3 };
   candidates.sort((a, b) =>
     (fullSource ? (relationOrder[a.relation] ?? 9) - (relationOrder[b.relation] ?? 9) : 0) ||
+    Number(Boolean(b.directCall)) - Number(Boolean(a.directCall)) ||
     a.file.localeCompare(b.file) || a.relation.localeCompare(b.relation) || a.via.localeCompare(b.via));
-  for (const candidate of candidates) if (!entries.has(candidate.file)) entries.set(candidate.file, candidate);
+  for (const { file, relation, via } of candidates) if (!entries.has(file)) entries.set(file, { file, relation, via });
   const all = [...entries.values()];
-  if (fullSource) return { availableContext: all, omittedContextFiles: 0, roots };
+  if (fullSource) return { availableContext: all, omittedContextFiles: 0, roots, calls };
   return { availableContext: all.slice(0, MAX_AVAILABLE_FILES),
     omittedContextFiles: Math.max(0, entries.size - MAX_AVAILABLE_FILES), roots };
 }
@@ -170,12 +204,25 @@ function validateRequest(request, id, allowed, sources) {
   return additional;
 }
 
-export function buildReviewExpansion({ registry, scope, headIR, headSources, production, affected = [], policy, compilerInputs, request, analysisStatus, fullSource = false }) {
+export function buildReviewExpansion({ registry, scope, headIR, headSources, production, affected = [], changedContext, policy, compilerInputs, request, analysisStatus, fullSource = false }) {
   const id = snapshotId({ scope, headSources, policy, compilerInputs });
-  const { availableContext, omittedContextFiles, roots } = availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource });
+  const { availableContext, omittedContextFiles, roots, calls } = availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource, changedContext });
   if (fullSource && request === undefined) {
     const { additionalContext, omittedSupportingFiles } = buildLocalSupportingContext(availableContext, roots, headSources);
-    return { snapshotId: id, availableContext, omittedContextFiles,
+    const navigation = new Map();
+    calls.sort((a, b) => Number(a.test) - Number(b.test) || a.file.localeCompare(b.file) ||
+      a.call.line - b.call.line || a.call.declarationLine - b.call.declarationLine);
+    for (const { file, call } of calls) {
+      if (!navigation.has(call.file)) navigation.set(call.file, {});
+      const entry = navigation.get(call.file);
+      if (!changedContext[file] && !additionalContext?.[file]) {
+        entry.omittedCallSites = (entry.omittedCallSites ?? 0) + 1;
+        continue;
+      }
+      (entry.callSites ??= []).push({ file, line: call.line, declarationLine: call.declarationLine,
+        ...(call.viaContract && { viaContract: true }) });
+    }
+    return { snapshotId: id, availableContext, omittedContextFiles, navigation,
       ...(omittedSupportingFiles && { omittedSupportingFiles }),
       ...(additionalContext && { additionalContext }) };
   }

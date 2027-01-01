@@ -6,7 +6,7 @@ import { createStructuralIR, RULE_CATALOG } from './ir.mjs';
 import { buildPrepareContext, partitionUnsupportedFiles } from './prepare.mjs';
 import { loadSnapshots } from './snapshots.mjs';
 
-async function analyzeSnapshot(snapshot, root, registry, probedPaths) {
+async function analyzeSnapshot(snapshot, root, registry, { probedPaths, reviewFiles } = {}) {
   const groups = new Map();
   for (const file of snapshot.files) {
     if (!snapshot.sources.has(file) || !registry.canAnalyzeFile(file)) continue;
@@ -19,7 +19,7 @@ async function analyzeSnapshot(snapshot, root, registry, probedPaths) {
   for (const [adapter, files] of groups) {
     const ir = await adapter.analyze({
       repoRoot: root, files, allRepoFiles: snapshot.files, sourceMap: snapshot.sources, probedPaths,
-      compilerPresets: snapshot.compilerPresets,
+      compilerPresets: snapshot.compilerPresets, reviewFiles,
     });
     analyzed.push(...ir.files);
     const seenDiagnostics = new Set();
@@ -268,7 +268,7 @@ function coverageStatus({ head, base, scope, registry, rules }) {
   return { analysisStatus, coverage, unsupported };
 }
 
-async function analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots }) {
+async function analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots, fullSource }) {
   let reusedBaseAnalysis = false;
   if (base) {
     const hasExpiry = base.config.departures.some(dep => dep.expiresAt);
@@ -278,7 +278,7 @@ async function analyzePair({ head, base, scope, registry, headTime, baseEvaluate
     policyAt(base, baseTime);
     const checkReuse = reuseIdenticalSnapshots && reusableInputsMatch(base, head, scope, registry);
     const probes = checkReuse ? new Set() : undefined;
-    await analyzeSnapshot(base, scope.rootForFiles, registry, probes);
+    await analyzeSnapshot(base, scope.rootForFiles, registry, { probedPaths: probes });
     if (checkReuse) {
       const before = new Set(base.files);
       const after = new Set(head.files);
@@ -295,7 +295,10 @@ async function analyzePair({ head, base, scope, registry, headTime, baseEvaluate
     head.lines = new Map();
     head.omissions.push(...base.omissions.filter(item => item.stage === 'project'));
   } else {
-    await analyzeSnapshot(head, scope.rootForFiles, registry);
+    const selected = scope.mode === 'all' ? head.files : scope.changedFiles;
+    const reviewFiles = fullSource ? new Set(selected.filter(file =>
+      file.startsWith(scope.targetPrefix) && registry.canAnalyzeFile(file))) : undefined;
+    await analyzeSnapshot(head, scope.rootForFiles, registry, { reviewFiles });
   }
   return reusedBaseAnalysis;
 }
@@ -324,7 +327,7 @@ export async function runSolidCheck({
   }
   const headTime = evaluatedAt ?? new Date();
   policyAt(head, headTime);
-  const reusedBaseAnalysis = await analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots });
+  const reusedBaseAnalysis = await analyzePair({ head, base, scope, registry, headTime, baseEvaluatedAt, reuseIdenticalSnapshots, fullSource });
   const rules = rulesForComparison(requestedRules, head, base, includePrepareContext, registry);
   const { coverage, analysisStatus, unsupported } = coverageStatus({ head, base, scope, registry, rules });
   const { items, resolved, policyImpacts } = compareSnapshots({

@@ -32,11 +32,11 @@ A caller checks `store instanceof ReadOnlyStore` before invoking a required `wri
 
 ### SOLID-D05
 
-A pricing function reads `process.env.RATE` without receiving configuration, so callers cannot independently test two rates. A locally bound variable named `process` may have no ambient effect.
+Trace `process.env.RATE` to its binding and final use. Can two callers independently set their rates? Check for a local `process` shadow and for configuration read once at the boundary and passed explicitly.
 
 ### SOLID-L03
 
-For an optional control parameter such as `trx?`, `client?`, `signal?` or a scope, check the declared semantics and follow the supplied value into the implementation. Optionality permits omission by the caller. It says nothing on its own about what happens when a caller supplies a value.
+For an optional `trx?`, `client?` or `signal?`, cite the promised effect. Follow a real or contract-permitted call through every wrapper. Show what happens when the final operation loses the value. An explicitly advisory hint may be ignored.
 
 ### SOLID-S01
 
@@ -48,7 +48,7 @@ A `switch` over a discriminated union can deliberately cover a closed protocol. 
 
 ### SOLID-I02
 
-TypeScript checks the required fields structurally. If a formatter reads only `locale`, ask whether a value with just that property satisfies the signature. A `Pick` type can help test that question. Check for a framework callback signature, forwarding or an invariant that needs the whole value.
+Try passing a `Pick<Context, "locale">` to the formatter and identify the unrelated field required by its signature. Follow forwarded values. A permission check that only reads `permissions` may pass the whole token to a callee that reads `app`. Check framework signatures and whole-value invariants too.
 
 ### SOLID-D03
 
@@ -56,4 +56,4 @@ Trace a concrete import from policy code to an external effect. A test that must
 
 ### SOLID-D06
 
-Trace two invocations across an `await`. Identify the write, the suspension and the later read. Module variables may be shared across requests. Per-invocation bindings can still point to the same mutable object, so check identity and lifetime.
+Trace two invocations across an `await`. Show the shared write, suspension and later read of another call’s value. Local bindings can point to the same mutable object. Check identity, lifetime and cleanup on failure. A dropped argument requires a demonstrated contract violation for L03 and shared-state consequences for D06.

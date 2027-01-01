@@ -36,8 +36,8 @@ In a **full-repository inventory** (`--all`), there is no diff history: evaluate
 
 - **Criterion**. An implementation ignores a meaningful contract input and can return a result outside the promised scope.
 - **Applies when**. A shared contract and implementation are visible.
-- **Evidence**. Cite the contract, ignored input and affected caller path.
-- **Limits**. Optional hint inputs and intentional forwarding can be valid; silently dropping a caller-supplied transaction, client, signal or scope parameter that callers rely on is not.
+- **Evidence**. Cite the contract and implementation. Trace an actual caller or construct a minimal call permitted by the contract. Show how losing or ignoring the input violates a promised effect and causes observable harm.
+- **Limits**. An optional input can still carry a promise when supplied. Exclude explicitly ignorable hints and forwarding that honors the promise. A dropped argument alone proves no contract violation.
 
 ### L04: Caller-side capability sniffing
 
@@ -66,7 +66,7 @@ In a **full-repository inventory** (`--all`), there is no diff history: evaluate
 
 - **Criterion**. A narrow operation requires callers to construct unrelated capabilities.
 - **Applies when**. The parameter contract and actual reads or forwarding are supplied.
-- **Evidence**. Cite required members the operation neither reads nor forwards. Show the burden on an existing caller or give an otherwise valid minimal call rejected by the declared type. A focused test that must invent an unrelated value is sufficient, even if existing callers already have the full object.
+- **Evidence**. Cite the parameter contract and trace reads and forwarding. Name an unrelated required member. Show the burden on a caller or demonstrate that the type rejects an otherwise valid minimal input, even if existing callers already have the full object.
 - **Limits**. Exclude fixed boundary signatures, intentional forwarding and requirements justified by whole-value invariants.
 
 ### I03: Client role divergence
@@ -89,15 +89,15 @@ In a **full-repository inventory** (`--all`), there is no diff history: evaluate
 
 - **Criterion**. Policy silently relies on ambient infrastructure that callers cannot control through the contract.
 - **Applies when**. Resolved bindings and relevant control flow are supplied.
-- **Evidence**. Trace the ambient read or effect and its impact on testing or behavior.
-- **Limits**. Local values, shadowed bindings and explicit configuration can be appropriate.
+- **Evidence**. Resolve the ambient dependency. Trace defaults and overrides to the final operation. Show how the dependency escapes caller control and affects behavior, isolation or testing.
+- **Limits**. Check for local bindings and explicit configuration. A precedence error between explicit inputs alone is an ordinary bug.
 
 ### D06: Shared mutable state and lifecycle coupling
 
 - **Criterion**. Shared state allows callers to interfere or imposes implicit lifecycle ordering.
 - **Applies when**. Reads, writes and state lifetime are supplied.
-- **Evidence**. Trace interfering operations, ordering, invalidation and consequences.
-- **Limits**. Local memoization and synchronization preserving an invariant can be appropriate.
+- **Evidence**. Identify the shared state and its lifetime. Trace interfering calls or follow setup through failure, cleanup and re-entry. Show the resulting interference.
+- **Limits**. Local memoization and synchronization preserving an invariant can be appropriate. A dropped argument alone does not establish shared state.
 
 ## Cross-cutting checks
 

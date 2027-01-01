@@ -15,6 +15,8 @@ import { analyzeClassNode } from './class_analyzer.mjs';
 import { buildResolverContext, resolveEmittedTarget, isLocalProjectAlias, resolveImportSpecifier } from './import_resolver.mjs';
 import { resolveDirectoryEntry } from './directory_entry.mjs';
 import { createSnapshotProject, selectSnapshotProjectFile } from './project.mjs';
+import { reviewLeads } from './review_leads.mjs';
+import { reviewCalls } from './review_calls.mjs';
 
 function commonJsExport(node, checker) {
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return null;
@@ -339,7 +341,7 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
       params: extractParamSpecs(node.parameters, sourceFile), ...body });
   }
   const classContext = { sourceFile, sourceText, checker, projectContext, snapshotSourceFiles: projectContext?.sourceFiles,
-    allComments, importByBinding, classes, executionOwners, recordFunction };
+    allComments, importByBinding, classes, executionOwners, recordFunction, reviewImplementations: resolverCtx.reviewImplementations };
 
   function recordExpression(node, name, isExported) {
     const expression = unwrapTypeExprs(node);
@@ -400,7 +402,7 @@ export const tsJsAdapter = Object.freeze({
   paths,
   project,
   isFallback: false,
-  async analyze({ files, allRepoFiles, sourceMap, probedPaths, compilerPresets, projectContext = null, config = null, configPath = null }) {
+  async analyze({ files, allRepoFiles, sourceMap, probedPaths, compilerPresets, reviewFiles, projectContext = null, config = null, configPath = null }) {
     const sharedResolver = buildResolverContext(allRepoFiles, sourceMap, probedPaths);
     const groups = new Map();
     for (const relPath of files) {
@@ -423,8 +425,26 @@ export const tsJsAdapter = Object.freeze({
       });
       const resolverCtx = { ...sharedResolver, snapshotProject };
       projectDiagnostics.push(...(snapshotProject.projectDiagnostics ?? []));
+      const targets = new Map();
+      if (reviewFiles?.size) {
+        for (const [file, source] of snapshotProject.sourceFiles) {
+          if (reviewFiles.has(file)) targets.set(source, file);
+        }
+      }
+      const implementations = new Map();
+      const callers = [];
       for (const relPath of groupFiles) {
-        fileIRs.push(analyzeSingleFile(relPath, sourceMap.get(relPath), resolverCtx, snapshotProject));
+        const source = snapshotProject.sourceFiles.get(relPath);
+        resolverCtx.reviewImplementations = targets.has(source) ? implementations : undefined;
+        const ir = analyzeSingleFile(relPath, sourceMap.get(relPath), resolverCtx, snapshotProject);
+        fileIRs.push(ir);
+        if (!targets.size || ir.isGenerated || !source) continue;
+        if (targets.has(source) && !ir.isTest) ir.reviewLeads = reviewLeads(source, snapshotProject.checker);
+        if (ir.imports.some(imp => imp.resolvedPath)) callers.push({ ir, source });
+      }
+      // Contract implementations may be declared after their consumers.
+      for (const { ir, source } of callers) {
+        ir.reviewCalls = reviewCalls(source, snapshotProject.checker, targets, implementations);
       }
     }
     return { ...createStructuralIR(fileIRs), projectDiagnostics };
