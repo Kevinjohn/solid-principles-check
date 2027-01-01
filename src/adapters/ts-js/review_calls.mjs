@@ -1,9 +1,13 @@
 import ts from 'typescript';
 import { getReviewLineNumber, unwrapTypeExprs } from './ast_utils.mjs';
 
+function callableInitializer(value) {
+  return value && unwrapTypeExprs(ts.isExportAssignment(value) ? value.expression : value.initializer);
+}
+
 function declarationsForCall(node, symbol, checker) {
   const value = symbol.valueDeclaration;
-  const initializer = unwrapTypeExprs(ts.isExportAssignment(value) ? value.expression : value.initializer);
+  const initializer = callableInitializer(value);
   const declaration = initializer && ts.isClassExpression(initializer) ? initializer : value;
   const declarations = symbol.declarations ?? [value];
   if (symbol.flags & ts.SymbolFlags.Accessor) return declarations.filter(ts.isGetAccessorDeclaration);
@@ -92,7 +96,8 @@ export function createConstructorFieldReader(checker) {
 }
 
 // A declaration is a navigation aid, not proof of a particular runtime dispatch.
-export function reviewCalls(source, checker, targets, implementations, readConstructorFields) {
+export function reviewCalls(source, checker, targets, implementations, readConstructorFields, sourcePaths) {
+  const callees = [];
   const calls = [];
   function record(name, declaration, viaContract = false) {
     const owner = declaration.getSourceFile();
@@ -115,6 +120,19 @@ export function reviewCalls(source, checker, targets, implementations, readConst
       let symbol = checker.getSymbolAtLocation(name);
       if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
       const value = symbol?.valueDeclaration;
+      if (sourcePaths && ts.isCallExpression(node)) {
+        // A typeof annotation can borrow a different function's signature.
+        const initializer = callableInitializer(value);
+        const implementation = initializer && ts.isFunctionLike(initializer) ? initializer
+          : symbol?.declarations?.find(d => ts.isFunctionLike(d) && d.body)
+            ?? (value?.type ? undefined : checker.getResolvedSignature(node)?.declaration);
+        const owner = implementation?.body && implementation.getSourceFile();
+        const file = sourcePaths.get(owner);
+        if (file && owner !== source) {
+          callees.push({ file, start: getReviewLineNumber(source, node.getStart(source)),
+            end: getReviewLineNumber(source, node.end) });
+        }
+      }
       if (value && targets.has(value.getSourceFile())) {
         for (const declaration of declarationsForCall(node, symbol, checker)) record(name, declaration);
       }
@@ -128,5 +146,5 @@ export function reviewCalls(source, checker, targets, implementations, readConst
     ts.forEachChild(node, visit);
   }
   visit(source);
-  return calls;
+  return { calls, callees };
 }

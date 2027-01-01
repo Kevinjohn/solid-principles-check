@@ -43,6 +43,16 @@ function changeTouches(entry, start, end) {
   return entry.changeRanges.some(overlaps) || entry.deletionRanges.some(inside);
 }
 
+function changedCallees(entry, calls = []) {
+  const files = new Set();
+  if (entry?.sourceKind === 'changed') {
+    for (const call of calls) {
+      if (changeTouches(entry, call.start, call.end)) files.add(call.file);
+    }
+  }
+  return files;
+}
+
 function availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource = false, changedContext } = {}) {
   const eligibleSupport = (file, importerPaths) => {
     if (!file || (!fullSource && !file.startsWith(scope.targetPrefix)) || !headSources.has(file)) return false;
@@ -78,6 +88,9 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       if (imp.declarationPath && eligibleSupport(imp.declarationPath, importerPaths)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
     }
     if (fullSource) {
+      for (const path of changedCallees(changedContext[file], ir?.reviewCallees)) {
+        if (eligibleSupport(path, importerPaths)) candidates.push({ file: path, relation: 'callee', via: file, optional: true });
+      }
       // A barrel or inherited interface can put the actual contract several imports away.
       const paths = new Set();
       for (const cls of ir?.classes ?? []) {
@@ -147,8 +160,8 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       }
     }
   }
-  const relationOrder = { import: 0, contract: 1, caller: 2, test: 3 };
-  // Field links supplement existing support, even when the file cap is reached.
+  const relationOrder = { import: 0, contract: 1, caller: 2, test: 3, callee: 4 };
+  // Field links and callees use only spare supporting capacity.
   candidates.sort((a, b) =>
     Number(Boolean(a.optional)) - Number(Boolean(b.optional)) ||
     (fullSource ? (relationOrder[a.relation] ?? 9) - (relationOrder[b.relation] ?? 9) : 0) ||
