@@ -78,6 +78,12 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       if (imp.declarationPath && eligibleSupport(imp.declarationPath, importerPaths)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
     }
     if (fullSource) {
+      const entry = changedContext[file];
+      for (const call of ir?.reviewCallees ?? []) {
+        if (entry && changeTouches(entry, call.start, call.end) && eligibleSupport(call.file, importerPaths)) {
+          candidates.push({ file: call.file, relation: 'callee', via: file, optional: true });
+        }
+      }
       // A barrel or inherited interface can put the actual contract several imports away.
       const paths = new Set();
       for (const cls of ir?.classes ?? []) {
@@ -147,8 +153,8 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       }
     }
   }
-  const relationOrder = { import: 0, contract: 1, caller: 2, test: 3 };
-  // Field links supplement existing support, even when the file cap is reached.
+  const relationOrder = { import: 0, contract: 1, caller: 2, test: 3, callee: 4 };
+  // Field links and callees use only spare supporting capacity.
   candidates.sort((a, b) =>
     Number(Boolean(a.optional)) - Number(Boolean(b.optional)) ||
     (fullSource ? (relationOrder[a.relation] ?? 9) - (relationOrder[b.relation] ?? 9) : 0) ||

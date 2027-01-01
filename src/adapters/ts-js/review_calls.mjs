@@ -92,7 +92,8 @@ export function createConstructorFieldReader(checker) {
 }
 
 // A declaration is a navigation aid, not proof of a particular runtime dispatch.
-export function reviewCalls(source, checker, targets, implementations, readConstructorFields) {
+export function reviewCalls(source, checker, targets, implementations, readConstructorFields, sourcePaths) {
+  const callees = [];
   const calls = [];
   function record(name, declaration, viaContract = false) {
     const owner = declaration.getSourceFile();
@@ -110,6 +111,17 @@ export function reviewCalls(source, checker, targets, implementations, readConst
   function visit(node) {
     if (ts.isCallExpression(node) || ts.isNewExpression(node) ||
         ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      if (sourcePaths && ts.isCallExpression(node)) {
+        const declaration = checker.getResolvedSignature(node)?.declaration;
+        const implementation = declaration?.body ? declaration : declaration?.name &&
+          checker.getSymbolAtLocation(declaration.name)?.declarations?.find(d => ts.isFunctionLike(d) && d.body);
+        const owner = implementation?.getSourceFile();
+        const file = sourcePaths.get(owner);
+        if (file && owner !== source) {
+          callees.push({ file, start: getReviewLineNumber(source, node.getStart(source)),
+            end: getReviewLineNumber(source, node.end) });
+        }
+      }
       const callee = runtimeExpression(node.expression ?? node.tagName);
       const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
       let symbol = checker.getSymbolAtLocation(name);
@@ -128,5 +140,5 @@ export function reviewCalls(source, checker, targets, implementations, readConst
     ts.forEachChild(node, visit);
   }
   visit(source);
-  return calls;
+  return { calls, callees };
 }

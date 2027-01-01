@@ -420,8 +420,10 @@ export const tsJsAdapter = Object.freeze({
       const resolverCtx = { ...sharedResolver, snapshotProject };
       projectDiagnostics.push(...(snapshotProject.projectDiagnostics ?? []));
       const targets = new Map();
+      const sourcePaths = new Map();
       if (reviewFiles?.size) {
         for (const [file, source] of snapshotProject.sourceFiles) {
+          sourcePaths.set(source, file);
           if (reviewFiles.has(file)) targets.set(source, file);
         }
       }
@@ -439,7 +441,10 @@ export const tsJsAdapter = Object.freeze({
       const readConstructorFields = createConstructorFieldReader(snapshotProject.checker);
       // Contract implementations may be declared after their consumers.
       for (const { ir, source } of callers) {
-        ir.reviewCalls = reviewCalls(source, snapshotProject.checker, targets, implementations, readConstructorFields);
+        const paths = targets.has(source) && !ir.isTest ? sourcePaths : undefined;
+        const { calls, callees } = reviewCalls(source, snapshotProject.checker, targets, implementations, readConstructorFields, paths);
+        ir.reviewCalls = calls;
+        if (callees.length) ir.reviewCallees = callees;
       }
     }
     return { ...createStructuralIR(fileIRs), projectDiagnostics };
