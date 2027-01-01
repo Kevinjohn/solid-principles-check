@@ -16,6 +16,20 @@ export function getLineNumber(sourceFile, pos) {
   return sourceFile.getLineAndCharacterOfPosition(pos).line + 1;
 }
 
+// Git and the supplied source use LF boundaries. TypeScript also counts
+// standalone CR and Unicode separators, even inside a string literal.
+const snapshotLines = new WeakMap();
+export function getReviewLineNumber(sourceFile, pos) {
+  let lines = snapshotLines.get(sourceFile);
+  if (!lines) {
+    let line = 1;
+    lines = sourceFile.getLineStarts().map(start =>
+      start && sourceFile.text[start - 1] === '\n' ? ++line : line);
+    snapshotLines.set(sourceFile, lines);
+  }
+  return lines[getLineNumber(sourceFile, pos) - 1];
+}
+
 export function getScriptKind(relPath) {
   return SCRIPT_KIND_BY_EXT[path.extname(relPath).toLowerCase()] ?? ts.ScriptKind.TS;
 }

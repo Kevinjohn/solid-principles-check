@@ -104,11 +104,14 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       const entry = changedContext[call.file];
       if (!entry || !roots.has(call.file)) continue;
       const overlaps = range => range.start <= call.endLine && range.end >= call.declarationLine;
-      if (entry.sourceKind !== 'snapshot' && !entry.changeRanges.some(overlaps) && !entry.deletionRanges.some(overlaps)) continue;
+      // Deleting a sibling leaves anchors in both neighbours. Only a gap
+      // inside the declaration is evidence that its own body changed.
+      const inside = range => range.start < range.end && range.start >= call.declarationLine && range.end <= call.endLine;
+      if (entry.sourceKind !== 'snapshot' && !entry.changeRanges.some(overlaps) && !entry.deletionRanges.some(inside)) continue;
       const key = JSON.stringify([call.file, call.line, call.declarationLine]);
       if (seenSites.has(key)) continue;
       seenSites.add(key);
-      calls.push({ file, call });
+      calls.push({ file, call, test: !productionFile });
       if (seenSites.size === 1) candidates.push({ file, relation: productionFile ? 'caller' : 'test', via: call.file, directCall: true });
     }
   }
@@ -206,12 +209,20 @@ export function buildReviewExpansion({ registry, scope, headIR, headSources, pro
   const { availableContext, omittedContextFiles, roots, calls } = availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource, changedContext });
   if (fullSource && request === undefined) {
     const { additionalContext, omittedSupportingFiles } = buildLocalSupportingContext(availableContext, roots, headSources);
+    const navigation = new Map();
+    calls.sort((a, b) => Number(a.test) - Number(b.test) || a.file.localeCompare(b.file) ||
+      a.call.line - b.call.line || a.call.declarationLine - b.call.declarationLine);
     for (const { file, call } of calls) {
-      if (!changedContext[file] && !additionalContext?.[file]) continue;
-      const sites = changedContext[call.file].callSites ??= [];
-      sites.push({ file, line: call.line, declarationLine: call.declarationLine });
+      if (!navigation.has(call.file)) navigation.set(call.file, {});
+      const entry = navigation.get(call.file);
+      if (!changedContext[file] && !additionalContext?.[file]) {
+        entry.omittedCallSites = (entry.omittedCallSites ?? 0) + 1;
+        continue;
+      }
+      (entry.callSites ??= []).push({ file, line: call.line, declarationLine: call.declarationLine,
+        ...(call.viaContract && { viaContract: true }) });
     }
-    return { snapshotId: id, availableContext, omittedContextFiles,
+    return { snapshotId: id, availableContext, omittedContextFiles, navigation,
       ...(omittedSupportingFiles && { omittedSupportingFiles }),
       ...(additionalContext && { additionalContext }) };
   }

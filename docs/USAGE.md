@@ -25,7 +25,7 @@ What the skill does:
 
 ### Read the review index
 
-Full local reviews start with an index in `context.md`. Follow the file offsets to the numbered source. A call site points to the declaration TypeScript resolved, even through a re-export. A contract location points to the interface or base class. The complete list of supplied lines stays in `bundle.json`.
+Full local reviews include an experimental index in `context.md`. Follow each file offset to the numbered source. Check direct calls and possible calls through a contract separately. A static link cannot identify which implementation runs. The index flags unresolved contracts and missing caller source. Supporting files appear inline up to 300 lines total, then in `supporting.md`. Use `bundle.json` for all supplied locations and exact citation text.
 
 For example, a formatter may read only `locale` from three required members. Follow the indexed calls and check whether a smaller input would be rejected. A fixed framework signature might settle the question. Environment access and mutable module bindings are similar prompts to trace precedence or lifetime. None of these leads counts as a finding.
 

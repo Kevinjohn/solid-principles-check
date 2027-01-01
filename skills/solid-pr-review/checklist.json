@@ -77,8 +77,8 @@
     "title": "Ignored contract parameters",
     "criterion": "An implementation ignores a meaningful contract input and can return a result outside the promised scope.",
     "appliesWhen": "A shared contract and implementation are visible.",
-    "evidence": "Cite the contract, ignored input and affected caller path.",
-    "exclusions": "Optional hint inputs and intentional forwarding can be valid; silently dropping a caller-supplied transaction, client, signal or scope parameter that callers rely on is not."
+    "evidence": "Cite the contract and implementation. Trace an actual caller or construct a minimal call permitted by the contract. Show how losing or ignoring the input violates a promised effect and causes observable harm.",
+    "exclusions": "An optional input can still carry a promise when supplied. Exclude explicitly ignorable hints and forwarding that honors the promise. A dropped argument alone proves no contract violation."
   },
   {
     "id": "SOLID-L04",
@@ -113,7 +113,7 @@
     "title": "Excessive parameter or context coupling",
     "criterion": "A narrow operation requires callers to construct unrelated capabilities.",
     "appliesWhen": "The parameter contract and actual reads or forwarding are supplied.",
-    "evidence": "Compare required members with values read or forwarded. Name the unrelated required member. Show the burden on an existing caller or an otherwise valid minimal call rejected by the declared type. A focused test is sufficient even if existing callers have the full object.",
+    "evidence": "Cite the parameter contract and trace reads and forwarding. Name an unrelated required member. Show the burden on a caller or demonstrate that the type rejects an otherwise valid minimal input, even if existing callers already have the full object.",
     "exclusions": "Exclude fixed boundary signatures, intentional forwarding and requirements justified by whole-value invariants."
   },
   {
@@ -140,8 +140,8 @@
     "title": "Hidden ambient infrastructure dependencies",
     "criterion": "Policy silently relies on ambient infrastructure that callers cannot control through the contract.",
     "appliesWhen": "Resolved bindings and relevant control flow are supplied.",
-    "evidence": "Trace the ambient read or effect to its binding and show the impact on callers or tests. For competing inputs, follow defaults and overrides to the final value.",
-    "exclusions": "Local values, shadowed bindings and explicit configuration can be appropriate."
+    "evidence": "Resolve the ambient dependency. Trace defaults and overrides to the final operation. Show how the dependency escapes caller control and affects behavior, isolation or testing.",
+    "exclusions": "Check for local bindings and explicit configuration. A precedence error between explicit inputs alone is an ordinary bug."
   },
   {
     "id": "SOLID-D06",
@@ -149,7 +149,7 @@
     "title": "Shared mutable state and lifecycle coupling",
     "criterion": "Shared state allows callers to interfere or imposes implicit lifecycle ordering.",
     "appliesWhen": "Reads, writes and state lifetime are supplied.",
-    "evidence": "Trace interfering calls or follow setup through failure, cleanup and re-entry. Identify state lifetime and demonstrate interference or an invalid lifecycle consequence.",
-    "exclusions": "Local memoization and synchronization preserving an invariant can be appropriate."
+    "evidence": "Identify the shared state and its lifetime. Trace interfering calls or follow setup through failure, cleanup and re-entry. Show the resulting interference.",
+    "exclusions": "Local memoization and synchronization preserving an invariant can be appropriate. A dropped argument alone does not establish shared state."
   }
 ]

@@ -118,30 +118,6 @@ function collectExportFromStatement(stmt, sourceFile, recordImport) {
       isReExport: true, usageNode: stmt.moduleSpecifier });
 }
 
-function enclosingExpression(node) {
-  while (ts.isParenthesizedExpression(node.parent) || ts.isAsExpression(node.parent) ||
-    ts.isTypeAssertionExpression(node.parent) || ts.isSatisfiesExpression(node.parent) ||
-    ts.isNonNullExpression(node.parent)) node = node.parent;
-  return node;
-}
-
-function eagerLoad(node, dynamic) {
-  if (dynamic && !ts.isAwaitExpression(enclosingExpression(node).parent)) return false;
-  for (let child = node; child.parent; child = child.parent) {
-    const parent = child.parent;
-    // Computed keys execute when defining the class, even for instance members.
-    if (ts.isComputedPropertyName(child)) continue;
-    if (ts.isPropertyDeclaration(parent) && child === parent.initializer &&
-        !parent.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword)) return false;
-    if (!ts.isFunctionLike(parent)) continue;
-    if (dynamic || !(ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) ||
-        parent.asteriskToken || parent.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) return false;
-    const expression = enclosingExpression(parent);
-    if (!ts.isCallExpression(expression.parent) || expression.parent.expression !== expression) return false;
-  }
-  return true;
-}
-
 function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
   function walk(node) {
     if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteralLike(node.arguments[0])) {
@@ -164,7 +140,15 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
             }
           }
         }
-        const isDeferred = !eagerLoad(node, isDynImport);
+        let isDeferred = isDynImport;
+        if (isRequire) {
+          for (let parent = node.parent; parent && parent !== sourceFile; parent = parent.parent) {
+            if (ts.isFunctionLike(parent) || ts.isMethodDeclaration(parent) || ts.isGetAccessor(parent) || ts.isSetAccessor(parent)) {
+              isDeferred = true;
+              break;
+            }
+          }
+        }
         recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, isRequire, isRuntimeCall: true, usageNode: node.arguments[0] });
       }
     }
@@ -357,7 +341,7 @@ export function analyzeSingleFile(relPath, sourceText, resolverCtx, projectConte
       params: extractParamSpecs(node.parameters, sourceFile), ...body });
   }
   const classContext = { sourceFile, sourceText, checker, projectContext, snapshotSourceFiles: projectContext?.sourceFiles,
-    allComments, importByBinding, classes, executionOwners, recordFunction };
+    allComments, importByBinding, classes, executionOwners, recordFunction, reviewImplementations: resolverCtx.reviewImplementations };
 
   function recordExpression(node, name, isExported) {
     const expression = unwrapTypeExprs(node);
@@ -447,14 +431,20 @@ export const tsJsAdapter = Object.freeze({
           if (reviewFiles.has(file)) targets.set(source, file);
         }
       }
+      const implementations = new Map();
+      const callers = [];
       for (const relPath of groupFiles) {
+        const source = snapshotProject.sourceFiles.get(relPath);
+        resolverCtx.reviewImplementations = targets.has(source) ? implementations : undefined;
         const ir = analyzeSingleFile(relPath, sourceMap.get(relPath), resolverCtx, snapshotProject);
         fileIRs.push(ir);
-        if (!targets.size || ir.isGenerated) continue;
-        const source = snapshotProject.sourceFiles.get(relPath);
-        if (!source) continue;
+        if (!targets.size || ir.isGenerated || !source) continue;
         if (targets.has(source) && !ir.isTest) ir.reviewLeads = reviewLeads(source, snapshotProject.checker);
-        if (ir.imports.some(imp => imp.resolvedPath)) ir.reviewCalls = reviewCalls(source, snapshotProject.checker, targets);
+        if (ir.imports.some(imp => imp.resolvedPath)) callers.push({ ir, source });
+      }
+      // Contract implementations may be declared after their consumers.
+      for (const { ir, source } of callers) {
+        ir.reviewCalls = reviewCalls(source, snapshotProject.checker, targets, implementations);
       }
     }
     return { ...createStructuralIR(fileIRs), projectDiagnostics };

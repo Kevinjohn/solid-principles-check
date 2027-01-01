@@ -51,6 +51,9 @@ test('separates breaches, verified approvals, dismissed claims, uncertainty and 
   assert.match(outcome, /1 limiting omission/);
   assert.ok(outcome.includes('[Follow-up questions](unclear.md)'));
   assert.match(outcome, /Address the mechanical threshold breach/);
+  assert.match(outcome, /Address 1 carried verified finding/);
+  assert.match(outcome, /Resolve the pending or unclear questions/);
+  assert.match(outcome, /Check the \[coverage limits\]/);
   assert.match(output, /### candidate-disproved \/ disproved/);
 });
 
@@ -61,7 +64,57 @@ test('links the first open finding to its correction and preserves literal sourc
   value.findings[0].citations[0].text = '| raw *source*';
   const output = markdown(value);
   const outcome = output.slice(0, output.indexOf('## Mechanical result'));
-  assert.ok(outcome.includes('SOLID-D06** at `src/effect.ts:14`'));
+  assert.ok(outcome.includes('**SOLID-D06** at `src/effect.ts:14`'));
   assert.ok(outcome.includes('A disposed effect still updates state. Cancel \\<request\\> before disposal.'));
   assert.ok(output.includes('`| raw *source*`'));
+});
+
+function skipped(mode) {
+  const value = report();
+  Object.assign(value, { mode, status: mode, groups: [], findings: [], questions: [], dismissed: [], omissions: [] });
+  value.summary = { verified: 0, disproved: 0, pending: 0, unclear: 0, carriedPending: 0, carriedVerified: 0 };
+  value.history.records = [];
+  Object.assign(value.mechanical, { shouldFail: false, exitCode: 0, findings: [], checks: [] });
+  return value;
+}
+
+test('keeps the observed threshold result visible when analysis is incomplete', () => {
+  const value = skipped('skip-incomplete');
+  const result = value.mechanical;
+  Object.assign(result, { analysisStatus: 'incomplete', exitCode: 2 });
+  assert.match(markdown(value), /Threshold `warning` untriggered.*incomplete analysis/);
+  result.shouldFail = true;
+  result.findings = report().mechanical.findings;
+  const outcome = markdown(value).split('## Mechanical result')[0];
+  assert.match(outcome, /Threshold `warning` breached.*incomplete analysis/);
+  assert.match(outcome, /Address the mechanical threshold breach/);
+  assert.match(outcome, /Check the \[coverage limits\]/);
+});
+
+test('puts an empty-range warning before branch-readiness guidance', () => {
+  const value = skipped('skip-no-source');
+  value.diff.baseCommit = value.diff.headCommit;
+  const output = markdown(value);
+  const warning = output.indexOf('effective base and head are identical');
+  assert.ok(warning >= 0 && warning < output.indexOf('## Outcome'));
+});
+
+test('distinguishes unsupported and no-source skip guidance', () => {
+  const unsupported = markdown(skipped('skip-unsupported'));
+  assert.match(unsupported, /Use a language-specific review for the unsupported changes/);
+  assert.doesNotMatch(unsupported, /No surviving source was available/);
+  const value = skipped('skip-no-source');
+  value.evidenceMode = 'full-local';
+  const outcome = markdown(value).split('## Mechanical result')[0];
+  assert.match(outcome, /No surviving source was available for assessment/);
+  assert.match(outcome, /Evidence mode is `full-local`/);
+  assert.doesNotMatch(outcome, /Full snapshot-consistent local source was supplied/);
+});
+
+test('identifies the first finding when several verified findings are open', () => {
+  const value = report();
+  value.findings.push({ ...value.findings[0], id: 'candidate-second', ruleId: 'SOLID-D05', harm: 'A second verified harm.' });
+  value.summary.verified++;
+  const outcome = markdown(value).split('## Mechanical result')[0];
+  assert.match(outcome, /First of 2 verified open findings — \*\*SOLID-D06\*\*/);
 });

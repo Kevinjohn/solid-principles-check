@@ -1,46 +1,57 @@
 import ts from 'typescript';
-import { getLineNumber, unwrapTypeExprs } from './ast_utils.mjs';
+import { getReviewLineNumber, unwrapTypeExprs } from './ast_utils.mjs';
 
 function declarationsForCall(node, symbol, checker) {
   const value = symbol.valueDeclaration;
   const initializer = unwrapTypeExprs(ts.isExportAssignment(value) ? value.expression : value.initializer);
   const declaration = initializer && ts.isClassExpression(initializer) ? initializer : value;
-  const isClass = ts.isClassDeclaration(declaration) || ts.isClassExpression(declaration);
-  if (!isClass && symbol.declarations.length === 1) return [declaration];
+  const declarations = symbol.declarations ?? [value];
+  if (symbol.flags & ts.SymbolFlags.Accessor) return declarations.filter(ts.isGetAccessorDeclaration);
 
-  // An overload's signature and its implementation can change independently.
-  const candidates = isClass ? declaration.members.filter(ts.isConstructorDeclaration) : symbol.declarations;
+  // Only callable declarations form overloads. A companion type or namespace
+  // does not replace a variable's initializer or a function's implementation.
+  const isClass = ts.isClassDeclaration(declaration) || ts.isClassExpression(declaration);
+  if (!isClass && (!ts.isFunctionLike(value) || declarations.length === 1)) return [value];
+  const candidates = isClass ? declaration.members.filter(ts.isConstructorDeclaration) : declarations.filter(ts.isFunctionLike);
   const selected = checker.getResolvedSignature(node)?.declaration;
-  const implementation = candidates.find(candidate => candidate.body);
-  const declarations = new Set();
-  if (candidates.includes(selected)) declarations.add(selected);
-  if (implementation) declarations.add(implementation);
-  if (isClass && !candidates.length) declarations.add(declaration.name ?? declaration.getFirstToken());
-  return declarations;
+  const result = candidates.filter(candidate => candidate === selected || candidate.body);
+  if (isClass) {
+    if (!candidates.length) result.push(declaration.name ?? declaration.getFirstToken());
+    for (const field of declaration.members) {
+      if (ts.isPropertyDeclaration(field) && field.initializer &&
+          !field.modifiers?.some(mod => mod.kind === ts.SyntaxKind.StaticKeyword)) result.push(field);
+    }
+  }
+  return result;
 }
 
 // A declaration is a navigation aid, not proof of a particular runtime dispatch.
-export function reviewCalls(source, checker, targets) {
+export function reviewCalls(source, checker, targets, implementations) {
   const calls = [];
+  function record(name, declaration, viaContract = false) {
+    const owner = declaration.getSourceFile();
+    const file = targets.get(owner);
+    if (!file || owner === source) return;
+    calls.push({
+      file, line: getReviewLineNumber(source, name.getStart(source)),
+      declarationLine: getReviewLineNumber(owner, declaration.getStart(owner)),
+      endLine: getReviewLineNumber(owner, declaration.end),
+      ...(viaContract && { viaContract }),
+    });
+  }
   function visit(node) {
-    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const callee = unwrapTypeExprs(node.expression);
+    if (ts.isCallExpression(node) || ts.isNewExpression(node) ||
+        ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      let callee = unwrapTypeExprs(node.expression ?? node.tagName);
+      while (ts.isNonNullExpression(callee)) callee = unwrapTypeExprs(callee.expression);
       const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
-      let symbol = ts.isIdentifier(name) && checker.getSymbolAtLocation(name);
+      let symbol = checker.getSymbolAtLocation(name);
       if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-      const owner = symbol?.valueDeclaration?.getSourceFile();
-      if (owner !== source && targets.has(owner)) {
-        for (const declaration of declarationsForCall(node, symbol, checker)) {
-          const sourceFile = declaration.getSourceFile();
-          const file = targets.get(sourceFile);
-          if (!file || sourceFile === source) continue;
-          calls.push({
-            file, line: getLineNumber(source, callee.getStart(source)),
-            declarationLine: getLineNumber(sourceFile, declaration.getStart(sourceFile)),
-            endLine: getLineNumber(sourceFile, declaration.end),
-          });
-        }
+      const value = symbol?.valueDeclaration;
+      if (value && targets.has(value.getSourceFile())) {
+        for (const declaration of declarationsForCall(node, symbol, checker)) record(name, declaration);
       }
+      for (const implementation of implementations.get(value) ?? []) record(name, implementation, true);
     }
     ts.forEachChild(node, visit);
   }

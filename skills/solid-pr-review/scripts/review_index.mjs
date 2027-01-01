@@ -9,7 +9,7 @@ function describe(lead, supplied) {
     case 'SOLID-I02':
       if (typeof lead.member !== 'string' || typeof lead.parameter !== 'string' ||
           !Number.isSafeInteger(lead.requiredCount) || lead.requiredCount < 2) return;
-      return `L${lead.line} — only ${label(lead.member)} read from ${label(lead.parameter)} (${lead.requiredCount} required members)`;
+      return `L${lead.line} — single member ${label(lead.member)} from ${label(lead.parameter)} (${lead.requiredCount} required members)`;
     case 'SOLID-D05':
       return `L${lead.line} — environment access`;
     case 'SOLID-D06':
@@ -30,12 +30,33 @@ export function appendReviewIndex(lines, context, groups) {
   const rows = new Map();
   if (context.evidenceMode !== 'full-local' || !groups.length) return rows;
   lines.push('## Review index', '',
-    'Read every assigned file. Check leads against source before drawing conclusions. Cite source lines, not Markdown offsets.', '');
+    'Read every assigned file. These leads are partial navigation hints. Missing hints prove nothing. Verify each against source and cite snapshot line numbers.', '');
   // Optional navigation hints may be absent or malformed in an imported bundle.
+  function source(file) {
+    if (typeof file !== 'string') return;
+    const entry = Object.hasOwn(context.changedContext, file) ? context.changedContext[file]
+      : Object.hasOwn(context.additionalContext ?? {}, file) && context.additionalContext[file];
+    return entry?.sourceLines;
+  }
   function supplied(file, line) {
-    if (typeof file !== 'string' || !Number.isSafeInteger(line) || line < 1) return false;
-    const entry = Object.hasOwn(context.changedContext, file) ? context.changedContext[file] : context.additionalContext?.[file];
-    return entry?.sourceLines?.[line - 1]?.line === line;
+    return Number.isSafeInteger(line) && line > 0 && source(file)?.[line - 1]?.line === line;
+  }
+  // Existing class and contract records use compiler lines. A snapshot row
+  // can contain extra TypeScript line breaks inside a string or comment.
+  const compilerLines = new Map();
+  function contractLine({ file, line }) {
+    if (!Number.isSafeInteger(line) || line < 1) return;
+    const rows = source(file);
+    if (!rows) return;
+    if (!compilerLines.has(file)) {
+      const numbers = [];
+      for (const row of rows) {
+        numbers.push(row.line);
+        for (const _ of row.text.matchAll(/[\r\u2028\u2029]/g)) numbers.push(row.line);
+      }
+      compilerLines.set(file, numbers);
+    }
+    return compilerLines.get(file)[line - 1];
   }
   for (const group of groups) {
     for (const file of group.files) {
@@ -43,24 +64,55 @@ export function appendReviewIndex(lines, context, groups) {
       rows.set(file, lines.length);
       lines.push('- ' + label(file));
       const contracts = [];
+      const inherited = new Map();
+      let unresolved = 0;
+      let unavailable = 0;
       for (const cls of records(entry.classes)) {
+        const origin = contractLine({ file, line: cls.line });
+        if (!origin) continue;
         for (const target of records(cls.contracts)) {
-          if (target.resolved !== true || !supplied(file, cls.line)) continue;
-          if (supplied(target.file, target.line)) contracts.push(`L${cls.line} → ${label(target.file)}:${target.line}`);
+          if (target.resolved !== true) {
+            unresolved++;
+            continue;
+          }
+          const line = contractLine(target);
+          if (line) contracts.push(`L${origin} → ${label(target.file)}:${line}`);
+          else unavailable++;
           for (const member of records(target.members)) {
-            if (member.file !== target.file && supplied(member.file, member.line)) {
-              contracts.push(`L${cls.line} → ${label(member.file)}:${member.line}`);
+            if (member.file === target.file || typeof member.file !== 'string') continue;
+            const key = `L${origin} → ${label(member.file)}`;
+            if (!inherited.has(key)) inherited.set(key, null);
+            const location = contractLine(member);
+            if (location && (!inherited.get(key) || location < inherited.get(key))) {
+              inherited.set(key, location);
             }
           }
         }
       }
+      for (const [key, line] of inherited) {
+        if (line) contracts.push(key + ':' + line);
+        else unavailable++;
+      }
       examples(lines, 'Contracts', contracts);
-      examples(lines, 'Calls to declarations', records(entry.callSites)
-        .filter(site => supplied(site.file, site.line) && supplied(file, site.declarationLine))
-        .map(site => `${label(site.file)}:${site.line} → L${site.declarationLine}`));
+      if (unresolved || unavailable) lines.push(`  - Contract gaps — ${unresolved} unresolved, ${unavailable} unavailable`);
+      const sites = records(entry.callSites).filter(site => supplied(site.file, site.line) && supplied(file, site.declarationLine));
+      const location = site => `${label(site.file)}:${site.line} → L${site.declarationLine}`;
+      examples(lines, 'Calls to declarations', sites.filter(site => !site.viaContract).map(location));
+      examples(lines, 'Possible calls via contract', sites.filter(site => site.viaContract === true).map(location));
+      if (Number.isSafeInteger(entry.omittedCallSites) && entry.omittedCallSites > 0) {
+        lines.push(`  - Call sites without supplied source — ${entry.omittedCallSites}`);
+      }
+
       const leads = records(entry.reviewLeads);
-      for (const id of ['SOLID-I02', 'SOLID-D05', 'SOLID-D06']) {
-        examples(lines, id, leads.filter(lead => lead.ruleId === id)
+      if (entry.sourceKind === 'changed' && leads.length) {
+        const touched = line => entry.changeRanges.some(r => r.start <= line && line <= r.end) ||
+          entry.deletionRanges?.some(r => r.start === line || r.end === line) || entry.bindingLines?.includes(line) ||
+          entry.affectedLines?.includes(line);
+        const priority = lead => touched(lead.line) ? 0 : touched(lead.declarationLine) ? 1 : 2;
+        leads.sort((a, b) => priority(a) - priority(b));
+      }
+      for (const [id, title] of [['SOLID-I02', 'Structured inputs'], ['SOLID-D05', 'Environment'], ['SOLID-D06', 'Shared bindings']]) {
+        examples(lines, title, leads.filter(lead => lead.ruleId === id)
           .map(lead => describe(lead, line => supplied(file, line))).filter(Boolean));
       }
     }

@@ -120,3 +120,98 @@ function reset(input: { a: string, b: string }) {
     ['SOLID-D05', 9, undefined], ['SOLID-D06', 9, 'read'],
   ]);
 });
+
+test('I02 sees runtime expressions in type instantiations and class extends clauses', () => {
+  const facts = collect(`
+type Input = { id: string; scope: string };
+function generic(input: Input & { read<T>(x: T): T }) { const op = input.read<number>; return op(2) + input.id; }
+function forwarded(input: Input) { return class extends mixin(input) { read() { return input.id; } }; }
+function plain(input: Input) { return input.id; }
+`);
+  assert.deepEqual(facts.filter(item => item.ruleId === 'SOLID-I02'), [
+    { ruleId: 'SOLID-I02', line: 5, parameter: 'input', requiredCount: 2, member: 'id' },
+  ]);
+});
+
+test('I02 accepts a single narrowed read through assertions and optional intersections', () => {
+  const facts = collect(`
+type BaseInput = { id: string; scope: string };
+type Extra = { enabled?: boolean };
+function asserted(input: BaseInput & Extra) { return (input satisfies BaseInput).scope; }
+function cast(input: BaseInput & Extra) { return (<BaseInput>input).id; }
+function destructured({ id }: BaseInput & Extra) { return id; }
+function body(input: BaseInput & Extra) { const { scope } = input; return scope; }
+function rest(input: BaseInput & Extra) { const { id, ...other } = input; return id; }
+function multiple(input: BaseInput) { const { id } = input; const { scope } = input; return id + scope; }
+function forwarded(input: BaseInput & Extra) { const { id } = input; consume(input); return id; }
+`);
+  assert.deepEqual(facts.filter(item => item.ruleId === 'SOLID-I02'), [
+    { ruleId: 'SOLID-I02', line: 4, parameter: 'input', requiredCount: 2, member: 'scope' },
+    { ruleId: 'SOLID-I02', line: 5, parameter: 'input', requiredCount: 2, member: 'id' },
+    { ruleId: 'SOLID-I02', line: 6, parameter: '{ id }', requiredCount: 2, member: 'id' },
+    { ruleId: 'SOLID-I02', line: 7, parameter: 'input', requiredCount: 2, member: 'scope' },
+  ]);
+});
+
+test('I02 suppresses wrapped writes and environment defaults include a read', () => {
+  const facts = collect(`
+type Input = { id: string; scope: string };
+import proc from 'node:process';
+function asserted(input: Input) { (input as Input).id = 'x'; return input.scope; }
+function satisfied(input: Input) { (input satisfies Input).scope++; return input.id; }
+proc.env.KEY ??= 'default';
+proc.env.OTHER = 'unused';
+`);
+  assert.deepEqual(facts.filter(item => item.ruleId === 'SOLID-I02' || item.ruleId === 'SOLID-D05'), [
+    { ruleId: 'SOLID-D05', line: 6 },
+  ]);
+});
+
+test('I02 excludes fixed contextual callbacks and definition-time computed keys', () => {
+  const facts = collect(`
+type Input = { id: string; scope: string };
+type Callback = (input: Input) => string;
+const callback: Callback = input => input.id;
+let selected = '';
+class Example { [selected = process.env.KEY]() { return 1; } }
+function focused(input: Input) { return input.scope; }
+`);
+  assert.deepEqual(facts.filter(item => item.ruleId === 'SOLID-I02'), [
+    { ruleId: 'SOLID-I02', line: 7, parameter: 'input', requiredCount: 2, member: 'scope' },
+  ]);
+  assert.deepEqual(facts.filter(item => item.ruleId === 'SOLID-D06'), []);
+});
+
+test('D05 recognizes imported Node process bindings and excludes shadows and writes', () => {
+  const facts = collect(`
+import proc from 'node:process';
+import * as processApi from 'process';
+const nodeProcess = require('node:process');
+proc.env.KEY;
+processApi.env.KEY;
+nodeProcess.env.KEY;
+nodeProcess.env.KEY = 'value';
+function shadow(proc: { env: Record<string, string> }) { return proc.env.KEY; }
+const process = { env: { KEY: 'local' } };
+process.env.KEY;
+`);
+  assert.deepEqual(facts.filter(item => item.ruleId === 'SOLID-D05'), [
+    { ruleId: 'SOLID-D05', line: 5 },
+    { ruleId: 'SOLID-D05', line: 6 },
+    { ruleId: 'SOLID-D05', line: 7 },
+  ]);
+});
+
+test('D06 tracks module var and destructured let bindings by symbol', () => {
+  const facts = collect(`
+var count = 0;
+let { mode: current } = { mode: 'safe' };
+function update() { count++; current = 'fast'; return current; }
+function local(count: number, current: string) { return count + current.length; }
+`);
+  assert.deepEqual(facts.filter(item => item.ruleId === 'SOLID-D06'), [
+    { ruleId: 'SOLID-D06', line: 4, binding: 'count', declarationLine: 2, access: 'read/write' },
+    { ruleId: 'SOLID-D06', line: 4, binding: 'current', declarationLine: 3, access: 'write' },
+    { ruleId: 'SOLID-D06', line: 4, binding: 'current', declarationLine: 3, access: 'read' },
+  ]);
+});

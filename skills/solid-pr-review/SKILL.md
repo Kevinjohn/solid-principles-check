@@ -5,7 +5,7 @@ description: Review a JavaScript or TypeScript branch, working tree, project, fo
 
 # SOLID PR review
 
-**Start with the change.** Who calls it? What does the contract promise? Which path could break that promise? Read the assigned source, test each plausible concern against a valid counterexample, then give a fresh verifier the strongest remaining claims. Keep the records private.
+**Start with the change.** Who calls it? What does the contract promise? Which path could break that promise? Read the assigned source, test each plausible concern against a valid counterexample, then give a fresh verifier every supported claim. Keep the records private.
 
 ## 1. Start from the request
 
@@ -38,7 +38,9 @@ Resume either mode with `node "$skill/scripts/workflow.mjs" --resume "$directory
 
 Read the returned JSON. Remember its `directory`. Use the same resume command after each requested stage until `complete`.
 
-- **review**. Use the review index in `context.md` when available. Jump to the numbered source for each assigned file and follow relevant calls and contracts into `supporting.md` when present. Treat leads as navigation only. Complete the named `review.json` across groups. For rechecks compare `previous.json` and record supported [resolutions](#5-recheck-previous-findings).
+In `context.md`, `CHG` marks a changed line, `DEL` a surviving deletion boundary and `AFF` an affected location. Check primary citation eligibility against the supplied ranges. Copy exact text from the snapshot. Never cite removed text or infer text across omitted ranges.
+
+- **review**. Use the review index in `context.md` when available. Jump to the numbered source for each assigned file and follow relevant calls and contracts. Supporting files appear inline up to 300 lines total, then in `supporting.md`. Omit markers from citations. Treat leads as navigation only. Complete the named `review.json` across groups. For rechecks compare `previous.json` and record supported [resolutions](#5-recheck-previous-findings).
 - **verify**. Assign the named `verify.json` to an independent verifier. Do not verify your own findings. If none is available, leave the queue open and give the user its path.
 - **complete**. Return the report path, mechanical status and exit, verified findings, pending and unclear questions, dismissals, history counts and coverage limits. Check `historyMode` and `readiness`. A completed branch report still needs the gate (§7) and may have incomplete coverage.
 - Exit 2 with a valid stage preserves required gaps. Continue only on supplied evidence. Exit 2 with no stage means an error. Correct the input before proceeding. A recorded threshold exit 1 stays in the report. The launcher follows preparation semantics.
@@ -60,7 +62,7 @@ Read `analysisStatus`, `coverage`, `reviewPolicy`, `prepareContext.recommendedRe
 - `skip-unsupported` and `skip-incomplete` preserve the original limitations. Review independent supplied groups if any. When `skip-incomplete` comes from mechanical omissions while assigned files in `changedContext` have `omittedLines: 0`, still assess all 12 rubrics (`pass`, `n/a`, or `fail`) on the supplied source rather than marking them `unclear`; reserve `unclear` for missing source or contract evidence needed to decide a specific assessment. A review cannot repair a required mechanical omission.
 - For an empty group list, leave it empty and run the same queue and build steps to record coverage.
 
-The five mechanical checks are S04 size and complexity, L01 required refusal, L02 suppressed mismatch, D01 runtime cycle and D02 configured boundary. The script copies the checker’s observations, departures, resolutions, disabled checks and exit. It records D02 as inapplicable without a boundary policy. A diff shows changes in findings. It cannot certify the whole project.
+The five mechanical checks are S04 size and complexity, L01 required refusal, L02 suppressed mismatch, D01 runtime cycle and D02 configured boundary. Assess only the current twelve advisory rubrics listed in §4. Do not reintroduce retired rules from earlier guidance or reports. The script copies the checker’s observations, departures, resolutions, disabled checks and exit. It records D02 as inapplicable without a boundary policy. A diff shows changes in findings. It cannot certify the whole project.
 
 ## 3. Evidence mode and bounded handoffs
 
@@ -88,15 +90,15 @@ The list has at most 100 paths in the target. It covers changed and affected fil
 
 Fill `review.json` in the run directory. Preserve `generation`. Assign a reviewer identity to each group, and fill the mandatory `filesRead` array after inspection. List every assigned file and every supporting file cited for a finding or resolution, once per group.
 
-Apply S01 (including functional modules), O01, O02, L03, L04, L05, I01, I02, I03, D03, D05 and D06 once per group. Check applicability, evidence and exclusions in the rubrics. An ordinary bug needs a demonstrated SOLID violation to qualify. For full-repository inventories (`--all`), evaluate present architectural structure across the codebase rather than looking for diff history. Consider actual callers, control flow, contracts, extension history, performance and compatibility. Read every assigned file in `context.md` and follow relevant imports, callers, contracts and tests into `supporting.md` (or `prepareContext.changedContext`, `prepareContext.additionalContext`, and `prepareContext.deletedContext` in `bundle.json`).
+Apply S01 (including functional modules), O01, O02, L03, L04, L05, I01, I02, I03, D03, D05 and D06 once per group. Check applicability, evidence and exclusions in the rubrics. An ordinary bug needs a demonstrated SOLID violation to qualify. For full-repository inventories (`--all`), evaluate present architectural structure across the codebase rather than looking for diff history. Consider actual callers, control flow, contracts, extension history, performance and compatibility. Read every assigned file in `context.md` and follow relevant imports, callers, contracts and tests in the inline source or `supporting.md` (or `prepareContext.changedContext`, `prepareContext.additionalContext`, and `prepareContext.deletedContext` in `bundle.json`).
 
 Check each in-scope operation independently, even if another operation already fails the same rule. Compare every implementation with its contract. For optional features, look for runtime refusals, mandatory unused configuration, or shared limits on unrelated operations. Distinguish existing harm from harm introduced here. A name, path or comment alone cannot establish intent.
 
 Before proposing a correction, try to disprove the concern. Check negotiated capabilities, finite protocols, forwarding and documented exceptions. Use these prompts alongside the full checklist.
 
 - **S01.** When a caller asks for a value, trace writes triggered by that read, including deferred effects. Can it obtain the value without triggering an independently changing policy? Show the caller or focused test affected. A write that maintains the read's own invariant is a nearby valid case.
-- **L03.** Trace a supplied optional control parameter to its effect. Use an actual caller or construct a minimal call allowed by the contract. Does it preserve rollback, routing, cancellation, or isolation? A default call that omits the parameter does not answer this. A documented hint with no control guarantee is a valid ignored-input case.
-- **I02.** For a structured input, compare required members with those consumed or forwarded. Could a focused caller supply only the values used here? If the type rejects that call, name the unrelated required value and cite the contract. Check fixed signatures, whole-value invariants, and forwarding. An existing caller holding the full object does not settle the question.
+- **L03.** What does the contract promise when the caller supplies a value? Trace an actual or permitted call to the operation that must honor it. Show the observable consequence. Optional inputs may still carry a promise.
+- **I02.** Compare required members with those read or forwarded. Show an affected caller or a minimal input the type rejects for lack of an unrelated member. Check fixed signatures and whole-value invariants.
 - **D05.** Trace configuration from each source through defaults and overrides to the final read. Use conflicting inputs to check precedence.
 - **D06.** Trace two invocations through writes, suspension, reads, cleanup, and re-entry. Check failure and uncached paths as well as the normal or cached path. Show the sequence that causes interference.
 
@@ -110,7 +112,7 @@ For each item supply a specific `reason` and one `status`. If missing evidence p
 | `fail` | One or more candidates lack an approved departure. Include all candidates, including covered ones. |
 | `departure` | All candidates have exact approved departures. Include each `departureId` on its candidate. |
 
-Leave `candidates` empty for the first three statuses. Each candidate needs a specific consequence, the smallest useful correction and exact citations. Use a nonblank first citation from this group's supplied `sourceLines`.
+Leave `candidates` empty for the first three statuses. Keep each distinct candidate as its own record, even when candidates share a rule, location or consequence. Record unanswered evidence gaps only in the assessment's `question`, separately from supported candidates. Each candidate needs a specific consequence, the smallest useful correction and exact citations. Use a nonblank first citation from this group's supplied `sourceLines`.
 
 - In changed files use `changeRanges`, including new untracked files. A deletion, including replacement with only whitespace, can instead use either nonblank endpoint of a range in `deletionRanges`. Explain the consequence from the remaining behavior. Do not quote deleted text.
 - For an affected location, use a mechanical site in `affectedLines` or a runtime import in `bindingLines`. Check `runtimeBindingChanges` for the previous and current targets. A move or configuration edit may redirect a binding without editing its import. Trace the behavior before claiming harm.

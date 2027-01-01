@@ -90,7 +90,7 @@ const literal = value => String(value)
 
 const cell = value => literal(value);
 
-function codeSpan(value) {
+export function codeSpan(value) {
   const clean = String(value ?? '').replace(/[\p{Cc}\p{Cf}]/gu, ' ');
   const runs = clean.match(/`+/g) ?? [];
   const fence = '`'.repeat(Math.max(1, ...runs.map(run => run.length)) + (runs.length ? 1 : 0));
@@ -155,17 +155,23 @@ function renderCandidate(item) {
 }
 
 function nextAction(report, open, limiting) {
-  if (report.mode === 'skip-unsupported') return 'Use a language-specific review for the unsupported changes.';
-  if (report.mode === 'skip-no-source') return 'No surviving source was available for assessment. Check the scope and deleted files.';
-  if (report.mechanical.shouldFail) return 'Address the mechanical threshold breach detailed below.';
-  if (open) {
-    const { file, line } = open.citations[0];
-    return '**' + open.ruleId + '** at ' + codeSpan(file + ':' + line) + ' — ' + literal(open.harm) + ' ' + literal(open.correction);
+  const actions = [];
+  if (report.mode === 'skip-unsupported') actions.push('Use a language-specific review for the unsupported changes.');
+  if (report.mode === 'skip-no-source') actions.push('No surviving source was available for assessment. Check the scope and deleted files.');
+  if (report.mechanical.shouldFail) actions.push('Address the mechanical threshold breach detailed below.');
+  if (open.length) {
+    const [first] = open;
+    const [citation] = first.citations;
+    const prefix = open.length > 1 ? 'First of ' + open.length + ' verified open findings — ' : '';
+    actions.push(prefix + '**' + first.ruleId + '** at ' + codeSpan(citation.file + ':' + citation.line) +
+      ' — ' + literal(first.harm) + ' ' + literal(first.correction));
   }
-  if (report.summary.pending || report.summary.unclear || report.summary.carriedPending || report.summary.carriedVerified) {
-    return 'Resolve the outstanding questions before relying on this review.';
+  if (report.summary.carriedVerified) actions.push('Address ' + report.summary.carriedVerified + ' carried verified finding' + (report.summary.carriedVerified === 1 ? '' : 's') + '.');
+  if (report.summary.pending || report.summary.unclear || report.summary.carriedPending) {
+    actions.push('Resolve the pending or unclear questions.');
   }
-  if (limiting || report.mechanical.analysisStatus !== 'complete') return 'Check the [coverage limits](#coverage) before relying on this review.';
+  if (limiting || report.mechanical.analysisStatus !== 'complete') actions.push('Check the [coverage limits](#coverage).');
+  if (actions.length) return actions.join(' ');
   if (report.diff?.headCommit && report.targetPrefix === '') return 'Check branch readiness separately with the gate.';
   return 'Confirm the reviewed scope before applying these conclusions.';
 }
@@ -185,11 +191,12 @@ function outcomeLines(report, limiting) {
     '## Outcome', '',
     scope + ' · ' + codeSpan(report.targetPrefix || '.') + ' · ' + report.mode, '',
     '- **Mechanical** ' + active + ' active, ' + mechanical.analysisStatus + ', exit ' + mechanical.exitCode +
-      '. Threshold ' + codeSpan(mechanical.failOn) + (mechanical.shouldFail ? ' breached.' : ' untriggered.'),
+      '. Threshold ' + codeSpan(mechanical.failOn) + (mechanical.shouldFail ? ' breached.' : ' untriggered.') +
+      (mechanical.analysisStatus === 'complete' ? '' : ' This is the observed threshold result with incomplete analysis.'),
     '- **Advisory** ' + counts.join(', ') + '. [Follow-up questions](unclear.md)',
-    '- **Coverage** ' + limiting + (limiting === 1 ? ' limiting omission. ' : ' limiting omissions. ') + (report.evidenceMode === 'full-local'
-      ? 'Full snapshot-consistent local source was supplied.' : 'Scope is limited to the supplied excerpts.'), '',
-    nextAction(report, open[0], limiting), '',
+    '- **Coverage** ' + limiting + (limiting === 1 ? ' limiting omission. ' : ' limiting omissions. ') +
+      'Evidence mode is ' + codeSpan(report.evidenceMode) + '.', '',
+    nextAction(report, open, limiting), '',
   ];
 }
 
@@ -197,10 +204,11 @@ export function markdown(report) {
   const { summary, mechanical: result } = report;
   const allDecisions = [...report.findings, ...report.dismissed];
   const limiting = report.omissions.filter(limitsCoverage);
-  const lines = ['# SOLID advisory review', '', ...outcomeLines(report, limiting.length),
+  const lines = ['# SOLID advisory review', '',
     ...comparisonWarnings(report.diff, report.mode).flatMap(code => [code === 'empty-commit-range'
       ? 'Warning — effective base and head are identical. Check the requested range and comparison operator.'
       : 'Warning — no production source selected for working-tree review. Use a branch comparison to review committed work.', '']),
+    ...outcomeLines(report, limiting.length),
     report.status + '. Checker ' + codeSpan(report.checkerCommit) + '. Generation ' + codeSpan(report.generation) + '.', '',
     '## Mechanical result', '', result.analysisStatus + ', exit ' + result.exitCode + '. Advisory decisions cannot change this result.', '',
     '| Check | Status | Active | Departures | Resolved |', '|---|---|---:|---:|---:|',

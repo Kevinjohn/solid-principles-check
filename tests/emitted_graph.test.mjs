@@ -307,38 +307,6 @@ test('D01 keeps concrete re-exports in mixed TypeScript and JavaScript dependenc
 
 const cycles = (report) => report.findings.filter(({ ruleId }) => ruleId === 'SOLID-D01');
 
-test('D01 distinguishes module initialization from deferred require calls', async () => {
-  for (const [expression, eager] of [
-    ["(() => require('./b.cjs'))()", true],
-    ["(function () { require('./b.cjs'); })()", true],
-    ["function later() { (() => require('./b.cjs'))(); }", false],
-    ["(async () => { await delay(); require('./b.cjs'); })()", false],
-    ["(function* () { require('./b.cjs'); })()", false],
-    ["class A { b = require('./b.cjs'); }", false],
-    ["class A { static b = require('./b.cjs'); }", true],
-    ["class A { [require('./b.cjs')] = 1; }", true],
-  ]) {
-    await withProject({ 'a.cjs': expression, 'b.cjs': "require('./a.cjs');" }, async repoRoot => {
-      const report = await checkSolid({ repoRoot, scanAll: true, failOn: 'error' });
-      assert.deepEqual([report.analysisStatus, cycles(report).length, report.exitCode],
-        ['complete', Number(eager), Number(eager)], expression);
-    });
-  }
-});
-
-test('D01 includes a directly awaited module load only at top level', async () => {
-  for (const [expression, eager] of [
-    ["await import('./b.mjs');", true],
-    ["async function later() { await import('./b.mjs'); }", false],
-    ["void import('./b.mjs');", false],
-  ]) {
-    await withProject({ 'a.mjs': expression, 'b.mjs': "import './a.mjs';" }, async repoRoot => {
-      const report = await checkSolid({ repoRoot, scanAll: true });
-      assert.deepEqual([report.analysisStatus, cycles(report).length], ['complete', Number(eager)], expression);
-    });
-  }
-});
-
 test('type re-export and deferred import of the same specifier do not close a cycle', async () => {
   await withProject({
     'tsconfig.json': moduleConfig({}),

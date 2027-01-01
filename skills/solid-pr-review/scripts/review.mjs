@@ -99,7 +99,7 @@ export function verifyCandidate(candidate) {
 
 export function checkReview(scope, review) {
   record(review, ['generation', 'groups'], 'review');
-  requireThat(review.generation === scope.generation, 'Stale review generation');
+  requireThat(review.generation === scope.generation, 'Stale review generation. Resume with the original checker or start a fresh review.');
   requireThat(Array.isArray(review.groups) && review.groups.length === scope.groups.length, 'Missing or extra review group');
   const candidates = review.groups.flatMap((group, i) => {
     try {

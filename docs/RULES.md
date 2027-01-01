@@ -86,7 +86,7 @@ Reports a cycle in eager runtime module dependencies.
 
 - **What the checker observes:** The runtime dependency graph contains a directed cycle of eager module loads.
 - **Review question:** Inspect initialization order and the actual dependency direction. Move a shared contract or invert an edge when the cycle creates a constraint.
-- **Limits:** A cycle alone does not establish a runtime failure. Type-only imports and deferred loads do not form an eager cycle. Direct top-level awaits of literal imports, synchronous immediate calls and static field initializers count as eager. Instance initializers and async or generator bodies are treated as deferred. The checker does not simulate control flow or later invocation.
+- **Limits:** A cycle alone does not establish a runtime failure. Type-only imports and deferred loads do not form an eager cycle.
 
 ```ts
 // Illustration A
