@@ -5,4 +5,4 @@ coverage/
 .DS_Store
 .solid-install.ready
 .solid-install.lock/
-AGENTS.md
+/AGENTS.md

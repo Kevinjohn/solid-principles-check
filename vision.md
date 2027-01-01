@@ -1,6 +1,6 @@
 # SOLID Principles Check — Vision
 
-**An experimental SOLID equivalent of `oss-adonisjs-code-conventions` for JS/TS: a single-source-of-truth checklist and cookbook, backed by mechanical checks and compiler-extracted evidence wherever possible.**
+**An experimental SOLID equivalent of [`oss-adonisjs-code-conventions`](https://github.com/Kevinjohn/oss-adonisjs-code-conventions) for JS/TS: a single-source-of-truth checklist and cookbook, backed by mechanical checks and compiler-extracted evidence wherever possible.**
 
 ## Why this exists
 
@@ -24,3 +24,5 @@ This project is an experiment. The question it is trying to answer is simple: **
 ## How we judge changes
 
 Start from a real design failure in a real codebase or PR. Only add a script, rule, or evidence block if it demonstrably improves review outcomes over a plain checklist without adding friction. If something creates ceremony, noise, or complexity without catching real problems, delete it.
+
+> **Status & ownership:** This document states the target direction going forward and is human-owned—do not edit `vision.md` unless explicitly asked. Existing `gate`, portable-history, and multi-adapter features in the current codebase predate this refocus and remain until explicitly changed or removed in follow-up PRs.
