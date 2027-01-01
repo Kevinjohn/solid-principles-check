@@ -1,36 +1,26 @@
-# A repeatable SOLID review before a PR leaves draft
+# SOLID Principles Check — Vision
 
-**Every change should face the same SOLID questions, even when the coding agent has lost the original instructions.**
+**An experimental SOLID equivalent of `oss-adonisjs-code-conventions` for JS/TS: a single-source-of-truth checklist and cookbook, backed by mechanical checks and compiler-extracted evidence wherever possible.**
 
-On a long task, conventions in `AGENTS.md` can get buried or lost when the conversation is compacted. Any agent with the checker and the branch should be able to start the same review without the original conversation. We want to catch recurring design problems while they are still cheap to fix, before CI or human review.
+## Why this exists
 
-Two reviewers may disagree about a design. They should be able to show which code they read, which contract they relied on and why they reached different conclusions. A pass applies to the reviewed change and the checks we ran. It cannot certify that a codebase follows SOLID.
+Design standards that live only in prose or `AGENTS.md` drift and get buried or compacted away on long coding sessions. A shared checklist and read-only review skill let any fresh reviewer inspect a repository, folder, or branch diff (committed or uncommitted) against the same SOLID questions while design mistakes are still cheap to fix.
 
-## What should stay the same on every run
+This project is an experiment. The question it is trying to answer is simple: **does pairing a disciplined SOLID checklist with TypeScript-compiler evidence and mechanical checks catch real design problems better (or with less noise) than handing a fresh reviewer a plain checklist?**
 
-- **The input.** Identify the base, head, policy and scope. Give reviewers evidence from that snapshot. Make missing coverage visible.
-- **The questions.** Work through the same checklist, even when the agent that wrote the code remembers different instructions. Check when each rule applies and what would rule a finding out.
-- **The burden of proof.** Cite the code, name the affected caller or contract and explain the consequence. Have a separate reviewer try to disprove it. Leave a question open when the evidence runs out.
-- **The readiness criteria.** Check readiness against the current branch. When the code changes, review it again. Close an earlier finding only when the correction is demonstrated.
+## How it works
 
-For example, a formatter that reads only a locale may accept an entire application context. The useful question is whether a caller has to construct unrelated services just to format a value. A framework may require that exact signature. Check the caller and the contract before recommending a change.
+- **Mechanical where possible.** SOLID has fewer binary rules than framework style conventions, so use the TypeScript compiler both for high-signal mechanical checks and to pre-index structural evidence (changed symbols, resolved callers, contracts, dependency edges) that shouldn't depend on LLM guesswork.
+- **Read-only two-pass review where judgement is needed.** A fresh reviewer works through the checklist against the diff/files and extracted evidence, citing the code and affected caller or contract. A separate verifier challenges proposed findings before reporting them. Ambiguous cases are recorded as open questions so the checklist and cookbook improve rather than guessing.
+- **JS/TS as actually written.** Focus on recurring problems in modern JavaScript and TypeScript—oversized multi-responsibility functions, fat context objects passed where a narrow input would do (e.g. a formatter taking an entire app context just to read a locale), hidden `process.env`/I/O dependencies, leaky contracts, and brittle branching—not just textbook class hierarchies.
 
-## What a pass can miss
+## Non-goals
 
-Independent verification challenges proposed findings. A reviewer who overlooks a problem and records `pass` or `n/a` sends nothing to the verifier. Scripts can check that files are listed and citations match. They cannot prove that every line was read or that two reviewer labels represent independent people or agents.
+- **No audit trail or compliance gate.** This is a read-only review aid, not a tamper-resistant merge gate.
+- **No persisted review state machine.** Do not build multi-commit finding history, cryptographic report binding, or staleness reconciliation.
+- **No premature multi-language framework.** Prove the value on JS/TS first before abstracting for other languages.
+- **No style policing or codebase certification.** Keep it focused on SOLID design issues in the target scope, with low ceremony.
 
-The author or their automation must run the gate before requesting review. It checks a committed snapshot against a private review record. It cannot see a fix that has yet to be committed or stop someone marking a PR ready on GitHub.
+## How we judge changes
 
-## Where the boundaries are
-
-The adapter supplies evidence about callers, contracts and dependencies. Both the reviewer and the mechanical checks use that evidence. A clean mechanical result still leaves the design questions to answer.
-
-Scripts should do the work we can specify precisely, from selecting files to validating citations and rejecting stale reports. Use judgement where the answer depends on intent, ownership or the consequences of a change. Keep mechanical results, verified findings and unanswered questions distinct.
-
-This is the SOLID step in a wider review process. Documentation, framework conventions and personal coding preferences belong in their own checks. Keep one set of SOLID criteria. Put language syntax, compiler evidence and language-specific exceptions alongside the relevant adapter or language guide. JavaScript and TypeScript are the only supported languages today.
-
-## When changing this project
-
-Start with a failure you want to prevent recurring. Can a script remove a source of variation? If judgement is necessary, what evidence would let another reviewer challenge the conclusion? Keep a regression case for the problem and a nearby valid case when possible. More findings alone tell us little about whether a review improved.
-
-The [review procedure](skills/solid-pr-review/SKILL.md) tells agents how to run a review. The [readiness policy](docs/SPEC.md#branch-readiness) defines what clears the gate.
+Start from a real design failure in a real codebase or PR. Only add a script, rule, or evidence block if it demonstrably improves review outcomes over a plain checklist without adding friction. If something creates ceremony, noise, or complexity without catching real problems, delete it.
