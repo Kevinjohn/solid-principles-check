@@ -9,6 +9,7 @@ import {
   countCodeLines, extractCommentsFromSource, getLineNumber, getScriptKind, unwrapParens, unwrapTypeExprs,
 } from './ast_utils.mjs';
 import { analyzeMethodBody, extractParamSpecs } from './body_analyzer.mjs';
+import { createLoadClassifier } from './module_load.mjs';
 import { publicSurface } from './public_surface.mjs';
 import { analyzeNestedFunctions } from './nested_functions.mjs';
 import { analyzeClassNode } from './class_analyzer.mjs';
@@ -119,6 +120,7 @@ function collectExportFromStatement(stmt, sourceFile, recordImport) {
 }
 
 function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
+  const eagerLoad = createLoadClassifier(sourceFile, projectContext?.checker);
   function walk(node) {
     if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteralLike(node.arguments[0])) {
       const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
@@ -140,15 +142,7 @@ function collectDynamicAndCjsCalls(sourceFile, recordImport, projectContext) {
             }
           }
         }
-        let isDeferred = isDynImport;
-        if (isRequire) {
-          for (let parent = node.parent; parent && parent !== sourceFile; parent = parent.parent) {
-            if (ts.isFunctionLike(parent) || ts.isMethodDeclaration(parent) || ts.isGetAccessor(parent) || ts.isSetAccessor(parent)) {
-              isDeferred = true;
-              break;
-            }
-          }
-        }
+        const isDeferred = !eagerLoad(node, isDynImport);
         recordImport(node.arguments[0].text, false, getLineNumber(sourceFile, node.getStart(sourceFile)), bindings, {}, { isDeferred, isRequire, isRuntimeCall: true, usageNode: node.arguments[0] });
       }
     }

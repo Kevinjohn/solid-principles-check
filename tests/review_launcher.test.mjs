@@ -826,3 +826,29 @@ test('imported base hunks use valid head coordinates and enforce the local UTF-8
     await submit(2, /comparison byte limit/);
   });
 });
+
+test('D01 blocks a new eager cycle and never reports an unchanged startup cycle as resolved', async () => {
+  await fixture(async ({ project, git, put, stage }) => {
+    git('switch', '-qc', 'feature');
+    await put('b.cjs', "require('./a.cjs');");
+    const compare = async source => {
+      await put('a.cjs', source);
+      git('add', '.');
+      git('commit', '-qm', 'load b');
+      const started = stage('--diff', 'HEAD^..HEAD', '--checker', checker, '--fail-on', 'error');
+      const review = await read(started.record);
+      completeReview(review);
+      await write(started.record, review);
+      const { findings } = stage('--resume', started.directory);
+      return { findings, mechanical: (await read(findings)).mechanical };
+    };
+    const added = await compare("module.exports = new class { b = require('./b.cjs'); };");
+    assert.deepEqual(added.mechanical.findings.map(f => f.ruleId), ['SOLID-D01']);
+    assert.deepEqual(gate(project, added.findings, 1).reasons, ['mechanical-threshold']);
+    const kept = await compare("class A { b = require('./b.cjs'); } module.exports = new A();");
+    assert.deepEqual(kept.mechanical.findings, []);
+    assert.deepEqual(kept.mechanical.resolved, []);
+    const removed = await compare("class A { b = require('./b.cjs'); } module.exports = A;");
+    assert.deepEqual(removed.mechanical.resolved.map(f => f.ruleId), ['SOLID-D01']);
+  });
+});

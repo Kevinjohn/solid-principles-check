@@ -68,7 +68,7 @@ export function a(): unknown { return b; }
 import { a } from './a.js';
 export function b(): unknown { return a; }`,
     goodExample: `// a.ts and b.ts both import a shared contract from types.ts`,
-    exceptions: 'A cycle alone does not establish a runtime failure. Type-only imports and deferred loads do not form an eager cycle.',
+    exceptions: 'A cycle alone does not establish a runtime failure. Type-only imports and deferred loads do not form an eager cycle. The checker includes directly awaited top-level literal imports, directly invoked synchronous function expressions and static field loads. Instance fields require a visible, direct same-file construction during initialization. An immediate call can skip a default load when a known argument supplies that parameter. The checker does not simulate control flow, spread arguments, async or generator bodies, callbacks, indirect construction or calls through .call and .apply.',
   },
   'SOLID-D02': {
     badExample: `// The configured domain layer disallows infrastructure imports.
