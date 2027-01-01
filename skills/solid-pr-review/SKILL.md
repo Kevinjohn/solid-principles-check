@@ -40,7 +40,7 @@ Read the returned JSON. Remember its `directory`. Use the same resume command af
 
 In `context.md`, `CHG` marks a changed line, `DEL` a surviving deletion boundary and `AFF` an affected location. Check primary citation eligibility against the supplied ranges. Copy exact text from the snapshot. Never cite removed text or infer text across omitted ranges.
 
-- **review**. Use the review index in `context.md` when available. Jump to the numbered source for each assigned file and follow relevant calls and contracts. Supporting files appear inline up to 300 lines total, then in `supporting.md`. Omit markers from citations. Treat leads as navigation only. Complete the named `review.json` across groups. For rechecks compare `previous.json` and record supported [resolutions](#5-recheck-previous-findings).
+- **review**. Use the review index in `context.md` when available. Jump to the numbered source for each assigned file and follow relevant calls and contracts. Supporting files appear inline up to 300 lines total, then in `supporting.md`. Omit markers from citations. Treat leads as navigation only. Complete the named `review.json` across groups. Before resuming, [challenge a high-risk pass](#challenge-a-high-risk-pass) when applicable. For rechecks compare `previous.json` and record supported [resolutions](#5-recheck-previous-findings).
 - **verify**. Assign the named `verify.json` to an independent verifier. Do not verify your own findings. If none is available, leave the queue open and give the user its path.
 - **complete**. Return the report path, mechanical status and exit, verified findings, pending and unclear questions, dismissals, history counts and coverage limits. Check `historyMode` and `readiness`. A completed branch report still needs the gate (§7) and may have incomplete coverage.
 - Exit 2 with a valid stage preserves required gaps. Continue only on supplied evidence. Exit 2 with no stage means an error. Correct the input before proceeding. A recorded threshold exit 1 stays in the report. The launcher follows preparation semantics.
@@ -134,6 +134,12 @@ Each candidate uses `citations`, `harm` and `correction`. Add `departureId` only
   "correction":"Keep the total local to the request and test overlapping calls."
 }
 ```
+
+### Challenge a high-risk pass
+
+Pick at most one `pass` or `n/a` per group where paths may honor the same promised input differently (L03) or setup, failure or re-entry may leave state for another call (D06). Skip this when neither risk is visible. Give a fresh reviewer only the operation, rule, supplied source and trusted guidance. Withhold the first assessment. Ask them to trace a permitted call sequence, cite any observable harm and test the strongest explanation for why the behavior is valid.
+
+Have the original reviewer check the returned evidence and update the same assessment if warranted. Use `unclear` for a material missing fact. Have someone independent of both reviewers verify any new candidate as usual. If no independent challenge is available, disclose that limit in the handoff.
 
 ## 5. Recheck previous findings
 
