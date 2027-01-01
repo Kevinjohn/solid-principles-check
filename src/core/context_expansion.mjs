@@ -127,9 +127,8 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       if (seenSites.has(key)) continue;
       seenSites.add(key);
       calls.push({ file, call, test: !productionFile, fieldLink });
-      const callPriority = direct ? 2 : 1;
-      if (callPriority > (preferredCall?.callPriority ?? 0)) {
-        preferredCall = { file, relation: productionFile ? 'caller' : 'test', via: call.file, callPriority };
+      if (!preferredCall || (preferredCall.optional && direct)) {
+        preferredCall = { file, relation: productionFile ? 'caller' : 'test', via: call.file, directCall: direct, optional: !direct };
       }
     }
     if (preferredCall) candidates.push(preferredCall);
@@ -149,18 +148,25 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
     }
   }
   const relationOrder = { import: 0, contract: 1, caller: 2, test: 3 };
+  // Field links supplement existing support, even when the file cap is reached.
   candidates.sort((a, b) =>
+    Number(Boolean(a.optional)) - Number(Boolean(b.optional)) ||
     (fullSource ? (relationOrder[a.relation] ?? 9) - (relationOrder[b.relation] ?? 9) : 0) ||
-    (b.callPriority ?? 0) - (a.callPriority ?? 0) ||
+    Number(Boolean(b.directCall)) - Number(Boolean(a.directCall)) ||
     a.file.localeCompare(b.file) || a.relation.localeCompare(b.relation) || a.via.localeCompare(b.via));
-  for (const { file, relation, via } of candidates) if (!entries.has(file)) entries.set(file, { file, relation, via });
+  const optionalFiles = new Set();
+  for (const { file, relation, via, optional } of candidates) {
+    if (entries.has(file)) continue;
+    entries.set(file, { file, relation, via });
+    if (optional) optionalFiles.add(file);
+  }
   const all = [...entries.values()];
-  if (fullSource) return { availableContext: all, omittedContextFiles: 0, roots, calls };
+  if (fullSource) return { availableContext: all, omittedContextFiles: 0, roots, calls, optionalFiles };
   return { availableContext: all.slice(0, MAX_AVAILABLE_FILES),
     omittedContextFiles: Math.max(0, entries.size - MAX_AVAILABLE_FILES), roots };
 }
 
-function buildLocalSupportingContext(availableContext, roots, headSources) {
+function buildLocalSupportingContext(availableContext, roots, headSources, optionalFiles) {
   const additional = Object.create(null);
   let filesAdded = 0;
   let totalBytes = 0;
@@ -173,7 +179,7 @@ function buildLocalSupportingContext(availableContext, roots, headSources) {
     if (!lines.length) continue;
     const bytes = Buffer.byteLength(text, 'utf8');
     if (filesAdded >= MAX_LOCAL_SUPPORTING_FILES || totalBytes + bytes > MAX_LOCAL_SUPPORTING_BYTES) {
-      omitted++;
+      if (!optionalFiles.has(entry.file)) omitted++;
       continue;
     }
     filesAdded++;
@@ -225,9 +231,9 @@ function validateRequest(request, id, allowed, sources) {
 
 export function buildReviewExpansion({ registry, scope, headIR, headSources, production, affected = [], changedContext, policy, compilerInputs, request, analysisStatus, fullSource = false }) {
   const id = snapshotId({ scope, headSources, policy, compilerInputs });
-  const { availableContext, omittedContextFiles, roots, calls } = availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource, changedContext });
+  const { availableContext, omittedContextFiles, roots, calls, optionalFiles } = availableFiles(scope, headIR, headSources, production, affected, { registry, fullSource, changedContext });
   if (fullSource && request === undefined) {
-    const { additionalContext, omittedSupportingFiles } = buildLocalSupportingContext(availableContext, roots, headSources);
+    const { additionalContext, omittedSupportingFiles } = buildLocalSupportingContext(availableContext, roots, headSources, optionalFiles);
     const navigation = new Map();
     calls.sort((a, b) => Number(a.test) - Number(b.test) || Number(Boolean(a.fieldLink)) - Number(Boolean(b.fieldLink)) ||
       a.file.localeCompare(b.file) ||

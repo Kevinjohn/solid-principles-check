@@ -96,12 +96,12 @@ export function appendReviewIndex(lines, context, groups) {
       examples(lines, 'Contracts', contracts);
       if (unresolved || unavailable) lines.push(`  - Contract gaps — ${unresolved} unresolved, ${unavailable} unavailable`);
       const sites = records(entry.callSites).filter(site => supplied(site.file, site.line) && supplied(file, site.declarationLine));
+      const ordinary = sites.filter(site => !Object.hasOwn(site, 'fieldReadLine') && !Object.hasOwn(site, 'constructorWriteLine'));
       const location = site => `${label(site.file)}:${site.line} → L${site.declarationLine}`;
-      examples(lines, 'Calls to declarations', sites.filter(site => !site.viaContract &&
-        !Object.hasOwn(site, 'fieldReadLine')).map(location));
-      examples(lines, 'Possible calls via contract', sites.filter(site => site.viaContract === true).map(location));
+      examples(lines, 'Calls to declarations', ordinary.filter(site => !site.viaContract).map(location));
+      examples(lines, 'Possible calls via contract', ordinary.filter(site => site.viaContract === true).map(location));
       examples(lines, 'Calls to methods reading fields assigned by changed constructors',
-        sites.filter(site => supplied(file, site.fieldReadLine) && supplied(file, site.constructorWriteLine))
+        sites.filter(site => !site.viaContract && supplied(file, site.fieldReadLine) && supplied(file, site.constructorWriteLine))
           .map(site => `${location(site)} (reads L${site.fieldReadLine}, constructor assignment L${site.constructorWriteLine})`));
       if (Number.isSafeInteger(entry.omittedCallSites) && entry.omittedCallSites > 0) {
         lines.push(`  - Call sites without supplied source — ${entry.omittedCallSites}`);
