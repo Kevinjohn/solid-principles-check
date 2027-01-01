@@ -22,8 +22,9 @@ export function checkCitation(context, citation, label = 'Supporting citation') 
   matchCitation([context.changedContext, context.additionalContext, context.deletedContext], citation, label);
 }
 
-function checkCandidate(scope, group, item, candidate, index) {
-  const label = item.id + ' candidates[' + index + ']';
+function checkCandidate(scope, group, ruleId, candidate, index) {
+  const kind = ruleId ?? 'correctness';
+  const label = kind + ' candidates[' + index + ']';
   record(candidate, ['citations', 'harm', 'correction', 'departureId'], 'candidate');
   const { citations, harm, correction, departureId } = candidate;
   words(harm, 'practical harm');
@@ -34,11 +35,11 @@ function checkCandidate(scope, group, item, candidate, index) {
   const { file, line } = citations[0];
   const anchorKind = group.files.includes(file) && primaryAnchor(scope.context.changedContext[file], line);
   requireThat(anchorKind, label + ' — Primary citation must be a supplied change, deletion boundary, affected finding or inventory line in this group');
-  const exception = scope.departures.find(d => d.ruleId === item.id && d.file === file && d.line === line);
+  const exception = scope.departures.find(d => d.ruleId === ruleId && d.file === file && d.line === line);
   requireThat(exception ? departureId === exception.id : departureId === undefined,
     'Departure must match the approved assessment and location');
-  const id = item.id + '-' + digest([file, line, harm]).slice(0, 16);
-  return { id, ruleId: item.id, group: group.name, reviewer: group.reviewer, anchorKind, ...candidate };
+  const id = kind + '-' + digest([file, line, harm]).slice(0, 16);
+  return { id, ruleId, group: group.name, reviewer: group.reviewer, anchorKind, ...candidate };
 }
 
 function checkItem(scope, group, item) {
@@ -50,7 +51,7 @@ function checkItem(scope, group, item) {
   'Invalid assessment status or candidate count for ' + item.id);
   if (status === 'unclear') words(item.question, 'unclear question');
   else requireThat(item.question === undefined, 'Only unclear assessments have a question');
-  const checked = candidates.map((candidate, index) => checkCandidate(scope, group, item, candidate, index));
+  const checked = candidates.map((candidate, index) => checkCandidate(scope, group, item.id, candidate, index));
   if (checked.length) {
     const allCovered = checked.every(candidate => candidate.departureId !== undefined);
     requireThat(allCovered === (status === 'departure'), 'Incorrect departure status');
@@ -67,18 +68,20 @@ function checkFilesRead(scope, group) {
   const hint = 'filesRead must cover every assigned group file and cited supporting file. ';
   const missing = group.files.findIndex(file => !unique.has(file));
   requireThat(missing < 0, hint + 'Add the path from files[' + missing + '].');
-  for (const item of group.items) {
-    item.candidates.forEach((candidate, i) => {
+  function checkCitations(label, candidates) {
+    candidates.forEach((candidate, i) => {
       const index = candidate.citations.findIndex(c => !unique.has(c.file));
-      requireThat(index < 0, hint + 'Add the path from ' + item.id + ' candidates[' + i + '].citations[' + index + '].');
+      requireThat(index < 0, hint + 'Add the path from ' + label + '[' + i + '].citations[' + index + '].');
     });
   }
+  for (const item of group.items) checkCitations(item.id + ' candidates', item.candidates);
+  if (group.correctness) checkCitations('correctness', group.correctness);
   const unknown = group.filesRead.findIndex(file => !allowed.some(entries => entries && Object.hasOwn(entries, file)));
   requireThat(unknown < 0, hint + 'Check the supplied path at filesRead[' + unknown + '].');
 }
 
 function checkGroup(scope, group, expected) {
-  record(group, ['name', 'files', 'reviewer', 'filesRead', 'items'], 'review group');
+  record(group, ['name', 'files', 'reviewer', 'filesRead', 'items', 'correctness'], 'review group');
   requireThat(group.name === expected.name && digest(group.files) === digest(expected.files),
     'Missing or changed group scope');
   words(group.reviewer, 'reviewer identity');
@@ -86,6 +89,9 @@ function checkGroup(scope, group, expected) {
     digest(group.items.map(item => item.id).sort()) === digest([...assessments].sort()),
   'Each group needs all twelve assessments exactly once');
   const candidates = group.items.flatMap(item => checkItem(scope, group, item));
+  const { correctness = [] } = group;
+  requireThat(Array.isArray(correctness), 'Expected an array of correctness candidates');
+  correctness.forEach((candidate, i) => candidates.push(checkCandidate(scope, group, null, candidate, i)));
   checkFilesRead(scope, group);
   return candidates;
 }
