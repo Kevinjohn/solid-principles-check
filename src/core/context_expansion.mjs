@@ -123,7 +123,7 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
         }
       }
       if (!direct && !fieldLink) continue;
-      const key = JSON.stringify([call.file, call.line, call.declarationLine, Boolean(call.viaContract)]);
+      const key = JSON.stringify([call.file, call.line, call.declarationLine, Boolean(call.viaContract), direct]);
       if (seenSites.has(key)) continue;
       seenSites.add(key);
       calls.push({ file, call, test: !productionFile, fieldLink });
