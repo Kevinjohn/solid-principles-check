@@ -120,7 +120,7 @@ Record each distinct candidate separately. When two share a rule and location, i
 
 - In changed files use `changeRanges`, including new untracked files. A deletion, including replacement with only whitespace, can instead use either nonblank endpoint of a range in `deletionRanges`. Explain the consequence from the remaining behavior. Do not quote deleted text.
 - For an affected location, use a mechanical site in `affectedLines` or a runtime import in `bindingLines`. Check `runtimeBindingChanges` for the previous and current targets. A move or configuration edit may redirect a binding without editing its import. Trace the behavior before claiming harm.
-- In an inventory use any supplied source line. Surrounding lines and `additionalContext` can support a candidate. If no candidate has an eligible primary citation, use `unclear`.
+- In an inventory use any supplied source line. Surrounding lines and `additionalContext` can support a candidate. Without an eligible primary citation, omit incidental correctness claims. Use `unclear` only for unresolved SOLID assessments.
 
 Each candidate uses `citations`, `harm` and `correction`. Add `departureId` only for an approved departure. Copy the exact source text for each citation.
 
