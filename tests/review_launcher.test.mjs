@@ -634,6 +634,23 @@ test('documented gate commands resolve a linked skill for both history modes', {
   });
 });
 
+test('context labels surviving deletion boundaries separately from removed base text', async () => {
+  await fixture(async ({ put, git, stage }) => {
+    const file = 'store.ts';
+    await put(file, 'export function read() {\n  audit();\n  return value;\n}\n');
+    git('add', '.');
+    git('commit', '-qm', 'base source');
+    await put(file, 'export function read() {\n  return value;\n}\n');
+    git('commit', '-qam', 'remove audit');
+    const started = stage('--checker', checker, '--diff', 'HEAD~1..HEAD');
+    const lines = (await fs.readFile(started.context, 'utf8')).split('\n');
+    assert.ok(lines.includes('BASE 2:   audit();'));
+    assert.ok(lines.some(line => /^2 \[BOUNDARY(?:\/AFF)?\]:   return value;$/.test(line)));
+    assert.ok(!lines.some(line => /^BASE .*\[BOUNDARY/.test(line)));
+    assert.ok(lines.some(line => line.includes('BOUNDARY surviving head lines beside deletions')));
+  });
+});
+
 test('identical heads distinguish a lost contract from existing behaviour without making base text citable', async () => {
   await fixture(async ({ put, git, stage, invoke }) => {
     const file = 'store.ts';

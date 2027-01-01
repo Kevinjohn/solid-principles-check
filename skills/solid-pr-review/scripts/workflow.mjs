@@ -156,7 +156,7 @@ function renderAnchorTag(entry, line) {
   if (entry.sourceKind === 'snapshot') return '';
   const tags = [];
   if ((entry.changeRanges ?? []).some(r => r.start <= line && line <= r.end)) tags.push('CHG');
-  if ((entry.deletionRanges ?? []).some(r => r.start === line || r.end === line)) tags.push('DEL');
+  if ((entry.deletionRanges ?? []).some(r => r.start === line || r.end === line)) tags.push('BOUNDARY');
   if ((entry.affectedLines ?? []).includes(line) || (entry.bindingLines ?? []).includes(line)) tags.push('AFF');
   return tags.length ? ` [${tags.join('/')}]` : '';
 }
@@ -238,7 +238,7 @@ function writeReadableContext(directory, scope) {
     }
     lines.push('');
   }
-  lines.push('CHG marks changed lines, DEL surviving deletion boundaries and AFF affected lines. Omit these tags from citations.', '');
+  lines.push('CHG marks changed lines, BOUNDARY surviving head lines beside deletions and AFF affected lines. Omit these tags from citations.', '');
   const rows = appendReviewIndex(lines, context, groups);
   for (const group of groups) {
     lines.push(`## Group: ${group.name}`, '');
