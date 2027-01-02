@@ -95,6 +95,16 @@ export function createConstructorFieldReader(checker) {
   };
 }
 
+// A body-only edit can break an unchanged parameter, constraint or nested annotation.
+function annotationOwner(node) {
+  let owner = node.parent;
+  while (ts.isTypeNode(owner) || ts.isParameter(owner) || ts.isTypeParameterDeclaration(owner) ||
+      (ts.isTypeElement(owner) && ts.isTypeLiteralNode(owner.parent))) {
+    owner = owner.parent;
+  }
+  return ts.isDeclaration(owner) ? owner : undefined;
+}
+
 // A declaration is a navigation aid, not proof of a particular runtime dispatch.
 export function reviewCalls(source, checker, targets, implementations, readConstructorFields, sourcePaths) {
   const callees = [];
@@ -114,13 +124,10 @@ export function reviewCalls(source, checker, targets, implementations, readConst
     });
   }
   function visit(node) {
-    if (sourcePaths && ts.isTypeReferenceNode(node)) {
+    const owner = sourcePaths && ts.isTypeReferenceNode(node) && annotationOwner(node);
+    if (owner) {
       let symbol = checker.getSymbolAtLocation(node.typeName);
       if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-      // A body-only edit can break an unchanged annotation, including its type arguments.
-      let annotation = node;
-      while (ts.isTypeNode(annotation.parent)) annotation = annotation.parent;
-      const owner = ts.isParameter(annotation.parent) ? annotation.parent.parent : annotation.parent;
       for (const declaration of symbol?.declarations ?? []) {
         const target = declaration.getSourceFile();
         const file = sourcePaths.get(target);
