@@ -95,9 +95,20 @@ export function createConstructorFieldReader(checker) {
   };
 }
 
+// A body-only edit can break an unchanged parameter, constraint or nested annotation.
+function annotationOwner(node) {
+  let owner = node.parent;
+  while (ts.isTypeNode(owner) || ts.isHeritageClause(owner) || ts.isParameter(owner) || ts.isTypeParameterDeclaration(owner) ||
+      (ts.isTypeElement(owner) && ts.isTypeLiteralNode(owner.parent))) {
+    owner = owner.parent;
+  }
+  return ts.isDeclaration(owner) ? owner : undefined;
+}
+
 // A declaration is a navigation aid, not proof of a particular runtime dispatch.
 export function reviewCalls(source, checker, targets, implementations, readConstructorFields, sourcePaths) {
   const callees = [];
+  const types = [];
   const calls = [];
   function record(name, declaration, viaContract = false) {
     const owner = declaration.getSourceFile();
@@ -113,6 +124,19 @@ export function reviewCalls(source, checker, targets, implementations, readConst
     });
   }
   function visit(node) {
+    const owner = sourcePaths && ts.isTypeReferenceNode(node) && annotationOwner(node);
+    if (owner) {
+      let symbol = checker.getSymbolAtLocation(node.typeName);
+      if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      for (const declaration of symbol?.declarations ?? []) {
+        const target = declaration.getSourceFile();
+        const file = sourcePaths.get(target);
+        if (file && target !== source && ts.isExternalModule(target)) {
+          types.push({ file, start: getReviewLineNumber(source, owner.getStart(source)),
+            end: getReviewLineNumber(source, owner.end) });
+        }
+      }
+    }
     if (ts.isCallExpression(node) || ts.isNewExpression(node) ||
         ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const callee = runtimeExpression(node.expression ?? node.tagName);
@@ -146,5 +170,5 @@ export function reviewCalls(source, checker, targets, implementations, readConst
     ts.forEachChild(node, visit);
   }
   visit(source);
-  return { calls, callees };
+  return { calls, callees, types };
 }

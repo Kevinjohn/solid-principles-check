@@ -43,11 +43,11 @@ function changeTouches(entry, start, end) {
   return entry.changeRanges.some(overlaps) || entry.deletionRanges.some(inside);
 }
 
-function changedCallees(entry, calls = []) {
+function changedDependencies(entry, references = []) {
   const files = new Set();
   if (entry?.sourceKind === 'changed') {
-    for (const call of calls) {
-      if (changeTouches(entry, call.start, call.end)) files.add(call.file);
+    for (const { file, start, end } of references) {
+      if (changeTouches(entry, start, end)) files.add(file);
     }
   }
   return files;
@@ -88,8 +88,10 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       if (imp.declarationPath && eligibleSupport(imp.declarationPath, importerPaths)) candidates.push({ file: imp.declarationPath, relation: 'import', via: file });
     }
     if (fullSource) {
-      for (const path of changedCallees(changedContext[file], ir?.reviewCallees)) {
-        if (eligibleSupport(path, importerPaths)) candidates.push({ file: path, relation: 'callee', via: file, optional: true });
+      for (const [relation, references] of [['callee', ir?.reviewCallees], ['type', ir?.reviewTypes]]) {
+        for (const path of changedDependencies(changedContext[file], references)) {
+          if (eligibleSupport(path, importerPaths)) candidates.push({ file: path, relation, via: file, optional: true });
+        }
       }
       // A barrel or inherited interface can put the actual contract several imports away.
       const paths = new Set();
@@ -160,8 +162,8 @@ function availableFiles(scope, headIR, headSources, production, affected, { regi
       }
     }
   }
-  const relationOrder = { import: 0, contract: 1, caller: 2, test: 3, callee: 4 };
-  // Field links and callees use only spare supporting capacity.
+  const relationOrder = { import: 0, contract: 1, caller: 2, test: 3, callee: 4, type: 5 };
+  // Field links, callees and type declarations use only spare supporting capacity.
   candidates.sort((a, b) =>
     Number(Boolean(a.optional)) - Number(Boolean(b.optional)) ||
     (fullSource ? (relationOrder[a.relation] ?? 9) - (relationOrder[b.relation] ?? 9) : 0) ||
