@@ -1,6 +1,6 @@
 # solid-principles-check
 
-Run a repeatable SOLID review on a JavaScript or TypeScript branch before it leaves draft. Five mechanical checks and twelve contextual assessments give reviewers a common starting point. A pass only covers the checks and code reviewed.
+Review JavaScript and TypeScript with a [SOLID checklist](skills/solid-pr-review/rubrics.md), [examples](skills/solid-pr-review/cookbook.md), five mechanical checks and compiler evidence.
 
 **[Vision and boundaries for people and agents](vision.md)** · [Agent procedure](skills/solid-pr-review/SKILL.md) · [Full usage guide](docs/USAGE.md) · [GitHub Action](docs/ACTION.md)
 
@@ -24,17 +24,7 @@ The skill runs inside your coding agent and reads the target without changing it
 
 **Experimental audit trail.** The skill saves review evidence and decisions privately outside the repository. You can use these records to recheck findings after fixes.
 
-If you need [portable PR history](docs/SPEC.md#portable-pr-history) across checkouts, give the agent both trusted IDs (`--repository-id` and `--review-id`) **before the first run**.
-
-## Before marking the PR ready
-
-From the target checkout, use the completed branch review’s directory and the same checker. For portable history use the [portable gate command](skills/solid-pr-review/audit-trail.md#check-branch-readiness). For default checkout history run
-
-```sh
-node /path/to/solid-principles-check/bin/solid-principles-check.mjs gate --review "$directory/result/findings.json"
-```
-
-Only exit `0` clears the reviewed commit. Exit `1` means blocked and `2` means validation failed. Recheck after changes. See the [readiness policy](docs/SPEC.md#branch-readiness).
+See [portable history and branch readiness](skills/solid-pr-review/audit-trail.md) for advanced use.
 
 ## Mechanical checks only
 

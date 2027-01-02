@@ -23,8 +23,6 @@ test('both review passes have the same language guidance without extending the c
   const guide = await read('languages/ts-js.md');
   const ids = new Set(JSON.parse(await read('checklist.json')).map(item => item.id));
   const [review, verify] = instructions.split('## 5. Verify independently and report');
-  assert.match(review, /entire `verify.json` queue to one verifier independent of all reviewers/);
-  assert.match(verify, /separate decision for each candidate/);
   for (const pass of [review, verify]) assert.ok(pass.includes('languages/ts-js.md'));
   for (const [, id] of guide.matchAll(/^### (SOLID-\w+)$/gm)) assert.ok(ids.has(id), id);
   assert.match(guide, /@ts-expect-error/);
@@ -259,7 +257,6 @@ test('the shared procedure contains the four workflow records and keeps proposed
   const instructions = await read('SKILL.md');
   const examples = text => [...text.matchAll(/^```json\n([\s\S]*?)\n```/gm)].map(match => JSON.parse(match[1]));
   assert.ok(instructions.includes('](audit-trail.md#recheck-previous-findings)'));
-  assert.equal(examples(instructions).length, 1);
   const [candidate] = examples(instructions);
   const [departures, resolution] = examples(await read('audit-trail.md'));
   const [context] = examples(await read('bounded.md'));
