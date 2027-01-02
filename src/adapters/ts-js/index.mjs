@@ -442,9 +442,10 @@ export const tsJsAdapter = Object.freeze({
       // Contract implementations may be declared after their consumers.
       for (const { ir, source } of callers) {
         const paths = targets.has(source) && !ir.isTest ? sourcePaths : undefined;
-        const { calls, callees } = reviewCalls(source, snapshotProject.checker, targets, implementations, readConstructorFields, paths);
+        const { calls, callees, types } = reviewCalls(source, snapshotProject.checker, targets, implementations, readConstructorFields, paths);
         ir.reviewCalls = calls;
         if (callees.length) ir.reviewCallees = callees;
+        if (types.length) ir.reviewTypes = types;
       }
     }
     return { ...createStructuralIR(fileIRs), projectDiagnostics };

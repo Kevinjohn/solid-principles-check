@@ -366,3 +366,29 @@ test('local changed calls include implementations through CommonJS and ESM re-ex
   assert.deepEqual(bounded.findings, bundle.findings);
   assert.ok(!bounded.prepareContext.availableContext.some(({ file }) => file === 'valid.js'));
 });
+
+test('local changes include directly referenced type contracts through re-exports', async t => {
+  const { project, put, commit, launch } = await fixture(t);
+  await put('detail.ts', 'export interface Detail { validate: boolean }\n');
+  await put('contract.ts', "import type { Detail } from './detail';\nexport type Update<T> = (value: T, options?: Detail) => void;\n");
+  await put('input.ts', 'export interface Input { value: string }\n');
+  await put('other.ts', 'export interface Other { unused: boolean }\n');
+  await put('types.ts', "export type { Update as Save } from './contract';\nexport * from './input';\nexport * from './other';\n");
+  const source = body => `import type { Save as Write, Input, Other } from './types';
+export const untouched = (other: Other) => other;
+export const save: Write<Input> = (value, options) => {
+  ${body}
+};
+`;
+  await put('api.ts', source('store(value, options);'));
+  commit();
+  await put('api.ts', source('store(value);'));
+  commit();
+  const diffSpec = 'HEAD^..HEAD';
+  const { bundle } = await launch('--diff', diffSpec);
+  const { additionalContext } = bundle.prepareContext;
+  assert.deepEqual(Object.keys(additionalContext).sort(), ['contract.ts', 'input.ts', 'types.ts']);
+  assert.match(additionalContext['contract.ts'].sourceLines[1].text, /options\?: Detail/);
+  const bounded = await checkSolid({ repoRoot: project, diffSpec, includePrepareContext: true });
+  assert.ok(!bounded.prepareContext.availableContext.some(({ file }) => file === 'contract.ts'));
+});

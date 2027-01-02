@@ -98,6 +98,7 @@ export function createConstructorFieldReader(checker) {
 // A declaration is a navigation aid, not proof of a particular runtime dispatch.
 export function reviewCalls(source, checker, targets, implementations, readConstructorFields, sourcePaths) {
   const callees = [];
+  const types = [];
   const calls = [];
   function record(name, declaration, viaContract = false) {
     const owner = declaration.getSourceFile();
@@ -113,6 +114,22 @@ export function reviewCalls(source, checker, targets, implementations, readConst
     });
   }
   function visit(node) {
+    if (sourcePaths && ts.isTypeReferenceNode(node)) {
+      let symbol = checker.getSymbolAtLocation(node.typeName);
+      if (symbol?.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      // A body-only edit can break an unchanged annotation, including its type arguments.
+      let annotation = node;
+      while (ts.isTypeNode(annotation.parent)) annotation = annotation.parent;
+      const owner = ts.isParameter(annotation.parent) ? annotation.parent.parent : annotation.parent;
+      for (const declaration of symbol?.declarations ?? []) {
+        const target = declaration.getSourceFile();
+        const file = sourcePaths.get(target);
+        if (file && target !== source && ts.isExternalModule(target)) {
+          types.push({ file, start: getReviewLineNumber(source, owner.getStart(source)),
+            end: getReviewLineNumber(source, owner.end) });
+        }
+      }
+    }
     if (ts.isCallExpression(node) || ts.isNewExpression(node) ||
         ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const callee = runtimeExpression(node.expression ?? node.tagName);
@@ -146,5 +163,5 @@ export function reviewCalls(source, checker, targets, implementations, readConst
     ts.forEachChild(node, visit);
   }
   visit(source);
-  return { calls, callees };
+  return { calls, callees, types };
 }
