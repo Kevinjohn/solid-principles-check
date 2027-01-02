@@ -20,13 +20,15 @@ In the project you’re changing, ask your coding agent to run the review.
 
 The experimental review index points to callers, contracts and code worth a closer look. For example, it can show where an operation reads just one field of a larger required input. Reviewers check the caller's actual burden before raising a finding.
 
-The skill reads the target without changing it and saves evidence privately outside the repository. It runs inside your coding agent. The checker needs no separate LLM API key.
+The skill runs inside your coding agent and reads the target without changing it. The checker needs no separate LLM API key.
+
+**Experimental audit trail.** The skill saves review evidence and decisions privately outside the repository. You can use these records to recheck findings after fixes.
 
 If you need [portable PR history](docs/SPEC.md#portable-pr-history) across checkouts, give the agent both trusted IDs (`--repository-id` and `--review-id`) **before the first run**.
 
 ## Before marking the PR ready
 
-From the target checkout, use the completed branch review’s directory and the same checker. For portable history use the [portable gate command](skills/solid-pr-review/SKILL.md#7-check-branch-readiness). For default checkout history run
+From the target checkout, use the completed branch review’s directory and the same checker. For portable history use the [portable gate command](skills/solid-pr-review/audit-trail.md#check-branch-readiness). For default checkout history run
 
 ```sh
 node /path/to/solid-principles-check/bin/solid-principles-check.mjs gate --review "$directory/result/findings.json"
