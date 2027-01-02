@@ -22,7 +22,9 @@ test('both review passes have the same language guidance without extending the c
   const instructions = await read('SKILL.md');
   const guide = await read('languages/ts-js.md');
   const ids = new Set(JSON.parse(await read('checklist.json')).map(item => item.id));
-  const [review, verify] = instructions.split('## 6. Verify independently and report');
+  const [review, verify] = instructions.split('## 5. Verify independently and report');
+  assert.match(review, /entire `verify.json` queue to one verifier independent of all reviewers/);
+  assert.match(verify, /separate decision for each candidate/);
   for (const pass of [review, verify]) assert.ok(pass.includes('languages/ts-js.md'));
   for (const [, id] of guide.matchAll(/^### (SOLID-\w+)$/gm)) assert.ok(ids.has(id), id);
   assert.match(guide, /@ts-expect-error/);
@@ -166,7 +168,8 @@ test('partial capabilities cannot produce a preparation that the review workflow
 });
 
 test('the shared procedure requires operator approval and a fresh run for additional context', async () => {
-  const section = (await read('SKILL.md')).split('## 3. Evidence mode')[1].split('## 4.')[0];
+  assert.ok((await read('SKILL.md')).includes('](bounded.md)'));
+  const section = await read('bounded.md');
   assert.match(section, /Only the operator can approve additional disclosure/);
   assert.match(section, /start a new run.*--context/);
   assert.match(section, /same snapshot/);
@@ -254,8 +257,12 @@ test('JS-only selection still supplies declarations referenced from JS', async t
 
 test('the shared procedure contains the four workflow records and keeps proposed fixes out of the language guide', async () => {
   const instructions = await read('SKILL.md');
-  const examples = [...instructions.matchAll(/^```json\n([\s\S]*?)\n```/gm)].map(match => JSON.parse(match[1]));
-  const [departures, context, candidate, resolution] = examples;
+  const examples = text => [...text.matchAll(/^```json\n([\s\S]*?)\n```/gm)].map(match => JSON.parse(match[1]));
+  assert.ok(instructions.includes('](audit-trail.md#recheck-previous-findings)'));
+  assert.equal(examples(instructions).length, 1);
+  const [candidate] = examples(instructions);
+  const [departures, resolution] = examples(await read('audit-trail.md'));
+  const [context] = examples(await read('bounded.md'));
   assert.deepEqual(Object.keys(departures[0]).sort(), ['file', 'id', 'line', 'reason', 'ruleId']);
   assert.ok(context.snapshotId && context.ranges[0].file);
   assert.ok(candidate.harm && candidate.correction && candidate.citations[0].text);

@@ -604,8 +604,8 @@ test('documented gate commands resolve a linked skill for both history modes', {
   await fixture(async ({ project, git, put, stage }) => {
     const skill = path.join(path.dirname(project), 'linked skill');
     await fs.symlink(path.dirname(path.dirname(workflow)), skill);
-    const doc = await fs.readFile(path.join(skill, 'SKILL.md'), 'utf8');
-    const commands = doc.split('## 7.')[1].split('```sh\n')[1].split('\n```')[0];
+    const doc = await fs.readFile(path.join(skill, 'audit-trail.md'), 'utf8');
+    const commands = doc.split('## Check branch readiness')[1].split('```sh\n')[1].split('\n```')[0];
     const [setup, ...gates] = commands.split(/(?=^node "\$cli" gate )/m);
     assert.equal(gates.length, 2);
     const [local, portable] = gates;

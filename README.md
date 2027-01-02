@@ -28,7 +28,7 @@ If you need [portable PR history](docs/SPEC.md#portable-pr-history) across check
 
 ## Before marking the PR ready
 
-From the target checkout, use the completed branch review’s directory and the same checker. For portable history use the [portable gate command](skills/solid-pr-review/SKILL.md#7-check-branch-readiness). For default checkout history run
+From the target checkout, use the completed branch review’s directory and the same checker. For portable history use the [portable gate command](skills/solid-pr-review/audit-trail.md#check-branch-readiness). For default checkout history run
 
 ```sh
 node /path/to/solid-principles-check/bin/solid-principles-check.mjs gate --review "$directory/result/findings.json"
