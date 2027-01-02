@@ -24,7 +24,9 @@ Find `scripts/workflow.mjs` relative to this skill. Run it with Node 20 or newer
 
 `--branch` uses origin's default branch, falling back to remote then local main or master. Confirm the reported base matches the request. Pass a named range verbatim. `A..B` compares endpoints and `A...B` compares B with the merge base. Check `warnings` before interpreting a skipped review. On resume, `missingFields` lists unfinished record fields. By default, local launcher runs pass `--full-source` to `prepare` so every in-scope file plus direct imports, callers, declarations, related tests and base deleted files come from the exact snapshot with zero line truncation. Runs are stored in a durable private directory outside the target (`$XDG_STATE_HOME/solid-principles-check/reviews` or `~/.local/state/solid-principles-check/reviews`; override with `--out DIR` or `SOLID_REVIEW_DIR`). Pass `--bounded` if you explicitly want 120-line excerpts locally. For a GitHub Action supply its private `prepare-file` via `--bundle FILE` from the same checker revision. An ordinary mechanical report cannot substitute for a preparation.
 
-Set `skill` to the trusted absolute directory, e.g. `skill="$HOME/.agents/skills/solid-pr-review"`. **Choose history before starting.** For readiness start from the repository root. Default `checkout` history stays in this checkout. For `portable` history across checkouts use both trusted IDs from the first full-repository branch review onwards. You cannot switch modes during a recheck.
+Set `skill` to the trusted absolute directory, e.g. `skill="$HOME/.agents/skills/solid-pr-review"`. For readiness start from the repository root.
+
+**Experimental audit trail.** History defaults to this checkout. For `portable` history across checkouts, supply both trusted IDs from the first full-repository branch review onwards. You cannot switch modes during a recheck.
 
 ```sh
 skill="$(cd -P "${skill:?Set the trusted skill directory}" && pwd -P)" || exit 2
