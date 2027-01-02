@@ -98,7 +98,7 @@ export function createConstructorFieldReader(checker) {
 // A body-only edit can break an unchanged parameter, constraint or nested annotation.
 function annotationOwner(node) {
   let owner = node.parent;
-  while (ts.isTypeNode(owner) || ts.isParameter(owner) || ts.isTypeParameterDeclaration(owner) ||
+  while (ts.isTypeNode(owner) || ts.isHeritageClause(owner) || ts.isParameter(owner) || ts.isTypeParameterDeclaration(owner) ||
       (ts.isTypeElement(owner) && ts.isTypeLiteralNode(owner.parent))) {
     owner = owner.parent;
   }

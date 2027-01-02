@@ -373,12 +373,18 @@ test('local changes include directly referenced type contracts through re-export
   await put('contract.ts', "import type { Detail } from './detail';\nexport type Update<T> = (value: T, options?: Detail) => void;\n");
   await put('input.ts', 'export interface Input { value: string }\n');
   await put('other.ts', 'export interface Other { unused: boolean }\n');
+  await put('model.ts', 'export interface Model {}\n');
   await put('nested.ts', 'export interface Nested {}\n');
   await put('constraint.ts', 'export interface Constraint {}\n');
   await put('callback.ts', 'export interface Payload {}\n');
-  await put('types.ts', "export * from './nested';\nexport * from './constraint';\nexport * from './callback';\nexport type { Update as Save } from './contract';\nexport * from './input';\nexport * from './other';\n");
+  await put('types.ts', "export * from './model';\nexport * from './nested';\nexport * from './constraint';\nexport * from './callback';\nexport type { Update as Save } from './contract';\nexport * from './input';\nexport * from './other';\n");
   const source = (body, call) => `import type { Save as Write, Input, Other, Nested, Constraint, Payload } from './types';
+import type * as Types from './types';
 export const untouched = (other: Other) => other;
+interface Consumer<T> { accept(value: T): void }
+export class Writer implements Consumer<Types.Model> {
+  accept(value: unknown, options = {}) { ${body} }
+}
 export function run<T extends Constraint>(options: { input: Nested }, handler: (x: Payload) => void) {
   ${call}
 }
@@ -393,7 +399,7 @@ export const save: Write<Input> = (value, options) => {
   const diffSpec = 'HEAD^..HEAD';
   const { bundle } = await launch('--diff', diffSpec);
   const { additionalContext } = bundle.prepareContext;
-  assert.deepEqual(Object.keys(additionalContext).sort(), ['callback.ts', 'constraint.ts', 'contract.ts', 'input.ts', 'nested.ts', 'types.ts']);
+  assert.deepEqual(Object.keys(additionalContext).sort(), ['callback.ts', 'constraint.ts', 'contract.ts', 'input.ts', 'model.ts', 'nested.ts', 'types.ts']);
   assert.match(additionalContext['contract.ts'].sourceLines[1].text, /options\?: Detail/);
   const bounded = await checkSolid({ repoRoot: project, diffSpec, includePrepareContext: true });
   assert.ok(!bounded.prepareContext.availableContext.some(({ file }) => file === 'contract.ts'));
